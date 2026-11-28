@@ -1,18 +1,21 @@
-"""M3: retained IVA/ISR on a credit note never posts — and is never partly posted (§8a:233/234).
+"""M3: retained IVA/ISR on a credit note never posts — and is never partly posted
+(§8a/credit-note-iva-retenido-review + §8a/credit-note-isr-unresolved).
 
 A credit note that adjusts IVA withholding attaches to the **original operation's** withholding
 treatment, never merely to the presence of a `retenciones` node on the note, and nothing this
 engine reads says whether a retention was remitted to the SAT. LIVA Article 7 may therefore
-require a *declaration* treatment beyond the note's own entry, and ISR has no ruling at all.
-Both are ⚠ decisions: the **whole** decision is `PROPOSED` + a blocking flag, never `POSTED`, and
+require a *declaration* treatment beyond the note's own entry, and ISR has no ruling at all. Both
+are ⚠ decisions: the **whole** decision is `PROPOSED` + a blocking flag, never `POSTED`, and
 never base + IVA-transferred legs posted while the retained-IVA effect stays "in review".
 
 What this file pins is the gate and its approved vocabulary:
-`RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW` (§8a:233) is the flag a supported CFDI `E` carrying
-IVA retenido raises, and the routing is scoped to that case — every other retención shape keeps
-`amounts.unbookable_tax`'s shared `UNSUPPORTED_RULE` refusal, so 4.1–4.5 and non-`E` documents are
-unchanged. The narrow `RETENCION_IVA_YA_ENTERADA` flag is a **deliberate rejection**: no evidence
-port can prove a retention was remitted, so the reason records *unknown* remittance status.
+`RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW` (§8a/credit-note-iva-retenido-review) is the flag a
+supported CFDI `E` carrying IVA retenido raises, and the routing is scoped to that case — every
+other retención shape keeps `amounts.unbookable_tax`'s shared `UNSUPPORTED_RULE` refusal, so
+4.1–4.5 and non-`E` documents are unchanged. The narrow `RETENCION_IVA_YA_ENTERADA` flag is a
+**deliberate rejection**: no evidence port can prove a retention was remitted, so the reason
+records *unknown* remittance status.
+
 """
 
 from dataclasses import replace
@@ -127,7 +130,8 @@ def _context(*, perspective: Perspective, metodo_pago: str) -> PostingContext:
 
 
 def _decide(context: PostingContext) -> PostingDecision:
-    """Source facts → rule → validator, with the source resolved as vigente (§8:159)."""
+    """Source facts → rule → validator, with the source resolved as vigente
+    (§8/posting-eligibility-gate)."""
     document = replace(context.document, status=FiscalDocumentStatus.VIGENTE)
     context = replace(context, document=document)
     return PostingEligibilityValidator(
@@ -148,7 +152,8 @@ def _refused(proposal: object) -> ReviewRequest:
 
 
 def test_a_received_note_affecting_iva_withholding_never_posts() -> None:
-    """§8a:233: retained-IVA review is the approved flag, and the whole decision is blocked."""
+    """§8a/credit-note-iva-retenido-review: retained-IVA review is the approved flag, and the
+    whole decision is blocked."""
     decision = _decide(_context(perspective=Perspective.RECIBIDO, metodo_pago=PPD))
     assert decision.posting_state is PostingState.PROPOSED
     assert decision.posting_state is not PostingState.POSTED
@@ -156,7 +161,8 @@ def test_a_received_note_affecting_iva_withholding_never_posts() -> None:
 
 
 def test_the_retention_effect_is_not_dropped_to_post_the_rest() -> None:
-    """§8a:233: no base/IVA mirror may post while the retention effect is "in review"."""
+    """§8a/credit-note-iva-retenido-review: no base/IVA mirror may post while the retention
+    effect is "in review"."""
     decision = _decide(_context(perspective=Perspective.RECIBIDO, metodo_pago=PPD))
     entry = decision.entry
     assert entry is not None
@@ -168,7 +174,8 @@ def test_the_retention_effect_is_not_dropped_to_post_the_rest() -> None:
 
 
 def test_the_same_gate_applies_to_an_issued_note() -> None:
-    """§8a:233: the gate is not specific to one side — 4.6's shape is equally review-gated."""
+    """§8a/credit-note-iva-retenido-review: the gate is not specific to one side — 4.6's shape
+    is equally review-gated."""
     decision = _decide(_context(perspective=Perspective.EMITIDO, metodo_pago=PUE))
     assert decision.posting_state is PostingState.PROPOSED
     assert _flag_types(decision) == [ReviewFlagType.RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW]
@@ -177,7 +184,7 @@ def test_the_same_gate_applies_to_an_issued_note() -> None:
 
 
 def test_the_rule_itself_refuses_before_proposing_legs() -> None:
-    """§8:173: the refusal is the rule's, so neither side proposes a partial mirror."""
+    """§8/rule-contract: the refusal is the rule's, so neither side proposes a partial mirror."""
     received = _refused(rule_4_9(_context(perspective=Perspective.RECIBIDO, metodo_pago=PPD)))
     issued = _refused(rule_4_6(_context(perspective=Perspective.EMITIDO, metodo_pago=PUE)))
     for review in (received, issued):
@@ -190,12 +197,14 @@ def test_the_rule_itself_refuses_before_proposing_legs() -> None:
 
 
 def test_the_flag_is_scoped_to_a_credit_note_that_retenes_iva() -> None:
-    """§8a:233: only the `E` + IVA-retenido condition gets the new word — nothing else moves."""
+    """§8a/credit-note-iva-retenido-review: only the `E` + IVA-retenido condition gets the new
+    word — nothing else moves."""
     flag = unbookable_tax(_document(issued=False))
     assert flag is not None
     assert flag.flag_type is ReviewFlagType.RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW
     assert "IVA retenido" in flag.reason
-    # A withholding on any other document type keeps the shared refusal (§8:179–182), so
+    # A withholding on any other document type keeps the shared refusal (§8/rules-4-1-to-4-4),
+    # so
     # 4.1–4.5 and non-`E` documents are untouched by this vocabulary.
     income = build_fiscal_document(_raw(issued=False, tipo="I"), _SOURCE_HASH).document
     assert income is not None
@@ -216,7 +225,8 @@ def test_the_flag_is_scoped_to_a_credit_note_that_retenes_iva() -> None:
 
 
 def test_iva_and_isr_withholding_asserts_no_isr_reversal_or_proration() -> None:
-    """§8a:234: ISR is not ratified by the retained-IVA analysis, so nothing claims it."""
+    """§8a/credit-note-isr-unresolved: ISR is not ratified by the retained-IVA analysis, so
+    nothing claims it."""
     decision = _decide(_context(perspective=Perspective.RECIBIDO, metodo_pago=PPD))
     entry = decision.entry
     assert entry is not None
@@ -228,7 +238,8 @@ def test_iva_and_isr_withholding_asserts_no_isr_reversal_or_proration() -> None:
 
 
 def test_the_reason_records_an_unknown_remittance_status() -> None:
-    """§8a:233: no evidence port exists, so the reason must say *unknown* — never either fact."""
+    """§8a/credit-note-iva-retenido-review: no evidence port exists, so the reason must say
+    *unknown* — never either fact."""
     decision = _decide(_context(perspective=Perspective.RECIBIDO, metodo_pago=PPD))
     reasons = " ".join(flag.reason.lower() for flag in decision.review_flags)
     assert "remittance status" in reasons
@@ -240,7 +251,8 @@ def test_the_reason_records_an_unknown_remittance_status() -> None:
 
 
 def test_the_retained_iva_vocabulary_is_approved_and_the_narrow_one_rejected() -> None:
-    """§8a:233: the review flag is approved; "the retention was remitted" stays unrepresentable."""
+    """§8a/credit-note-iva-retenido-review: the review flag is approved; "the retention was
+    remitted" stays unrepresentable."""
     assert ReviewFlagType.RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW.value == (
         "retencion_iva_adjustment_requires_review"
     )

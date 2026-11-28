@@ -115,7 +115,8 @@ def test_a_gated_flag_is_still_only_review_state() -> None:
 
 
 def test_the_credit_note_blocker_is_not_a_known_payment_condition() -> None:
-    """§8a:212: "the history was not read" is not "the engine knows it was partially paid"."""
+    """§8a/egreso-cash-basis: "the history was not read" is not "the engine knows it was
+    partially paid"."""
     assert ReviewFlagType.EGRESO_PAYMENT_HISTORY_UNAVAILABLE != (
         ReviewFlagType.PARTIAL_PAYMENT_REVERSAL_UNSPECIFIED
     )
@@ -123,17 +124,20 @@ def test_the_credit_note_blocker_is_not_a_known_payment_condition() -> None:
 
 
 def test_the_retained_iva_review_flag_is_approved_and_the_narrow_one_rejected() -> None:
-    """§8a:233: the review flag is approved; "the retention was remitted" is not a fact here."""
+    """§8a/credit-note-iva-retenido-review: the review flag is approved; "the retention was
+    remitted" is not a fact here."""
     assert ReviewFlagType.RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW == (
         "retencion_iva_adjustment_requires_review"
     )
     # A deliberate rejection, not an oversight: no evidence port can prove a retention was
-    # remitted, so no flag may claim it — and §8a:233 states the reason must say *unknown*.
+    # remitted, so no flag may claim it — and §8a/credit-note-iva-retenido-review states the reason
+    # must say *unknown*.
     assert "retencion_iva_ya_enterada" not in {flag.value for flag in ReviewFlagType}
     assert not hasattr(ReviewFlagType, "RETENCION_IVA_YA_ENTERADA")
 
 
 def test_the_posting_state_vocabulary_is_three_words() -> None:
-    """§8:161: `NEEDS_REVIEW` is `PROPOSED` + blocking flags — never a posting state of its own."""
+    """§8/skipped-vs-needs-review: `NEEDS_REVIEW` is `PROPOSED` + blocking flags — never a
+    posting state of its own."""
     assert {state.value for state in PostingState} == {"proposed", "posted", "skipped"}
     assert not hasattr(PostingState, "NEEDS_REVIEW")

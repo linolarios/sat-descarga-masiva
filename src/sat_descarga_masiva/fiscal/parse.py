@@ -182,12 +182,14 @@ def _source_uuid(raw: RawCfd) -> Uuid | None:
 
 
 def _fecha(value: str | None) -> date | None:
-    """The header ``Fecha`` as the calendar date a journal entry is dated by (§8a:209).
+    """The header ``Fecha`` as the calendar date a journal entry is dated by
+    (§8a/fiscal-document-fecha).
 
-    The *written* calendar date is taken, never a UTC instant: a source offset is the
-    emission's own offset, so applying it could move an entry into another period. An
-    absent or malformed value stays ``None`` — no date is invented here, and an
-    undatable document is a review case downstream (§8:159), never "today".
+    The *written* calendar date is taken, never a UTC instant: a source offset is the emission's
+    own offset, so applying it could move an entry into another period. An absent or malformed
+    value stays ``None`` — no date is invented here, and an undatable document is a review case
+    downstream (§8/posting-eligibility-gate), never "today".
+
     """
     if value is None:
         return None

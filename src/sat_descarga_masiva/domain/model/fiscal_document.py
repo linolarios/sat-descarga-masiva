@@ -225,7 +225,8 @@ class FiscalDocument:
     source_uuid: Uuid | None = None
     subtotal: NormalizedAmount | None = None
     descuento: NormalizedAmount | None = None
-    #: The CFDI ``Fecha`` as a calendar date (§8a:209): what a journal entry is dated by.
+    #: The CFDI ``Fecha`` as a calendar date (§8a/fiscal-document-fecha): what a journal entry is
+    #: dated by.
     #: Absent when the source carries no parsable Fecha — never invented, never today.
     fecha: date | None = None
     forma_pago: str | None = None

@@ -191,7 +191,7 @@ def _legs(review: ReviewRequest) -> list[tuple[AccountRole, LineSide, str]]:
 def test_a_relation_that_is_not_a_credit_note_claims_no_reversal(
     tipo_relacion: str, perspective: Perspective
 ) -> None:
-    """§8a:212 + §12: only `01` names the original a credit note reverses.
+    """§8a/egreso-cash-basis + §12: only `01` names the original a credit note reverses.
 
     `04` (substitution) and `07` (cancellation) are different claims about the same documents,
     and `_credit_note_uuids` reads a note as sourced rather than as "whatever it linked". The
@@ -211,13 +211,15 @@ def test_a_relation_that_is_not_a_credit_note_claims_no_reversal(
 
 
 def test_a_substitution_group_beside_a_note_group_adds_no_second_original() -> None:
-    """§8a:212: the `01` group is what the note cancels; a `04` group is a different claim.
+    """§8a/egreso-cash-basis: the `01` group is what the note cancels; a `04` group is a different
+    claim.
 
     Both documents are the same note; the second one also names a substitution the engine can
-    resolve. The reversal must be the one the `01` group alone produces — same legs, same flag
-    — because a reader that counted every relation group would find two originals and either
-    pick one (booking against a document the note did not say it corrected) or refuse a note it
-    can read.
+    resolve. The reversal must be the one the `01` group alone produces — same legs, same flag —
+    because a reader that counted every relation group would find two originals and either pick
+    one (booking against a document the note did not say it corrected) or refuse a note it can
+    read.
+
     """
     note_group = (RawCfdiRelacionados("01", (_ORIGINAL_UUID.value,)),)
     both_groups = (

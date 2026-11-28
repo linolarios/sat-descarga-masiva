@@ -6,32 +6,33 @@
 Decisions, each traceable:
 
 - **A run is an execution of a flow, not a second copy of the stage.** §7 gives the
-  `fiscal` stage its own report (M2.8) and asks `PipelineRun` for the run-level
-  facts — `flow`, `client_rfc`, `period`, `status`, `failed_stage`, `per_stage`.
-  This use case supplies exactly those and delegates every per-document decision
-  untouched: it counts nothing, quarantines nothing and writes no document.
+  `fiscal` stage its own report (M2.8) and asks `PipelineRun` for the run-level facts — `flow`,
+  `client_rfc`, `period`, `status`, `failed_stage`, `per_stage`. This use case supplies exactly
+  those and delegates every per-document decision untouched: it counts nothing, quarantines
+  nothing and writes no document.
 - **The attempt is recorded before it happens.** §7: "a stage (infrastructure)
-  failure prevents later stages for that client" — so the RUNNING row is saved
-  first, and a failure still leaves a row naming the stage that failed.
+  failure prevents later stages for that client" — so the RUNNING row is saved first, and a
+  failure still leaves a row naming the stage that failed.
 - **§7's own status rule, no new vocabulary.** §7 says `FAILED` = "nothing parsed
-  ⇒ client error" and that `PARTIAL` proceeds with a quarantine count, so the run
-  is `COMPLETED` once the stage parsed at least one document and `FAILED` when it
-  parsed none (all-quarantined and empty sets included — D7). `status` stays the
-  existing `JobStatus`; `NEEDS_REVIEW` is not a failure and is not modelled here.
-- **The process flow requires a resolved profile.** §7:148 — "requires a resolved
-  `ContributorProfile`". With none stored, this client's run fails its
-  pre-condition before any fiscal work: no stage runs, and the failure is reported
-  on the client's own run row (that is §7's "per-client error") rather than raised
-  as a fault that would abort a batch of other clients.
+  ⇒ client error" and that `PARTIAL` proceeds with a quarantine count, so the run is `COMPLETED`
+  once the stage parsed at least one document and `FAILED` when it parsed none (all-quarantined
+  and empty sets included — D7). `status` stays the existing `JobStatus`; `NEEDS_REVIEW` is not a
+  failure and is not modelled here.
+- **The process flow requires a resolved profile.** §7/process-flow-resolved-profile — "requires
+  a resolved
+  `ContributorProfile`". With none stored, this client's run fails its pre-condition before any
+  fiscal work: no stage runs, and the failure is reported on the client's own run row (that is
+  §7's "per-client error") rather than raised as a fault that would abort a batch of other
+  clients.
 - **A stage fault is recorded, then propagates.** §7 wants `failed_stage`
-  persisted; M2.8's rule is that a store-integrity failure is never swallowed.
-  Catching the technical-failure hierarchy satisfies both: the row is closed as
-  FAILED at that stage and the exception continues to the caller. Anything outside
-  that hierarchy is a defect and surfaces untouched.
+  persisted; M2.8's rule is that a store-integrity failure is never swallowed. Catching the
+  technical-failure hierarchy satisfies both: the row is closed as FAILED at that stage and the
+  exception continues to the caller. Anything outside that hierarchy is a defect and surfaces
+  untouched.
 - **The period is validated metadata.** §7/§9 write periods as `YYYY-MM`, so it is
-  validated up front (before any row is written) and stored verbatim. It selects
-  nothing: the artifact set is the caller's, and no discovery, filtering or dedup
-  happens here (D2/D3).
+  validated up front (before any row is written) and stored verbatim. It selects nothing: the
+  artifact set is the caller's, and no discovery, filtering or dedup happens here (D2/D3).
+
 """
 
 from __future__ import annotations

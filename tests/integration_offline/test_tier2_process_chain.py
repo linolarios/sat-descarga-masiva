@@ -516,7 +516,8 @@ def test_a_batch_with_nothing_usable_fails_the_run_at_the_fiscal_stage(tmp_path:
 
 
 def test_the_process_flow_refuses_a_client_that_was_never_onboarded(tmp_path: Path) -> None:
-    """§7:148 — the process flow requires a resolved `ContributorProfile`."""
+    """§7/process-flow-resolved-profile — the process flow requires a resolved
+    `ContributorProfile`."""
     chain = _chain(tmp_path)  # no onboarding at all
     artifact = chain.extract("cfdi_tfd_4_0.xml")
 

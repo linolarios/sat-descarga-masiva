@@ -4,15 +4,16 @@ Tier-1 (`tests/unit/test_m3_accounting_use_case.py`) proves the stage against re
 This tier crosses the seams with production code only: the real M2.6 projection composes the
 document, its perspective and its review state; the real `YamlMappingProvider` reads the
 committed chart of accounts and its ``ClaveProdServ → AccountingCategory`` table; the real
-`propose` selects §8's row; the real `PostingEligibilityValidator` assigns the posting state;
-and the real in-memory `JournalEntryStore` is read back through its own reader. Only the clock is
+`propose` selects §8's row; the real `PostingEligibilityValidator` assigns the posting state; and
+the real in-memory `JournalEntryStore` is read back through its own reader. Only the clock is
 fixed, so every key, account and timestamp below is reproducible.
 
 What this tier is *for* is the join no unit test can see: that the version recorded on a posting
 is the version the committed YAML actually declares, that the accounts on the legs are the ones a
-human wrote in that file, and that §8:194's ``entry_key`` recomputes from the record's own
-columns — i.e. that the ledger row explains itself without today's mapping, today's policy or
-today's code.
+human wrote in that file, and that §8/idempotency-fingerprint's ``entry_key`` recomputes from the
+record's own columns — i.e. that the ledger row explains itself without today's mapping, today's
+policy or today's code.
+
 """
 
 from __future__ import annotations
@@ -59,32 +60,38 @@ from sat_descarga_masiva.infrastructure.persistence.memory import (
     InMemoryMetadataSnapshotStore,
 )
 
-#: The committed charts of accounts, one YAML per client (§8a:207).
+#: The committed charts of accounts, one YAML per client (§8a/mapping-config).
 MAPPINGS = Path(__file__).parent.parent / "fixtures" / "mappings"
 #: The client whose committed chart this chain books against.
 CLIENT = Rfc("AAA010101AAA")
-#: A second RFC: the same CFDI would land in another client's books under another chart (§8:194).
+#: A second RFC: the same CFDI would land in another client's books under another chart
+#: (§8/idempotency-fingerprint).
 OTHER = Rfc("BBB010101BBB")
 TFD_UUID = Uuid("333E4567-E89B-12D3-A456-426614174000")
 SOURCE_HASH = "c" * 64
 FECHA = "2024-05-15T10:30:00"
 #: §6a.3's authenticity fact for a document whose sello was established, so M2.5 opens no flag.
 VERIFIED = SignatureVerdict(SignatureOutcome.VALID, "the emisor sello and the TFD SelloSAT verify")
-#: The one fixed instant: tier-2 evidence is deterministic, never "now" (§8:166).
+#: The one fixed instant: tier-2 evidence is deterministic, never "now"
+#: (§8/posting-state-vs-review-state).
 RECORDED_AT = datetime(2026, 2, 1, 9, 30, tzinfo=UTC)
-#: A ClaveProdServ the committed chart classifies as `gasto` (§8a:207).
+#: A ClaveProdServ the committed chart classifies as `gasto` (§8a/mapping-config).
 GASTO = "84111506"
-#: The CFDI a REP settles — a UUID of its own, distinct from the REP's TFD UUID (§8:194).
+#: The CFDI a REP settles — a UUID of its own, distinct from the REP's TFD UUID
+#: (§8/idempotency-fingerprint).
 SETTLED = Uuid("111E4567-E89B-12D3-A456-426614174000")
-#: §8:159's condition 1 as this tier supplies it: a *resolved* VIGENTE source state. The metadata
-#: join that resolves it (§6:123) is wired in by ``_chain(snapshots=...)``; absent that store the
-#: projection's own value is the fail-closed `UNKNOWN`, which §8:159 refuses.
+#: §8/posting-eligibility-gate's condition 1 as this tier supplies it: a *resolved* VIGENTE source
+#: state. The metadata
+#: join that resolves it (§6a/live-status-verification) is wired in by ``_chain(snapshots=...)``;
+#: absent that store the
+#: projection's own value is the fail-closed `UNKNOWN`, which §8/posting-eligibility-gate refuses.
 VIGENTE = FiscalDocumentStatus.VIGENTE
 
 
 @dataclass(frozen=True)
 class _FixedClock:
-    """The single instant every record in this tier is dated by (§8:166)."""
+    """The single instant every record in this tier is dated by
+    (§8/posting-state-vs-review-state)."""
 
     moment: datetime
 
@@ -108,10 +115,12 @@ class _Chain:
 
 
 def _chain(root: Path = MAPPINGS, *, snapshots: MetadataSnapshotStore | None = None) -> _Chain:
-    """The production chain, wired the way the application layer wires it (§8a:207).
+    """The production chain, wired the way the application layer wires it (§8a/mapping-config).
 
-    ``snapshots`` is the metadata join (§6:123): without it the chain still books a document the
-    projection already resolved, but a document handed over ``UNKNOWN`` has nothing to resolve it.
+    ``snapshots`` is the metadata join (§6a/live-status-verification): without it the chain still
+    books a document the projection already resolved, but a document handed over ``UNKNOWN`` has
+    nothing to resolve it.
+
     """
     provider = YamlMappingProvider(root)
     store = InMemoryJournalEntryStore()
@@ -164,7 +173,8 @@ def _raw(**overrides: object) -> RawCfd:
 
 
 def _rep_raw(**overrides: object) -> RawCfd:
-    """A coherent MXN REP as *source* facts: one payment collecting one issued invoice (§8:192)."""
+    """A coherent MXN REP as *source* facts: one payment collecting one issued invoice
+    (§8/rep-4-5)."""
     base: dict[str, object] = {
         "tipo": "P",
         "version": "4.0",
@@ -222,12 +232,14 @@ def _projected(
 ) -> ProcessedDocument:
     """The M2.6 projection over production code: parse + perspective + authenticity (§6).
 
-    ``status`` is set explicitly because the projection never resolves it: the fiscal status is
-    a *metadata* fact (§6:123) that the join in ``_chain(snapshots=...)`` — or, absent that store,
-    the caller — supplies. §8:159 refuses the fail-closed ``UNKNOWN`` (``UNKNOWN_SOURCE_STATE``),
-    so every leg below that asserts a posting states the eligibility it would have been handed —
-    instead of the refusal it would otherwise get, which would make these tests pass for the wrong
-    reason. Tests that need the join itself pass a store to ``_chain`` and let it resolve.
+    ``status`` is set explicitly because the projection never resolves it: the fiscal status is a
+    *metadata* fact (§6a/live-status-verification) that the join in ``_chain(snapshots=...)`` —
+    or, absent that store, the caller — supplies. §8/posting-eligibility-gate refuses the
+    fail-closed ``UNKNOWN`` (``UNKNOWN_SOURCE_STATE``), so every leg below that asserts a posting
+    states the eligibility it would have been handed — instead of the refusal it would otherwise
+    get, which would make these tests pass for the wrong reason. Tests that need the join itself
+    pass a store to ``_chain`` and let it resolve.
+
     """
     projected = project_document(
         raw,
@@ -252,7 +264,8 @@ def _declared_mapping_version(client: Rfc = CLIENT) -> str:
 
 
 def test_a_received_purchase_posts_the_accounts_the_committed_chart_names() -> None:
-    """§8:181/§8a:207: the legs carry the accounts a human wrote in `<RFC>.yaml`."""
+    """§8/rule-4-3 + §8a/mapping-config: the legs carry the accounts a human wrote in
+    `<RFC>.yaml`."""
     chain = _chain()
     result = chain.execute(_projected(_raw()))
 
@@ -273,7 +286,7 @@ def test_a_received_purchase_posts_the_accounts_the_committed_chart_names() -> N
 
 
 def test_an_issued_income_comprobante_posts_against_the_clearing_account() -> None:
-    """§8:179: the same chart, the other perspective — money in through `clearing`."""
+    """§8/rule-4-1: the same chart, the other perspective — money in through `clearing`."""
     chain = _chain()
     result = chain.execute(_projected(_raw(emisor_rfc=CLIENT.value, receptor_rfc=OTHER.value)))
 
@@ -289,7 +302,8 @@ def test_an_issued_income_comprobante_posts_against_the_clearing_account() -> No
 
 
 def test_a_traslado_is_skipped_with_no_legs_and_a_recomputable_key() -> None:
-    """§8:161: a skip is a decision, so it is persisted with §8:194's identity and nothing else."""
+    """§8/skipped-vs-needs-review: a skip is a decision, so it is persisted with
+    §8/idempotency-fingerprint's identity and nothing else."""
     chain = _chain()
     result = chain.execute(_projected(_raw(tipo="T")))
 
@@ -303,7 +317,8 @@ def test_a_traslado_is_skipped_with_no_legs_and_a_recomputable_key() -> None:
 
 
 def test_a_foreign_currency_document_posts_at_the_rate_the_cfdi_states() -> None:
-    """§8:193/§8a:227: the CFDI's own TipoCambio values the entry, and the ledger says so."""
+    """§8/fx-rate-port + §8a/fx-source-rate: the CFDI's own TipoCambio values the entry, and the
+    ledger says so."""
     chain = _chain()
     result = chain.execute(_projected(_raw(moneda="USD", tipo_cambio="17.5")))
 
@@ -312,9 +327,9 @@ def test_a_foreign_currency_document_posts_at_the_rate_the_cfdi_states() -> None
     assert record is not None
     assert record.posting_state is PostingState.POSTED
     assert chain.appended() == (record,)
-    # §8a:230 — per-leg conversion at `MoneyPolicy`'s scale, still exactly balanced.
+    # §8a/fx-rounding — per-leg conversion at `MoneyPolicy`'s scale, still exactly balanced.
     assert [str(line.amount.amount) for line in record.lines] == ["1750.00", "280.00", "2030.00"]
-    # §8a:231 — the valuation travels with the posting it produced.
+    # §8a/fx-valuation-evidence — the valuation travels with the posting it produced.
     assert (record.valuation_source, record.valuation_rate) == (
         FXSource.SOURCE_DOCUMENT,
         Decimal("17.5"),
@@ -322,7 +337,8 @@ def test_a_foreign_currency_document_posts_at_the_rate_the_cfdi_states() -> None
 
 
 def test_a_foreign_currency_document_with_no_stated_rate_is_recorded_as_proposed() -> None:
-    """§8:193/§8a:229: no rate anywhere in the chain ⇒ `AMBIGUOUS_FX`, never a guess."""
+    """§8/fx-rate-port + §8a/fx-ambiguous-refusal: no rate anywhere in the chain ⇒
+    `AMBIGUOUS_FX`, never a guess."""
     chain = _chain()
     result = chain.execute(_projected(_raw(moneda="USD")))
 
@@ -334,11 +350,13 @@ def test_a_foreign_currency_document_with_no_stated_rate_is_recorded_as_proposed
 
 
 def test_the_metadata_join_resolves_the_source_state_and_the_document_posts() -> None:
-    """§6:123: the join closes the gap — the SAT's observation resolves the projection's `UNKNOWN`.
+    """§6a/live-status-verification: the join closes the gap — the SAT's observation resolves the
+    projection's `UNKNOWN`.
 
-    M2.6 resolves no fiscal status; §8:159 refuses an unresolved one. The metadata join is what
-    completes the chain: handed the *same* `UNKNOWN` document, the chain books it once a VIGENTE
-    observation for the CFDI is present.
+    M2.6 resolves no fiscal status; §8/posting-eligibility-gate refuses an unresolved one. The
+    metadata join is what completes the chain: handed the *same* `UNKNOWN` document, the chain
+    books it once a VIGENTE observation for the CFDI is present.
+
     """
     snapshots = InMemoryMetadataSnapshotStore()
     snapshots.append(_observation(FiscalDocumentStatus.VIGENTE))
@@ -352,11 +370,13 @@ def test_the_metadata_join_resolves_the_source_state_and_the_document_posts() ->
 
 
 def test_the_projection_alone_cannot_post_before_the_metadata_join_resolves_it() -> None:
-    """§8:159 + §6:123: with no observation, M2.6's `UNKNOWN` is refused — nothing uncertain posts.
+    """§8/posting-eligibility-gate + §6a/live-status-verification: with no observation, M2.6's
+    `UNKNOWN` is refused — nothing uncertain posts.
 
     The honest fail-closed half of the join: a document handed straight from the projection, with
     no metadata store to resolve its source state, is refused with a reason a human can read. The
     refusal is recorded, so the fact that nothing was posted is itself auditable.
+
     """
     chain = _chain()  # no metadata store wired: there is nothing to resolve the status with
     result = chain.execute(_projected(_raw(), status=FiscalDocumentStatus.UNKNOWN))
@@ -371,7 +391,7 @@ def test_the_projection_alone_cannot_post_before_the_metadata_join_resolves_it()
 
 
 def test_a_client_without_a_committed_chart_stops_the_run(tmp_path: Path) -> None:
-    """§8a:207: a configuration failure raises — it is not one flag per document."""
+    """§8a/mapping-config: a configuration failure raises — it is not one flag per document."""
     chain = _chain(tmp_path)  # an empty mapping directory: no chart for anybody
 
     with pytest.raises(MappingNotConfigured):
@@ -381,12 +401,14 @@ def test_a_client_without_a_committed_chart_stops_the_run(tmp_path: Path) -> Non
 
 
 def test_the_ledger_row_explains_itself_without_todays_mapping() -> None:
-    """§8:194: `entry_key` recomputes from the record's own columns, not from today's code.
+    """§8/idempotency-fingerprint: `entry_key` recomputes from the record's own columns, not from
+    today's code.
 
     This is the audit property the whole stage exists to preserve: a row read back years later —
     with a different mapping, a different policy version and a different rule version in force —
     still names the decision it was written under, and the key it was written under is derivable
     from the row itself.
+
     """
     chain = _chain()
     result = chain.execute(_projected(_raw()))
@@ -406,18 +428,23 @@ def test_the_ledger_row_explains_itself_without_todays_mapping() -> None:
     entry = result.decision.entry
     assert entry is not None
     assert record.entry_key == entry.fingerprint(record.mapping_version).canonical()
-    assert record.policy_version  # §8:159 records it with every posting
-    assert record.entry_date.isoformat() == "2024-05-15"  # §8a:209: the document's own Fecha
+    assert record.policy_version  # §8/posting-eligibility-gate records it with every posting
+    assert (
+        record.entry_date.isoformat() == "2024-05-15"
+    )  # §8a/fiscal-document-fecha: the document's own Fecha
 
 
 def test_a_rep_reclassifies_a_collection_the_ledger_already_holds() -> None:
-    """§8:184/§8:192: a REP adds no role — it settles the receivable an issued invoice created.
+    """§8/rule-4-5a + §8/rep-4-5: a REP adds no role — it settles the receivable an issued invoice
+    created.
 
     The chain is exercised twice, production code all the way. First the REP is refused, because
-    the client's books hold no `POSTED` original for the CFDI it settles and §8:192's presence is a
-    *ledger* fact the rule cannot read for itself. Then the issued PPD invoice is posted by the very
-    same chain, so the original booking now exists, and the REP that collects it reclassifies
-    `CLIENTES` and its IVA — the accounts, and only the accounts, the committed chart names.
+    the client's books hold no `POSTED` original for the CFDI it settles and §8/rep-4-5's
+    presence is a *ledger* fact the rule cannot read for itself. Then the issued PPD invoice is
+    posted by the very same chain, so the original booking now exists, and the REP that collects
+    it reclassifies `CLIENTES` and its IVA — the accounts, and only the accounts, the committed
+    chart names.
+
     """
     refused = _chain()
     unbooked = refused.execute(_projected(_rep_raw()))

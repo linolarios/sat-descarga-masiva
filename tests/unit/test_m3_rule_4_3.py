@@ -1,18 +1,21 @@
-"""M3 step 4e: rule 4.3 — a received PUE purchase comprobante (§8:181).
+"""M3 step 4e: rule 4.3 — a received PUE purchase comprobante (§8/rule-4-3).
 
-A *received* `I` PUE comprobante is a purchase in the contributor's books, and §8's row reads
-`DR Gasto/Inv=base · DR IVA Acred. Pagado=IVA · CR Clearing=Total`, with the same `ASSUMED_PUE`
-assumption 4.1 carries (§8:171).
+A *received* `I` PUE comprobante is a purchase in the contributor's books, and §8's row reads `DR
+Gasto/Inv=base · DR IVA Acred. Pagado=IVA · CR Clearing=Total`, with the same `ASSUMED_PUE`
+assumption 4.1 carries (§8/assumed-pue).
 
 Two things make this rule different from every earlier one:
 
 - the **base role is classified**, not fixed: which of `Gasto`/`Inventario` the debit lands on
-  comes from the client's ``ClaveProdServ → AccountingCategory → AccountRole`` mapping (§8a:207),
-  carried on the `PostingContext`. These tests drive that through a document whose concepts
-  classify to one role, and through every way it can fail to (no classification, an unclassified
-  product, capital goods, mixed concepts) — each of which is a *review*, never a guessed Gasto;
+  comes from the client's ``ClaveProdServ → AccountingCategory → AccountRole`` mapping
+  (§8a/mapping-config), carried on the `PostingContext`. These tests drive that through a
+  document whose concepts classify to one role, and through every way it can fail to (no
+  classification, an unclassified product, capital goods, mixed concepts) — each of which is a
+  *review*, never a guessed Gasto;
 - the legs are the **mirror** of 4.1: the base and the creditable IVA are debits and the money is
-  the credit, and the total still equals `base + IVA` because §8:159 checks the balance.
+  the credit, and the total still equals `base + IVA` because §8/posting-eligibility-gate checks
+  the balance.
+
 """
 
 from dataclasses import replace
@@ -63,7 +66,7 @@ CONTRIBUTOR = Rfc("AAA010101AAA")
 EMISOR = Rfc("BBB010101BBB")
 PUE = "PUE"
 
-#: ClaveProdServ codes the fixture mapping classifies (§8a:207).
+#: ClaveProdServ codes the fixture mapping classifies (§8a/mapping-config).
 _GASTO = "84111506"
 _INVENTARIO = "53131600"
 _ACTIVO_FIJO = "43211500"
@@ -130,11 +133,11 @@ def _legs(entry: ProposedJournalEntry) -> list[tuple[AccountRole, LineSide, str]
     return [(line.account_role, line.side, str(line.amount.amount)) for line in entry.lines]
 
 
-# --- the golden entry (§8:181) ----------------------------------------------------------
+# --- the golden entry (§8/rule-4-3) ----------------------------------------------------------
 
 
 def test_rule_4_3_posts_the_received_pue_purchase() -> None:
-    """§8:181: `DR Gasto=base · DR IVA Acred. Pagado=IVA · CR Clearing=Total`."""
+    """§8/rule-4-3: `DR Gasto=base · DR IVA Acred. Pagado=IVA · CR Clearing=Total`."""
     entry = _posted(rule_4_3(_context()))
     assert _legs(entry) == [
         (AccountRole.GASTO, LineSide.DEBE, "100.00"),
@@ -148,25 +151,29 @@ def test_rule_4_3_posts_the_received_pue_purchase() -> None:
 
 
 def test_the_base_leg_carries_the_classified_role() -> None:
-    """§8a:207: the classification, not the row, decides which of Gasto/Inventario debits."""
+    """§8a/mapping-config: the classification, not the row, decides which of Gasto/Inventario
+    debits."""
     entry = _posted(rule_4_3(_context(classification=AccountRole.INVENTARIO)))
     assert _legs(entry)[0] == (AccountRole.INVENTARIO, LineSide.DEBE, "100.00")
 
 
 def test_the_entry_carries_the_pue_assumption() -> None:
-    """§8:171/§8a:208: 4.3 presumes PUE exactly as 4.1 does, and says so on the entry."""
+    """§8/assumed-pue + §8a/assumed-pue-promotion: 4.3 presumes PUE exactly as 4.1 does, and
+    says so on the entry."""
     entry = _posted(rule_4_3(_context()))
     assert entry.assumptions == (AccountingAssumption.ASSUMED_PUE,)
 
 
 def test_the_line_keys_stay_structural() -> None:
-    """§8:194: the money/base/IVA leg identities do not carry the assumption or the role."""
+    """§8/idempotency-fingerprint: the money/base/IVA leg identities do not carry the assumption
+    or the role."""
     entry = _posted(rule_4_3(_context()))
     assert [line.line_key for line in entry.lines] == ["base", "iva", "clearing"]
 
 
 def test_the_entry_carries_the_documents_own_provenance() -> None:
-    """§8:169/194 + §8a:209: a received posting is keyed by the *contributor's* books."""
+    """§8/ledger-fact-invariant + §8/idempotency-fingerprint + §8a/fiscal-document-fecha: a
+    received posting is keyed by the *contributor's* books."""
     document = _document()
     entry = _posted(rule_4_3(_context(document)))
     assert entry.contributor_rfc == CONTRIBUTOR
@@ -176,7 +183,8 @@ def test_the_entry_carries_the_documents_own_provenance() -> None:
 
 
 def test_the_base_is_subtotal_minus_descuento() -> None:
-    """§8:175/191 + §8a:204: `base = SubTotal − Descuento`, the M3 `net` discount policy."""
+    """§8/base-subtotal-minus-discount + §8/discounts + §8a/discount-policy-net: `base =
+    SubTotal − Descuento`, the M3 `net` discount policy."""
     document = _document(
         subtotal="100.00",
         descuento="10.00",
@@ -209,7 +217,7 @@ def test_an_exempt_purchase_posts_without_an_iva_leg() -> None:
 
 
 def test_several_iva_traslados_are_summed_into_the_one_leg() -> None:
-    """§8:181 names one IVA line: several rates are the same tax, so they aggregate."""
+    """§8/rule-4-3 names one IVA line: several rates are the same tax, so they aggregate."""
     document = _document(
         impuestos=RawImpuestos(
             traslados=(
@@ -228,11 +236,13 @@ def test_several_iva_traslados_are_summed_into_the_one_leg() -> None:
     ]
 
 
-# --- the classification precondition (§8a:196/207) --------------------------------------
+# --- the classification precondition (§8/classification-account-role + §8a/mapping-config)
+# --------------------------------------
 
 
 def test_a_document_without_a_classification_is_reviewed() -> None:
-    """No resolved classification is a missing precondition, never a presumed Gasto (§8a:207)."""
+    """No resolved classification is a missing precondition, never a presumed Gasto
+    (§8a/mapping-config)."""
     refusal = _refused(rule_4_3(_context(classification=None)))
     assert _flag_types(refusal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
     assert refusal.entry is not None and refusal.entry.lines == ()
@@ -254,7 +264,8 @@ def test_an_unclassified_product_is_reviewed_never_defaulted() -> None:
 
 
 def test_capital_goods_are_reviewed_not_posted() -> None:
-    """§8a:196: a fixed asset is a review — 4.3 must never post it as Gasto or Inventario."""
+    """§8/classification-account-role: a fixed asset is a review — 4.3 must never post it as
+    Gasto or Inventario."""
     refusal = _refused(
         rule_4_3(
             _context(
@@ -269,7 +280,7 @@ def test_capital_goods_are_reviewed_not_posted() -> None:
 
 
 def test_a_mixed_purchase_is_reviewed_whole() -> None:
-    """§8:173: concepts that disagree are reviewed — never first-wins, never summed."""
+    """§8/rule-contract: concepts that disagree are reviewed — never first-wins, never summed."""
     refusal = _refused(
         rule_4_3(
             _context(
@@ -284,7 +295,8 @@ def test_a_mixed_purchase_is_reviewed_whole() -> None:
 
 
 def test_the_classification_comes_from_the_mappings_product_table() -> None:
-    """§8a:207: the client's ClaveProdServ table — not the rule — decides the base role."""
+    """§8a/mapping-config: the client's ClaveProdServ table — not the rule — decides the base
+    role."""
     document = _document(conceptos=(RawConcepto(_INVENTARIO, "1", "100.00", "100.00", None),))
     mapping = YamlMappingProvider(_MAPPINGS).mapping_for(CONTRIBUTOR)
     entry = _posted(rule_4_3(_context(document, classification=mapping.classify(document))))
@@ -292,7 +304,8 @@ def test_the_classification_comes_from_the_mappings_product_table() -> None:
 
 
 def test_a_capital_good_classified_by_the_mapping_is_reviewed() -> None:
-    """§8a:196: the mapping's `activo_fijo` products are reviewed, never posted as Gasto."""
+    """§8/classification-account-role: the mapping's `activo_fijo` products are reviewed, never
+    posted as Gasto."""
     document = _document(conceptos=(RawConcepto(_ACTIVO_FIJO, "1", "100.00", "100.00", None),))
     mapping = YamlMappingProvider(_MAPPINGS).mapping_for(CONTRIBUTOR)
     refusal = _refused(rule_4_3(_context(document, classification=mapping.classify(document))))
@@ -309,7 +322,7 @@ def test_a_total_that_disagrees_with_the_documents_arithmetic_is_reviewed() -> N
 
 
 def test_retenciones_are_never_silently_dropped() -> None:
-    """§8:181's entry books no retenciones, and an entry that ignores them is a wrong entry."""
+    """§8/rule-4-3's entry books no retenciones, and an entry that ignores them is a wrong entry."""
     document = _document(
         impuestos=RawImpuestos(
             traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
@@ -323,7 +336,8 @@ def test_retenciones_are_never_silently_dropped() -> None:
 
 
 def test_a_ppd_comprobante_is_not_rule_4_3s() -> None:
-    """§8:182: a PPD purchase must never be booked under the PUE presumption (§8:171)."""
+    """§8/rule-4-4: a PPD purchase must never be booked under the PUE presumption
+    (§8/assumed-pue)."""
     refusal = _refused(rule_4_3(_context(_document(metodo_pago="PPD"))))
     assert _flag_types(refusal) == [ReviewFlagType.UNSUPPORTED_RULE]
 
@@ -339,7 +353,7 @@ def test_an_issued_document_is_not_rule_4_3s() -> None:
 
 
 def test_the_received_purchase_posts_end_to_end() -> None:
-    """Source facts → fiscal model → classify (§8a:207) → rule → validator → `POSTED`."""
+    """Source facts → fiscal model → classify (§8a/mapping-config) → rule → validator → `POSTED`."""
     document = replace(_document(), status=FiscalDocumentStatus.VIGENTE)
     mapping = YamlMappingProvider(_MAPPINGS).mapping_for(CONTRIBUTOR)
     context = _context(document, classification=mapping.classify(document))
@@ -353,5 +367,6 @@ def test_the_received_purchase_posts_end_to_end() -> None:
 
 
 def test_the_registry_the_validator_is_wired_with_matches_the_rule() -> None:
-    """§8:159's \"supported rule\": the id and version the validator checks are this rule's."""
+    """§8/posting-eligibility-gate's \"supported rule\": the id and version the validator checks
+    are this rule's."""
     assert SUPPORTED_RULES[RULE_4_3] == RULE_4_3_VERSION

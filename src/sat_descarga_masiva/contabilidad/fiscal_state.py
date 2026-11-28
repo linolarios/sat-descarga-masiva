@@ -1,11 +1,12 @@
-"""Project a `MetadataSnapshot` into the `document_status_changed` fiscal fact (§8a:203).
+"""Project a `MetadataSnapshot` into the `document_status_changed` fiscal fact
+(§8a/fiscal-event-kind).
 
 `fiscal_events` is the authoritative, append-only fiscal history (§4); a `MetadataSnapshot` is
 one *observation*. This module is the pure seam between the two: it decides whether an
 observation records a **transition between two observed fiscal states**, and if so emits exactly
-one `FiscalEvent` of §8a:203's single M3 kind.
+one `FiscalEvent` of §8a/fiscal-event-kind's single M3 kind.
 
-Two times, kept apart (§8a:203):
+Two times, kept apart (§8a/fiscal-event-kind):
 
 - ``effective_at`` is the snapshot's **fiscal** status date — the ``FechaCancelacion`` of a
   cancellation. It is never the observation instant: a later refresh cannot move when the
@@ -21,11 +22,13 @@ needs one for 4.15). The two other cases are *not* guessed at:
   transition and emits nothing — a baseline is not a change;
 - a **reinstatement** (``CANCELLED → VIGENTE``) is a real transition whose fiscal date a
   `MetadataSnapshot` does not carry (AGENT.md §8a defines no "vigente-from" date), so it is
-  refused loudly rather than dated by the retrieval instant, which §8a:203 forbids.
+  refused loudly rather than dated by the retrieval instant, which §8a/fiscal-event-kind forbids.
 
 A substitution (``motivo 01`` + ``TipoRelacion 04``) is **the same transition carried in
-``detail_json``**, never a second kind (§8a:203); `detail_json` records the cancellation reason
-and substitution UUID as the observation stated them, using the domain's own vocabulary.
+``detail_json``**, never a second kind (§8a/fiscal-event-kind); `detail_json` records the
+cancellation reason and substitution UUID as the observation stated them, using the domain's own
+vocabulary.
+
 """
 
 from __future__ import annotations
@@ -37,7 +40,8 @@ from sat_descarga_masiva.domain.model.fiscal_document import FiscalDocumentStatu
 from sat_descarga_masiva.domain.model.fiscal_event import FiscalEvent
 from sat_descarga_masiva.domain.model.metadata_snapshot import MetadataSnapshot
 
-#: §8a:203's one M3 kind. A substitution is this same transition carried in ``detail_json``.
+#: §8a/fiscal-event-kind's one M3 kind. A substitution is this same transition carried in
+#: ``detail_json``.
 DOCUMENT_STATUS_CHANGED = "document_status_changed"
 
 
@@ -64,7 +68,8 @@ def document_status_changed(
     if previous is FiscalDocumentStatus.CANCELLED:
         raise ValueError(
             "a reinstatement (CANCELLED -> VIGENTE) has no derivable effective date: a "
-            "MetadataSnapshot carries no 'vigente from' date, and §8a:203 forbids falling back "
+            "MetadataSnapshot carries no 'vigente from' date, and §8a/fiscal-event-kind forbids "
+            "falling back "
             "to the retrieval instant"
         )
     return None
@@ -83,11 +88,12 @@ def _cancellation_event(snapshot: MetadataSnapshot) -> FiscalEvent:
 
 
 def _cancellation_effective_at(snapshot: MetadataSnapshot) -> datetime:
-    """The cancellation's ``FechaCancelacion`` as an instant (§8a:203); refused if absent."""
+    """The cancellation's ``FechaCancelacion`` as an instant (§8a/fiscal-event-kind); refused if
+    absent."""
     if snapshot.cancellation_date is None:
         raise ValueError(
             "a cancelled observation carries no FechaCancelacion, so the status change has no "
-            "effective date (§8a:203: effective_at never falls back to recorded_at)"
+            "effective date (§8a/fiscal-event-kind: effective_at never falls back to recorded_at)"
         )
     return datetime(
         snapshot.cancellation_date.year,
@@ -98,7 +104,7 @@ def _cancellation_effective_at(snapshot: MetadataSnapshot) -> datetime:
 
 
 def _detail_json(snapshot: MetadataSnapshot) -> str:
-    """The transition's evidence, in the domain's own vocabulary (§8a:203)."""
+    """The transition's evidence, in the domain's own vocabulary (§8a/fiscal-event-kind)."""
     return json.dumps(
         {
             "status": snapshot.status.value,

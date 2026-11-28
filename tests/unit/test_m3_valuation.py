@@ -1,21 +1,26 @@
-"""M3/T7 — valuation: the one conversion between a proposal and §8:159's gate (§8a:226–231).
+"""M3/T7 — valuation: the one conversion between a proposal and §8/posting-eligibility-gate's gate
+(§8a/fx-resolution + §8a/fx-valuation-evidence).
 
-A rule proposes legs in the document's own currency; §8:193 books them in pesos. These tests
-pin the seam that does the conversion and the evidence it leaves behind:
+A rule proposes legs in the document's own currency; §8/fx-rate-port books them in pesos. These
+tests pin the seam that does the conversion and the evidence it leaves behind:
 
 - **`MXN` converts nothing.** No rate, no source, no date, and no provider is asked — ``None``
   is a closed outcome, not a missing answer;
-- **the source rate decides alone** (§8a:227), an **absent** rate may be answered by the
-  configured rung, and an **invalid** one is refused without consulting anybody (§8a:228);
+- **the source rate decides alone** (§8a/fx-source-rate), an **absent** rate may be answered by
+  the
+  configured rung, and an **invalid** one is refused without consulting anybody
+  (§8a/fx-provider-fallback);
 - **the conversion is per leg, rounded once** at `MoneyPolicy`'s scale, and the pesos must
-  balance exactly. When rounding breaks the balance the answer is a refusal — never a
-  synthesized rounding leg (§8a:230);
-- **the evidence survives persistence** (§8a:231): `valuation_date`, `valuation_source` and
-  `valuation_rate` round-trip through SQLite, and an `MXN` record reads back as
-  ``(None, None, None)``.
+  balance exactly. When rounding breaks the balance the answer is a refusal — never a synthesized
+  rounding leg (§8a/fx-rounding);
+- **the evidence survives persistence** (§8a/fx-valuation-evidence): `valuation_date`,
+  `valuation_source` and
+  `valuation_rate` round-trip through SQLite, and an `MXN` record reads back as ``(None, None,
+  None)``.
 
 The rule side is not re-tested here: which legs a document proposes is the rules' contract
-(§8:179–185), and this module starts from a proposal already shaped like one.
+(§8/rules-4-1-to-4-5b), and this module starts from a proposal already shaped like one.
+
 """
 
 from __future__ import annotations
@@ -109,7 +114,7 @@ class _RecordingRateProvider:
 def _document(
     *, moneda: str = "MXN", tipo_cambio: str | None = None, tipo: str = "I"
 ) -> FiscalDocument:
-    """A coherent purchase as *source* facts, in the currency the test needs (§8:193)."""
+    """A coherent purchase as *source* facts, in the currency the test needs (§8/fx-rate-port)."""
     raw = RawCfd(
         tipo=tipo,
         version="4.0",
@@ -131,7 +136,8 @@ def _document(
     parsed = build_fiscal_document(raw, SOURCE_HASH)
     assert parsed.document is not None, parsed.outcome
     assert parsed.outcome is ParseOutcome.PARSED
-    # §8:159 — only a *resolved* vigente source can post; the parse's own default is UNKNOWN.
+    # §8/posting-eligibility-gate — only a *resolved* vigente source can post; the parse's own
+    # default is UNKNOWN.
     return replace(parsed.document, status=FiscalDocumentStatus.VIGENTE)
 
 
@@ -144,7 +150,7 @@ def _line(role: AccountRole, key: str, side: LineSide, amount: str) -> JournalLi
 def _proposal(
     *, amounts: tuple[str, str, str] = ("100.00", "16.00", "116.00")
 ) -> ProposedJournalEntry:
-    """The 4.3 shape in the document's own currency — what a rule hands over (§8:181)."""
+    """The 4.3 shape in the document's own currency — what a rule hands over (§8/rule-4-3)."""
     base, iva, total = amounts
     return ProposedJournalEntry(
         rule_id=RULE_ID,
@@ -191,7 +197,7 @@ def _flag_types(decision: PostingDecision) -> list[ReviewFlagType]:
 
 
 def test_an_mxn_document_is_not_valued_and_no_provider_is_consulted() -> None:
-    """§8a:226: `MXN` needs no valuation, so the outcome records none and asks nothing."""
+    """§8a/fx-resolution: `MXN` needs no valuation, so the outcome records none and asks nothing."""
     provider = _RecordingRateProvider("17.5")
     policy = FXRateResolutionPolicy(configured=provider)
 
@@ -207,7 +213,8 @@ def test_an_mxn_document_is_not_valued_and_no_provider_is_consulted() -> None:
 
 
 def test_the_rate_the_document_states_values_every_leg() -> None:
-    """§8a:227/230: the source rate decides, and each leg is converted and rounded once."""
+    """§8a/fx-source-rate + §8a/fx-rounding: the source rate decides, and each leg is converted
+    and rounded once."""
     provider = _RecordingRateProvider("99.0")  # would disagree; it is never asked
     policy = FXRateResolutionPolicy(configured=provider)
 
@@ -232,7 +239,8 @@ def test_the_rate_the_document_states_values_every_leg() -> None:
 
 
 def test_a_valued_proposal_is_posted_with_its_evidence() -> None:
-    """§8:159/§8a:231: the gate posts the pesos and the decision carries the valuation."""
+    """§8/posting-eligibility-gate + §8a/fx-valuation-evidence: the gate posts the pesos and the
+    decision carries the valuation."""
     valued = _value(_document(moneda="USD", tipo_cambio="17.5"))
 
     decision = _gate(_document(moneda="USD", tipo_cambio="17.5"), valued)
@@ -253,7 +261,8 @@ def test_a_valued_proposal_is_posted_with_its_evidence() -> None:
 
 
 def test_an_absent_rate_may_be_answered_by_the_configured_rung() -> None:
-    """§8:193/§8a:228: a provider is a fallback for a rate the document does *not* state."""
+    """§8/fx-rate-port + §8a/fx-provider-fallback: a provider is a fallback for a rate the
+    document does *not* state."""
     provider = _RecordingRateProvider("20.0")
     policy = FXRateResolutionPolicy(configured=provider)
     document = _document(moneda="USD")
@@ -273,7 +282,7 @@ def test_an_absent_rate_may_be_answered_by_the_configured_rung() -> None:
 
 
 def test_an_absent_rate_with_no_answer_is_ambiguous_fx_never_a_guess() -> None:
-    """§8a:229: priority exhausted is `AMBIGUOUS_FX` on a `PROPOSED` entry."""
+    """§8a/fx-ambiguous-refusal: priority exhausted is `AMBIGUOUS_FX` on a `PROPOSED` entry."""
     document = _document(moneda="USD")
 
     outcome = _value(document)
@@ -296,7 +305,8 @@ def test_an_absent_rate_with_no_answer_is_ambiguous_fx_never_a_guess() -> None:
     ids=["zero", "negative", "nan", "infinity"],
 )
 def test_a_stated_rate_that_cannot_be_used_is_refused_without_a_fallback(rate: str) -> None:
-    """§8a:228: an invalid source fact must never disappear behind a configured one."""
+    """§8a/fx-provider-fallback: an invalid source fact must never disappear behind a configured
+    one."""
     provider = _RecordingRateProvider("20.0")
     policy = FXRateResolutionPolicy(configured=provider)
     document = _document(moneda="USD", tipo_cambio=rate)
@@ -316,7 +326,8 @@ def test_a_stated_rate_that_cannot_be_used_is_refused_without_a_fallback(rate: s
 
 
 def test_conversion_that_cannot_balance_is_refused_and_no_leg_is_synthesized() -> None:
-    """§8a:230: 100 + 16 at 2.00245 round to 200.25 + 32.04 ≠ 232.28 — and nothing plugs it."""
+    """§8a/fx-rounding: 100 + 16 at 2.00245 round to 200.25 + 32.04 ≠ 232.28 — and nothing plugs
+    it."""
     document = _document(moneda="USD", tipo_cambio="2.00245")
 
     outcome = _value(document)
@@ -339,7 +350,7 @@ def _record(
     *,
     valuation: tuple[date, FXSource, Decimal] | None = None,
 ) -> JournalEntryRecord:
-    """One posting as the ledger writes it, with or without §8a:231's evidence."""
+    """One posting as the ledger writes it, with or without §8a/fx-valuation-evidence's evidence."""
     valuation_date, valuation_source, valuation_rate = (
         (None, None, None) if valuation is None else valuation
     )
@@ -378,7 +389,8 @@ def _store() -> SqliteJournalEntryStore:
 
 
 def test_a_conversion_reads_back_exactly_as_it_was_recorded() -> None:
-    """§8a:231: date, source and rate round-trip through SQLite without being re-derived."""
+    """§8a/fx-valuation-evidence: date, source and rate round-trip through SQLite without being
+    re-derived."""
     store = _store()
     record = _record(valuation=(FECHA, FXSource.SOURCE_DOCUMENT, Decimal("17.5")))
 
@@ -395,7 +407,8 @@ def test_a_conversion_reads_back_exactly_as_it_was_recorded() -> None:
 
 
 def test_an_mxn_posting_reads_back_with_no_valuation_evidence() -> None:
-    """§8a:226: nothing converted, so the three columns stay NULL — not zero, not blank."""
+    """§8a/fx-resolution: nothing converted, so the three columns stay NULL — not zero, not
+    blank."""
     store = _store()
     record = _record()
 
@@ -411,7 +424,8 @@ def test_an_mxn_posting_reads_back_with_no_valuation_evidence() -> None:
 
 
 def test_a_half_recorded_valuation_is_refused_by_the_record_itself() -> None:
-    """§8a:231: a rate without its date and source cannot re-derive anything, so it never exists."""
+    """§8a/fx-valuation-evidence: a rate without its date and source cannot re-derive anything,
+    so it never exists."""
     with pytest.raises(ValueError, match="recorded whole"):
         _record(valuation=(None, FXSource.SOURCE_DOCUMENT, Decimal("17.5")))
 
@@ -420,7 +434,8 @@ def test_a_half_recorded_valuation_is_refused_by_the_record_itself() -> None:
 
 
 def test_a_rep_header_is_not_valued_here() -> None:
-    """§8:192/§8a:232: a `P` comprobante's header states no currency the entry is valued in."""
+    """§8/rep-4-5 + §8a/fx-parked-scope: a `P` comprobante's header states no currency the entry
+    is valued in."""
     provider = _RecordingRateProvider("20.0")
     policy = FXRateResolutionPolicy(configured=provider)
 

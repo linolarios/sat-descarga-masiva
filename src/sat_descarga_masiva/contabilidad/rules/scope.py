@@ -1,16 +1,17 @@
-"""Rules 4.11/4.12/4.14 — §8:161's exact ``SKIPPED`` set, and nothing beyond it.
+"""Rules 4.11/4.12/4.14 — §8/skipped-vs-needs-review's exact ``SKIPPED`` set, and nothing beyond it.
 
-``SKIPPED`` is the narrowest word in the engine: it asserts that **no human decision is
-needed**. §8:161 therefore enumerates it exactly — ``T`` (traslado); ``N`` (payroll)
-**recibido**; ``R`` (retenciones) **recibido**, the acuse that feeds DIOT. Everything
-that merely looks similar is a refusal instead: ``N``/``R`` **emitido** are the payroll
-and withholding *drafts* of §8a:205 (zero lines, ``NEEDS_REVIEW``), an undetermined
-perspective is never silently skipped (§8:163), and any unsupported document type goes
-to review (§8:161: "Unsupported is never silently ``SKIPPED``").
+``SKIPPED`` is the narrowest word in the engine: it asserts that **no human decision is needed**.
+§8/skipped-vs-needs-review therefore enumerates it exactly — ``T`` (traslado); ``N`` (payroll)
+**recibido**; ``R`` (retenciones) **recibido**, the acuse that feeds DIOT. Everything that merely
+looks similar is a refusal instead: ``N``/``R`` **emitido** are the payroll and withholding
+*drafts* of §8a/payroll-withholding-drafts (zero lines, ``NEEDS_REVIEW``), an undetermined
+perspective is never silently skipped (§8/perspective-router), and any unsupported document type
+goes to review (§8/skipped-vs-needs-review: "Unsupported is never silently ``SKIPPED``").
 
-``OUT_OF_SCOPE_RULES`` is that enumeration as data and :func:`out_of_scope` is the only
-door to a `Skip`, so the set cannot quietly grow: a new case means a new row in the table
-with its own §8 rule id, versioned and covered by tests (§12).
+``OUT_OF_SCOPE_RULES`` is that enumeration as data and :func:`out_of_scope` is the only door to a
+`Skip`, so the set cannot quietly grow: a new case means a new row in the table with its own §8
+rule id, versioned and covered by tests (§12).
+
 """
 
 from __future__ import annotations
@@ -24,18 +25,20 @@ from sat_descarga_masiva.domain.enums.comprobante import TipoComprobante
 from sat_descarga_masiva.domain.model.perspective import Perspective
 
 #: Bumped when one of these rules' decisions changes. It travels in every entry's
-#: fingerprint (§8:194), so a skip recorded today stays explainable against the rule
+#: fingerprint (§8/idempotency-fingerprint), so a skip recorded today stays explainable against the
+#: rule
 #: version that produced it.
 RULE_VERSION = "1"
 
-#: The two *decided* perspectives. UNDETERMINED is deliberately absent (§8:163): a skip
+#: The two *decided* perspectives. UNDETERMINED is deliberately absent (§8/perspective-router): a
+#: skip
 #: is a decision, and an undetermined perspective is precisely what cannot be decided.
 _DECIDED = frozenset({Perspective.EMITIDO, Perspective.RECIBIDO})
 
 
 @dataclass(frozen=True)
 class OutOfScopeRule:
-    """One §8:161 case: a document type (and perspective) that is not accounted.
+    """One §8/skipped-vs-needs-review case: a document type (and perspective) that is not accounted.
 
     ``rule_id`` is the case's §8 number and is what the persisted entry carries, so a
     skip is auditable from the ledger alone — ``detail`` is for humans only. The rule is
@@ -53,12 +56,14 @@ class OutOfScopeRule:
         return tipo is self.tipo and perspective in self.perspectives
 
     def skip(self, request: PostingContext, entry_date: date) -> Skip:
-        """The `Skip` for this case, dated on the document's own ``Fecha`` (§8a:209).
+        """The `Skip` for this case, dated on the document's own ``Fecha``
+        (§8a/fiscal-document-fecha).
 
-        ``entry_date`` is passed in rather than read here because the caller has already
-        proven it exists: a skip has to be dated to be recordable, so
+        ``entry_date`` is passed in rather than read here because the caller has already proven
+        it exists: a skip has to be dated to be recordable, so
         :func:`out_of_scope` refuses an undatable document instead of constructing an
         entry it could never persist.
+
         """
         return Skip(
             entry=ProposedJournalEntry(
@@ -74,7 +79,8 @@ class OutOfScopeRule:
         )
 
 
-#: §8:161's SKIPPED set, complete. Order is the table's, so a scan enumerates 4.11, 4.12,
+#: §8/skipped-vs-needs-review's SKIPPED set, complete. Order is the table's, so a scan enumerates
+#: 4.11, 4.12,
 #: 4.14; the rules are disjoint (one type plus perspective set each), so order is not
 #: load-bearing — but it stays deterministic for logs and tests.
 OUT_OF_SCOPE_RULES: tuple[OutOfScopeRule, ...] = (
@@ -82,19 +88,21 @@ OUT_OF_SCOPE_RULES: tuple[OutOfScopeRule, ...] = (
         rule_id="4.11",
         tipo=TipoComprobante.NOMINA,
         perspectives=frozenset({Perspective.RECIBIDO}),
-        detail="tipo N recibido: a payroll receipt is deliberately not accounted (§8:161)",
+        detail="tipo N recibido: a payroll receipt is deliberately not accounted "
+        "(§8/skipped-vs-needs-review)",
     ),
     OutOfScopeRule(
         rule_id="4.12",
         tipo=TipoComprobante.TRASLADO,
         perspectives=_DECIDED,
-        detail="tipo T: a traslado carries no financial operation (§8:161)",
+        detail="tipo T: a traslado carries no financial operation (§8/skipped-vs-needs-review)",
     ),
     OutOfScopeRule(
         rule_id="4.14",
         tipo=TipoComprobante.RETENCIONES,
         perspectives=frozenset({Perspective.RECIBIDO}),
-        detail="tipo R recibido: the retenciones acuse feeds DIOT instead (§8:161)",
+        detail="tipo R recibido: the retenciones acuse feeds DIOT instead "
+        "(§8/skipped-vs-needs-review)",
     ),
 )
 
@@ -102,12 +110,13 @@ OUT_OF_SCOPE_RULES: tuple[OutOfScopeRule, ...] = (
 def out_of_scope(request: PostingContext) -> Skip | None:
     """The ``SKIPPED`` decision for this document, or ``None`` when it is not a skip case.
 
-    ``None`` deliberately covers every neighbour: the ``N``/``R`` EMITIDO drafts, an
-    undetermined perspective, an unsupported document type — and a document that could
-    not be **recorded** as a skip, i.e. one with no ``Fecha`` to date its entry by
-    (§8a:209) or no TFD UUID to key its fingerprint by (§8:194, §11 M3's NOT NULL
-    columns). All of those belong to the validator's refusal path (§8:158/159/161);
-    none of them is a skip, and none is a crash.
+    ``None`` deliberately covers every neighbour: the ``N``/``R`` EMITIDO drafts, an undetermined
+    perspective, an unsupported document type — and a document that could not be **recorded** as
+    a skip, i.e. one with no ``Fecha`` to date its entry by (§8a/fiscal-document-fecha) or no TFD
+    UUID to key its fingerprint by (§8/idempotency-fingerprint, §11 M3's NOT NULL columns). All
+    of those belong to the validator's refusal path (§8/posting-eligibility-gate +
+    §8/skipped-vs-needs-review); none of them is a skip, and none is a crash.
+
     """
     document = request.document
     tipo = TipoComprobante.of(document.tipo)

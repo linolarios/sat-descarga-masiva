@@ -270,7 +270,7 @@ def test_the_contabilidad_package_uses_no_float_amounts() -> None:
 def test_the_journal_records_a_store_writes_are_the_engines_own() -> None:
     """§4: the codec and the aggregate a store writes carry no adapter and no library.
 
-    A SQLite adapter has to import `JournalEntryRecord` and §8:171's codec, and the engine
+    A SQLite adapter has to import `JournalEntryRecord` and §8/assumed-pue's codec, and the engine
     has to be able to enforce the POSTED invariant without one — so the module owning both
     is judged by the same allow-list as the rest of `contabilidad/`: the standard library,
     the domain and the application, and nothing else.
@@ -279,7 +279,8 @@ def test_the_journal_records_a_store_writes_are_the_engines_own() -> None:
     assert not _forbidden_modules(modules)
     assert not _external_modules(modules)
     assert sorted(module for module in modules if module.startswith("sat_descarga_masiva")) == [
-        # §8a:231's `FXSource` is the persisted valuation vocabulary the record names. §4 rule 3
+        # §8a/fx-valuation-evidence's `FXSource` is the persisted valuation vocabulary the record
+        # names. §4 rule 3
         # allows `contabilidad` to depend on *application abstractions*, and the import is
         # typing-only — the journal still names no adapter and reads no rate itself.
         "sat_descarga_masiva.application.ports.accounting",
@@ -406,12 +407,14 @@ def test_a25_the_new_stage_depends_inward_only() -> None:
 def test_the_reposting_rule_module_reads_the_engine_and_the_domain_only() -> None:
     """§4/§8: a rule is *pure over its context*, which is a dependency claim, not a style one.
 
-    `reposting.py` computes §8:192's REP rows, so it must be unable to do what the design forbids:
-    it may not import `posting.py` (the engine's registry appends its rows, not the other way
-    round), it may not reach for a store to learn whether an original was posted — that presence
-    arrives as `PostingContext.posted_source_uuids` — and it may not name an account, since §8a:207
-    keeps every account number in the mapping. Its imports are therefore exactly: the engine's own
-    contract, journal vocabulary and roles, plus the domain model it reads.
+    `reposting.py` computes §8/rep-4-5's REP rows, so it must be unable to do what the design
+    forbids: it may not import `posting.py` (the engine's registry appends its rows, not the
+    other way round), it may not reach for a store to learn whether an original was posted — that
+    presence arrives as `PostingContext.posted_source_uuids` — and it may not name an account,
+    since §8a/mapping-config keeps every account number in the mapping. Its imports are therefore
+    exactly: the engine's own contract, journal vocabulary and roles, plus the domain model it
+    reads.
+
     """
     modules = _imported_modules(_package_sources()["rules/reposting.py"], filename="reposting.py")
     assert not _forbidden_modules(modules)
@@ -432,13 +435,14 @@ def test_the_reposting_rule_module_reads_the_engine_and_the_domain_only() -> Non
 
 
 def test_the_credit_note_rule_module_reads_the_engine_and_the_domain_only() -> None:
-    """§4/§8: `credit_notes.py` books §8a:212 and may not reach past its context.
+    """§4/§8: `credit_notes.py` books §8a/egreso-cash-basis and may not reach past its context.
 
     It is the other half of the family `posting.py` appends, so it may not import the registry
     that appends it, may not open a repository to learn what the original said — that arrives as
-    `PostingContext.related_documents` — and may not name an account (§8a:207). Its imports are
-    therefore the engine own contract, journal vocabulary, roles and shared arithmetic, plus the
-    domain model it reads.
+    `PostingContext.related_documents` — and may not name an account (§8a/mapping-config). Its
+    imports are therefore the engine own contract, journal vocabulary, roles and shared
+    arithmetic, plus the domain model it reads.
+
     """
     modules = _imported_modules(
         _package_sources()["rules/credit_notes.py"], filename="credit_notes.py"
@@ -460,13 +464,15 @@ def test_the_credit_note_rule_module_reads_the_engine_and_the_domain_only() -> N
 
 
 def test_the_cancellation_rule_module_reads_the_engine_and_the_domain_only() -> None:
-    """§4/§8:194: `cancellation.py` may not reach past its context for the history it reverses.
+    """§4/§8/cancellation-temporal: `cancellation.py` may not reach past its context for the history
+    it reverses.
 
-    The posted record arrives as `PostingContext.previous_entries` and the cancellation's effective
-    date as `PostingContext.cancellation_effective_on`, so the rule may not open a journal store,
-    may not re-read the document's artifacts and may not import the registry that appends it. Its
-    imports are therefore the engine's own contract, journal vocabulary and roles, plus the domain
-    model.
+    The posted record arrives as `PostingContext.previous_entries` and the cancellation's
+    effective date as `PostingContext.cancellation_effective_on`, so the rule may not open a
+    journal store, may not re-read the document's artifacts and may not import the registry that
+    appends it. Its imports are therefore the engine's own contract, journal vocabulary and
+    roles, plus the domain model.
+
     """
     modules = _imported_modules(
         _package_sources()["rules/cancellation.py"], filename="cancellation.py"

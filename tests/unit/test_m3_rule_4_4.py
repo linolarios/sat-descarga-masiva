@@ -1,13 +1,15 @@
-"""M3 step 4f: rule 4.4 — a received PPD purchase comprobante (§8:182).
+"""M3 step 4f: rule 4.4 — a received PPD purchase comprobante (§8/rule-4-4).
 
 The mirror of 4.3 with one difference that matters: nothing is presumed paid. The payable lands
 on `PROVEEDORES` (not the clearing account), the IVA is the *pending* creditable kind
-(`IVA_ACRED_PENDIENTE`), and the entry carries **no** `ASSUMED_PUE` (§8:171/§8a:208). The
-classified base role (`Gasto`/`Inventario`) is 4.3's, resolved the same way (§8a:196/207).
+(`IVA_ACRED_PENDIENTE`), and the entry carries **no** `ASSUMED_PUE` (§8/assumed-pue +
+§8a/assumed-pue-promotion). The classified base role (`Gasto`/`Inventario`) is 4.3's, resolved
+the same way (§8/classification-account-role + §8a/mapping-config).
 
 So these tests focus where 4.4 differs: which leg the money lands on, which IVA role it books,
 that the PUE row cannot claim a PPD document (and vice versa), and one golden end-to-end posting
 through the mapping file.
+
 """
 
 from dataclasses import replace
@@ -116,11 +118,11 @@ def _legs(entry: ProposedJournalEntry) -> list[tuple[AccountRole, LineSide, str]
     return [(line.account_role, line.side, str(line.amount.amount)) for line in entry.lines]
 
 
-# --- the golden entry (§8:182) ----------------------------------------------------------
+# --- the golden entry (§8/rule-4-4) ----------------------------------------------------------
 
 
 def test_rule_4_4_posts_the_received_ppd_purchase() -> None:
-    """§8:182: `DR Gasto=base · DR IVA Acred. Pendiente=IVA · CR Proveedores=Total`."""
+    """§8/rule-4-4: `DR Gasto=base · DR IVA Acred. Pendiente=IVA · CR Proveedores=Total`."""
     entry = _posted(rule_4_4(_context()))
     assert _legs(entry) == [
         (AccountRole.GASTO, LineSide.DEBE, "100.00"),
@@ -134,13 +136,14 @@ def test_rule_4_4_posts_the_received_ppd_purchase() -> None:
 
 
 def test_the_base_leg_carries_the_classified_role() -> None:
-    """§8a:207: the mapping decides the base role for 4.4 exactly as it does for 4.3."""
+    """§8a/mapping-config: the mapping decides the base role for 4.4 exactly as it does for 4.3."""
     entry = _posted(rule_4_4(_context(classification=AccountRole.INVENTARIO)))
     assert _legs(entry)[0] == (AccountRole.INVENTARIO, LineSide.DEBE, "100.00")
 
 
 def test_a_ppd_purchase_presumes_nothing_paid() -> None:
-    """§8:171/§8:182: the payable proves neither payment nor PUE — no assumption, no clearing."""
+    """§8/assumed-pue + §8/rule-4-4: the payable proves neither payment nor PUE — no assumption,
+    no clearing."""
     entry = _posted(rule_4_4(_context()))
     assert entry.assumptions == ()
     assert AccountingAssumption.ASSUMED_PUE not in entry.assumptions
@@ -148,13 +151,15 @@ def test_a_ppd_purchase_presumes_nothing_paid() -> None:
 
 
 def test_the_line_keys_stay_structural() -> None:
-    """§8:194: the leg identities are base/iva/total — the assumption is not in a key."""
+    """§8/idempotency-fingerprint: the leg identities are base/iva/total — the assumption is not
+    in a key."""
     entry = _posted(rule_4_4(_context()))
     assert [line.line_key for line in entry.lines] == ["base", "iva", "total"]
 
 
 def test_the_entry_carries_the_documents_own_provenance() -> None:
-    """§8:169/194 + §8a:209: dated and keyed by the document, never by 'today'."""
+    """§8/ledger-fact-invariant + §8/idempotency-fingerprint + §8a/fiscal-document-fecha: dated
+    and keyed by the document, never by 'today'."""
     document = _document()
     entry = _posted(rule_4_4(_context(document)))
     assert entry.contributor_rfc == CONTRIBUTOR
@@ -164,7 +169,8 @@ def test_the_entry_carries_the_documents_own_provenance() -> None:
 
 
 def test_rule_4_4_shares_the_base_and_discount_calculation() -> None:
-    """§8:175/191 + §8a:204: the row differs in where the money lands, not in the base."""
+    """§8/base-subtotal-minus-discount + §8/discounts + §8a/discount-policy-net: the row differs
+    in where the money lands, not in the base."""
     document = _document(
         subtotal="200.00",
         descuento="20.00",
@@ -200,13 +206,14 @@ def test_an_exempt_purchase_posts_without_an_iva_leg() -> None:
 
 
 def test_a_document_without_a_classification_is_reviewed() -> None:
-    """No resolved classification is a missing precondition, never a presumed Gasto (§8a:207)."""
+    """No resolved classification is a missing precondition, never a presumed Gasto
+    (§8a/mapping-config)."""
     refusal = _refused(rule_4_4(_context(classification=None)))
     assert _flag_types(refusal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
 
 
 def test_a_pue_comprobante_is_not_rule_4_4s() -> None:
-    """§8:181: a PUE purchase must never carry 4.4's payable/Pendiente treatment."""
+    """§8/rule-4-3: a PUE purchase must never carry 4.4's payable/Pendiente treatment."""
     refusal = _refused(rule_4_4(_context(_document(metodo_pago="PUE"))))
     assert _flag_types(refusal) == [ReviewFlagType.UNSUPPORTED_RULE]
 
@@ -229,7 +236,7 @@ def test_a_total_that_disagrees_with_the_documents_arithmetic_is_reviewed() -> N
 
 
 def test_the_received_ppd_purchase_posts_end_to_end() -> None:
-    """Source facts → fiscal model → classify (§8a:207) → rule → validator → `POSTED`."""
+    """Source facts → fiscal model → classify (§8a/mapping-config) → rule → validator → `POSTED`."""
     document = replace(_document(), status=FiscalDocumentStatus.VIGENTE)
     mapping = YamlMappingProvider(_MAPPINGS).mapping_for(CONTRIBUTOR)
     context = _context(document, classification=mapping.classify(document))
@@ -243,5 +250,6 @@ def test_the_received_ppd_purchase_posts_end_to_end() -> None:
 
 
 def test_the_registry_the_validator_is_wired_with_matches_the_rule() -> None:
-    """§8:159's \"supported rule\": the id and version the validator checks are this rule's."""
+    """§8/posting-eligibility-gate's \"supported rule\": the id and version the validator checks
+    are this rule's."""
     assert SUPPORTED_RULES[RULE_4_4] == RULE_4_4_VERSION

@@ -1,10 +1,10 @@
-"""M3 step E2: rule 4.8 — a credit note over a PUE original, received (§8a:212).
+"""M3 step E2: rule 4.8 — a credit note over a PUE original, received (§8a/egreso-cash-basis).
 
-A received credit note reverses §8:181 (4.3): the cash comes back as a debit to `CLEARING`,
+A received credit note reverses §8/rule-4-3 (4.3): the cash comes back as a debit to `CLEARING`,
 the classified base role (`Gasto`/`Inventario`) is credited, and so is the IVA that was booked
 as paid (`IVA_ACRED_PAGADO`). The base role is the one thing the row does not fix, so the
 client's `ClaveProdServ → AccountingCategory → AccountRole` answer arrives on the context and a
-note that does not reduce to one postable role is reviewed whole (§8a:207).
+note that does not reduce to one postable role is reviewed whole (§8a/mapping-config).
 
 The refund itself is not observable yet, so every entry carries `EGRESO_IVA_EVIDENCE_MISSING`
 and stays `PROPOSED` with complete, balanced legs.
@@ -142,11 +142,13 @@ def _legs(review: ReviewRequest) -> list[tuple[AccountRole, LineSide, str]]:
     return [(line.account_role, line.side, str(line.amount.amount)) for line in entry.lines]
 
 
-# --- the golden reversal (§8a:212) -------------------------------------------------------
+# --- the golden reversal (§8a/egreso-cash-basis)
+# -------------------------------------------------------
 
 
 def test_rule_4_8_reverses_the_received_pue_entry() -> None:
-    """§8a:212: `DR Clearing=Total · CR Gasto=base · CR IVA Acred. Pagado=IVA` — 4.3 mirrored."""
+    """§8a/egreso-cash-basis: `DR Clearing=Total · CR Gasto=base · CR IVA Acred. Pagado=IVA` —
+    4.3 mirrored."""
     review = _refused(rule_4_8(_context()))
     assert _legs(review) == [
         (AccountRole.CLEARING, LineSide.DEBE, "116.00"),
@@ -162,19 +164,21 @@ def test_rule_4_8_reverses_the_received_pue_entry() -> None:
 
 
 def test_the_entry_names_the_evidence_it_cannot_observe() -> None:
-    """§8a:212: nothing observes the refund, so the complete entry must not post."""
+    """§8a/egreso-cash-basis: nothing observes the refund, so the complete entry must not post."""
     review = _refused(rule_4_8(_context()))
     assert _flag_types(review) == [ReviewFlagType.EGRESO_IVA_EVIDENCE_MISSING]
 
 
 def test_the_base_leg_carries_the_classified_role() -> None:
-    """§8a:207: the mapping decides the base role for a received note, exactly as for 4.3."""
+    """§8a/mapping-config: the mapping decides the base role for a received note, exactly as for
+    4.3."""
     review = _refused(rule_4_8(_context(classification=AccountRole.INVENTARIO)))
     assert _legs(review)[1] == (AccountRole.INVENTARIO, LineSide.HABER, "100.00")
 
 
 def test_the_note_presumes_nothing_paid() -> None:
-    """§8:171/§8a:212: a note is not paid, so its mirror books no `ASSUMED_PUE`."""
+    """§8/assumed-pue + §8a/egreso-cash-basis: a note is not paid, so its mirror books no
+    `ASSUMED_PUE`."""
     review = _refused(rule_4_8(_context()))
     entry = review.entry
     assert entry is not None
@@ -182,7 +186,8 @@ def test_the_note_presumes_nothing_paid() -> None:
 
 
 def test_the_line_keys_stay_structural() -> None:
-    """§8:194: clearing/base/iva identify the legs; the evidence flag is not part of a key."""
+    """§8/idempotency-fingerprint: clearing/base/iva identify the legs; the evidence flag is not
+    part of a key."""
     review = _refused(rule_4_8(_context()))
     entry = review.entry
     assert entry is not None
@@ -203,7 +208,8 @@ def test_an_exempt_note_books_no_iva_leg() -> None:
 
 
 def test_the_entry_carries_the_notes_own_provenance() -> None:
-    """§8:169/194 + §8a:209: keyed and dated by the note, never by the original."""
+    """§8/ledger-fact-invariant + §8/idempotency-fingerprint + §8a/fiscal-document-fecha: keyed
+    and dated by the note, never by the original."""
     document = _document()
     review = _refused(rule_4_8(_context(document)))
     entry = review.entry
@@ -218,7 +224,7 @@ def test_the_entry_carries_the_notes_own_provenance() -> None:
 
 
 def test_a_received_note_without_a_classification_is_reviewed() -> None:
-    """§8a:207: no resolved role is a missing precondition, never a presumed Gasto."""
+    """§8a/mapping-config: no resolved role is a missing precondition, never a presumed Gasto."""
     review = _refused(rule_4_8(_context(classification=None)))
     assert _flag_types(review) == [ReviewFlagType.MISSING_SOURCE_FIELD]
     entry = review.entry
@@ -226,17 +232,18 @@ def test_a_received_note_without_a_classification_is_reviewed() -> None:
 
 
 def test_a_capital_goods_note_is_refused_by_kind() -> None:
-    """§8:167: the refusal's machine-readable kind maps the flag, not its prose."""
+    """§8/posting-state-vs-review-state: the refusal's machine-readable kind maps the flag, not
+    its prose."""
     refusal = ClassificationRefusal(
         ClassificationRefusalKind.CAPITAL_GOODS,
-        "an activo fijo product is not a postable category (§8a:196)",
+        "an activo fijo product is not a postable category (§8/classification-account-role)",
     )
     review = _refused(rule_4_8(_context(classification=refusal)))
     assert _flag_types(review) == [ReviewFlagType.UNSUPPORTED_RULE]
 
 
 def test_an_unclassified_product_is_an_unmapped_account() -> None:
-    """§8a:207: an unknown ClaveProdServ leaves the account unmapped, and says so."""
+    """§8a/mapping-config: an unknown ClaveProdServ leaves the account unmapped, and says so."""
     refusal = ClassificationRefusal(
         ClassificationRefusalKind.UNCLASSIFIED_PRODUCT,
         "no AccountingCategory for this ClaveProdServ",
@@ -249,13 +256,14 @@ def test_an_unclassified_product_is_an_unmapped_account() -> None:
 
 
 def test_a_ppd_note_over_a_pue_original_is_still_rule_4_8s() -> None:
-    """§8a:212: the note's own method is ignored; the original's PUE selects this row."""
+    """§8a/egreso-cash-basis: the note's own method is ignored; the original's PUE selects this
+    row."""
     review = _refused(rule_4_8(_context(_document(metodo_pago=PPD))))
     assert _legs(review)[0] == (AccountRole.CLEARING, LineSide.DEBE, "116.00")
 
 
 def test_a_ppd_original_is_not_rule_4_8s() -> None:
-    """§8a:212: a PPD original is 4.9's row, never this one's clearing treatment."""
+    """§8a/egreso-cash-basis: a PPD original is 4.9's row, never this one's clearing treatment."""
     review = _refused(rule_4_8(_context(original=_original(metodo_pago=PPD))))
     assert _flag_types(review) == [ReviewFlagType.UNSUPPORTED_RULE]
     entry = review.entry
@@ -273,7 +281,7 @@ def test_an_issued_note_is_not_rule_4_8s() -> None:
 
 
 def test_an_unposted_original_is_recorded_and_refused() -> None:
-    """§8:173: a note cannot reverse a payable the ledger never held."""
+    """§8/rule-contract: a note cannot reverse a payable the ledger never held."""
     review = _refused(rule_4_8(_context(original=_original(posted=False))))
     assert _flag_types(review) == [ReviewFlagType.EGRESO_ORIGINAL_NOT_POSTED]
     entry = review.entry
@@ -281,7 +289,8 @@ def test_an_unposted_original_is_recorded_and_refused() -> None:
 
 
 def test_a_note_that_exceeds_its_original_is_refused() -> None:
-    """§8a:212: the original's Total caps a single note; more would overstate the reversal."""
+    """§8a/egreso-cash-basis: the original's Total caps a single note; more would overstate the
+    reversal."""
     review = _refused(rule_4_8(_context(original=_original(total=_money("115.00")))))
     assert _flag_types(review) == [ReviewFlagType.EGRESO_EXCEEDS_ORIGINAL]
 
@@ -293,7 +302,7 @@ def test_an_original_without_a_total_is_reviewed() -> None:
 
 
 def test_a_note_in_another_currency_is_not_valued() -> None:
-    """§8:193: no rate chain valued the note, so its reversal would be a conversion."""
+    """§8/fx-rate-port: no rate chain valued the note, so its reversal would be a conversion."""
     document = replace(_document(), moneda="USD")
     review = _refused(rule_4_8(_context(document)))
     assert _flag_types(review) == [ReviewFlagType.AMBIGUOUS_FX]
@@ -303,12 +312,13 @@ def test_a_note_in_another_currency_is_not_valued() -> None:
 
 
 def test_the_registry_contains_rule_4_8_at_its_version() -> None:
-    """§8:159's supported rule: the validator is wired with this row's id and version."""
+    """§8/posting-eligibility-gate's supported rule: the validator is wired with this row's id
+    and version."""
     assert SUPPORTED_RULES[RULE_4_8] == RULE_4_8_VERSION
 
 
 def test_the_selector_finds_rule_4_8_for_a_received_pue_original() -> None:
-    """§8:161: a received `E` note over a PUE original is claimed by 4.8."""
+    """§8/skipped-vs-needs-review: a received `E` note over a PUE original is claimed by 4.8."""
     review = _refused(propose(_context()))
     entry = review.entry
     assert entry is not None

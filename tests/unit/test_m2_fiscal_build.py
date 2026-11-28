@@ -104,7 +104,7 @@ def test_retention_amounts_normalized() -> None:
     assert doc.impuestos.retenciones[0].importe == NormalizedAmount(Decimal("10.00"))
 
 
-# --- the header Fecha (§8a:209) ---------------------------------------------
+# --- the header Fecha (§8a/fiscal-document-fecha) ---------------------------------------------
 
 
 def test_fecha_is_dated_from_the_source_text() -> None:
@@ -122,7 +122,8 @@ def test_the_written_calendar_date_survives_a_source_offset() -> None:
 
 
 def test_an_absent_or_malformed_fecha_stays_absent() -> None:
-    """No date is invented here: an undatable document is a downstream review case (§8:159)."""
+    """No date is invented here: an undatable document is a downstream review case
+    (§8/posting-eligibility-gate)."""
     for fecha in (None, "", "2026-13-45", "not a date"):
         doc = build_fiscal_document(_raw(fecha=fecha), SOURCE_HASH).document
         assert doc is not None

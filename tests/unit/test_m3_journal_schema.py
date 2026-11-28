@@ -1,14 +1,14 @@
 """M3 step 2: the accounting tables — facts are never rewritten (§8, §11).
 
 M3 adds four tables and all four are facts: an entry's posting state is assigned once
-(§8:166), a leg is never edited, a metadata observation is historical (§6), and the
-posting snapshot is the evidence recorded at posting time (§11 M3). The schema says so
-itself — every one of them refuses UPDATE and DELETE — and the ladder only adds, so a
-v3 database keeps every row it had. Two later steps add a column on top of those tables:
-v5's `journal_entries.assumptions`, the §8:171 evidence a rule presumed — `[]` when it
-presumed nothing — and v6's nullable `journal_lines.resolved_account`, the §8a:207
-account a role resolved to when the leg was posted (``NULL`` on a leg nothing was
-posted to).
+(§8/posting-state-vs-review-state), a leg is never edited, a metadata observation is historical
+(§6), and the posting snapshot is the evidence recorded at posting time (§11 M3). The schema says
+so itself — every one of them refuses UPDATE and DELETE — and the ladder only adds, so a v3
+database keeps every row it had. Two later steps add a column on top of those tables: v5's
+`journal_entries.assumptions`, the §8/assumed-pue evidence a rule presumed — `[]` when it
+presumed nothing — and v6's nullable `journal_lines.resolved_account`, the §8a/mapping-config
+account a role resolved to when the leg was posted (``NULL`` on a leg nothing was posted to).
+
 """
 
 import sqlite3
@@ -66,7 +66,8 @@ _INSERT_SNAPSHOT = (
 )
 
 #: One seed per table, plus the in-place edit that table must refuse. The edit is the
-#: smallest write that would make the row a lie: a state rewritten (§8:166), a leg
+#: smallest write that would make the row a lie: a state rewritten
+#: (§8/posting-state-vs-review-state), a leg
 #: silently re-amounted, an observation overwritten (§6), evidence replaced.
 _CASES = {
     "journal_entries": (
@@ -224,7 +225,7 @@ def test_the_ladder_adds_the_four_m3_tables() -> None:
 
 
 def test_the_ladder_adds_the_assumption_column_as_the_v5_step() -> None:
-    """§8:171: what a rule presumed is stored beside the entry — one column, one step.
+    """§8/assumed-pue: what a rule presumed is stored beside the entry — one column, one step.
 
     A `CREATE TABLE IF NOT EXISTS` cannot add a column to the table step 4 already
     created, so v5 is the ladder's second guarded additive ALTER. What it has to
@@ -241,14 +242,15 @@ def test_the_ladder_adds_the_assumption_column_as_the_v5_step() -> None:
 
 
 def test_the_ladder_adds_the_posting_time_account_as_the_v6_step() -> None:
-    """§8a:207: the account a leg resolved to is recorded with the leg — and may be NULL.
+    """§8a/mapping-config: the account a leg resolved to is recorded with the leg — and may be NULL.
 
     `NULL` is not "unknown". A leg nothing was posted to — the unmapped role of a refused
-    `PROPOSED` entry, which §8:167 keeps as audit evidence — genuinely resolves to no
-    account, so the column carries no `DEFAULT` and no `NOT NULL`. What a POSTED row may
-    not leave NULL is the writer's invariant (`JournalEntryRecord`, §8:159), which SQLite
-    cannot state as a column constraint: it holds *conditionally*, on the posting state of
-    a row in another table.
+    `PROPOSED` entry, which §8/posting-state-vs-review-state keeps as audit evidence — genuinely
+    resolves to no account, so the column carries no `DEFAULT` and no `NOT NULL`. What a POSTED
+    row may not leave NULL is the writer's invariant (`JournalEntryRecord`,
+    §8/posting-eligibility-gate), which SQLite cannot state as a column constraint: it holds
+    *conditionally*, on the posting state of a row in another table.
+
     """
     conn = _conn()
     assert _column_spec(conn, "journal_lines", "resolved_account") == {
@@ -274,7 +276,7 @@ def test_the_posting_time_account_is_the_last_line_column() -> None:
 
 
 def test_a_leg_records_the_account_it_was_posted_to_or_nothing_at_all() -> None:
-    """§8a:207: the role is the rule's word and the account the mapping's answer.
+    """§8a/mapping-config: the role is the rule's word and the account the mapping's answer.
 
     The two sit side by side because they answer different questions — `clientes` is what
     the rule named, `105-001` is what this client's chart made of it at posting time — and
@@ -370,13 +372,15 @@ def test_a_v4_database_upgrades_and_keeps_its_rows() -> None:
 
 
 def test_a_v4_upgrade_lands_on_the_same_schema_a_fresh_database_gets() -> None:
-    """The `ALTER` reproduces the `CREATE` exactly, not merely the column (§8:161).
+    """The `ALTER` reproduces the `CREATE` exactly, not merely the column
+    (§8/skipped-vs-needs-review).
 
-    A fresh database gets both columns from the tables' `CREATE`, a v4 database from the
-    guarded `ALTER`s; afterwards the two must be indistinguishable, or a fresh install and
-    an upgrade would carry different contracts for the same row. Comparing
-    `PRAGMA table_info` row for row pins position, type, nullability and default at once,
-    for every M3 table — not only the ones the steps touch.
+    A fresh database gets both columns from the tables' `CREATE`, a v4 database from the guarded
+    `ALTER`s; afterwards the two must be indistinguishable, or a fresh install and an upgrade
+    would carry different contracts for the same row. Comparing `PRAGMA table_info` row for row
+    pins position, type, nullability and default at once, for every M3 table — not only the ones
+    the steps touch.
+
     """
     upgraded = _v4_database()
     init_schema(upgraded)
@@ -441,7 +445,8 @@ def test_a_v5_upgrade_lands_on_the_same_schema_a_fresh_database_gets() -> None:
 
 @pytest.mark.parametrize("table", sorted(_CASES))
 def test_every_m3_table_refuses_an_update_and_a_delete(table: str) -> None:
-    """A fact is written once: the guards make that true, not merely intended (§8:166)."""
+    """A fact is written once: the guards make that true, not merely intended
+    (§8/posting-state-vs-review-state)."""
     seed, update = _CASES[table]
     conn = _conn()
     seed(conn)
@@ -471,7 +476,8 @@ def test_only_the_accounting_facts_are_frozen() -> None:
 
 
 def test_an_entry_refuses_to_rewrite_its_assumptions() -> None:
-    """§8:171/§8:166: promoting `ASSUMED_PUE` is a new record — the column is never edited."""
+    """§8/assumed-pue + §8/posting-state-vs-review-state: promoting `ASSUMED_PUE` is a new
+    record — the column is never edited."""
     conn = _conn()
     _seed_entry(conn, "entry-1")
     conn.commit()
@@ -488,7 +494,8 @@ def test_an_entry_refuses_to_rewrite_its_assumptions() -> None:
 
 
 def test_the_entry_row_stores_exactly_the_fields_its_key_was_built_from() -> None:
-    """§8:194's identity must be readable off the row: a key that cannot be audited is a guess."""
+    """§8/idempotency-fingerprint's identity must be readable off the row: a key that cannot be
+    audited is a guess."""
     entry = _proposed_entry()
     fingerprint = entry.fingerprint(MAPPING_VERSION)
     conn = _conn()
@@ -520,7 +527,8 @@ def test_the_entry_row_stores_exactly_the_fields_its_key_was_built_from() -> Non
 
 
 def test_the_same_cfdi_under_two_contributors_is_two_entries() -> None:
-    """§8:194: the same UUID in two clients' folders is two postings, not one collision."""
+    """§8/idempotency-fingerprint: the same UUID in two clients' folders is two postings, not
+    one collision."""
     conn = _conn()
     mine = _proposed_entry().fingerprint(MAPPING_VERSION)
     theirs = replace(_proposed_entry(), contributor_rfc=Rfc(OTHER_RFC_TEXT)).fingerprint(
@@ -550,12 +558,13 @@ def test_the_same_cfdi_under_two_contributors_is_two_entries() -> None:
 
 
 def test_the_entry_table_keeps_the_perspective_inside_the_rule_id() -> None:
-    """§8:194: `rule_id` already encodes EMITIDO/RECIBIDO — a column would be a second truth."""
+    """§8/idempotency-fingerprint: `rule_id` already encodes EMITIDO/RECIBIDO — a column would
+    be a second truth."""
     assert "perspective" not in _columns(_conn(), "journal_entries")
 
 
 def test_the_assumption_column_stores_the_domain_word_not_a_code() -> None:
-    """§8:171/§4: the persisted value is `AccountingAssumption.value` — a stable word."""
+    """§8/assumed-pue + §4: the persisted value is `AccountingAssumption.value` — a stable word."""
     conn = _conn()
     _seed_entry(conn, "entry-1")
     conn.execute(
@@ -587,11 +596,13 @@ def test_the_assumption_column_stores_the_domain_word_not_a_code() -> None:
 
 
 def test_assumptions_is_entry_metadata_not_a_key_column() -> None:
-    """§8:194: evidence beside the key, so the database derives no identity from it.
+    """§8/idempotency-fingerprint: evidence beside the key, so the database derives no identity from
+    it.
 
     That an assumption cannot move the *application* key is proven on the model
-    (`test_an_assumption_never_redefines_line_identity`); the schema only has to state
-    that the column is neither part of the key nor optional.
+    (`test_an_assumption_never_redefines_line_identity`); the schema only has to state that the
+    column is neither part of the key nor optional.
+
     """
     conn = _conn()
     column = _column_spec(conn, "journal_entries", "assumptions")
@@ -618,7 +629,8 @@ def test_a_leg_is_identified_by_its_key_and_its_order_is_unique() -> None:
 
 
 def test_an_entry_without_legs_is_representable() -> None:
-    """§8a:204: 4.10/4.13 propose zero legs — the schema cannot demand them."""
+    """§8a/payroll-withholding-drafts: 4.10/4.13 propose zero legs — the schema cannot demand
+    them."""
     conn = _conn()
     _seed_entry(conn, "draft-1")
     conn.commit()
@@ -685,7 +697,7 @@ def test_re_observing_the_same_evidence_is_stored_once() -> None:
 
 
 def test_a_posting_snapshot_keeps_the_evidence_and_omits_an_unused_fx_rate() -> None:
-    """§11 M3/§8:192: the hash, the three versions, and FX only when a conversion happened."""
+    """§11 M3/§8/rep-4-5: the hash, the three versions, and FX only when a conversion happened."""
     conn = _conn()
     _seed_entry(conn, "entry-1")
     _seed_snapshot(conn, "entry-1")

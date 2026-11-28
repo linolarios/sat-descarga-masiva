@@ -1,17 +1,15 @@
-"""``YamlMappingProvider`` — the versioned chart of accounts, one YAML file per client (§8a:207).
+"""``YamlMappingProvider`` — the versioned chart of accounts, one YAML file per client
+(§8a/mapping-config).
 
 The file layout this adapter reads, and the shape proposed for approval:
 
-    <root>/<RFC>.yaml
-    ---
-    mapping_version: "2026.01"     # mandatory: §8:194 keys every posting by it
-    accounts:                      # AccountRole value -> this client's account
-      ingresos: "401-01"
-      clientes: "105-01"
-      clearing: "102-99"
-      iva_trasladado_cobrado: "208-01"
+    <root>/<RFC>.yaml --- mapping_version: "2026.01"     # mandatory: §8/idempotency-fingerprint
+    keys every posting by it accounts:                      # AccountRole value -> this client's
+    account
+      ingresos: "401-01" clientes: "105-01" clearing: "102-99" iva_trasladado_cobrado: "208-01"
       iva_trasladado_no_cobrado: "209-01"
-    classification:                # optional: ClaveProdServ -> AccountingCategory (§8a:207)
+    classification:                # optional: ClaveProdServ -> AccountingCategory
+    (§8a/mapping-config)
       "84111506": gasto            # a received purchase has no role in the document; the
       "53131600": inventario       # client's chart says which role its products classify to
       "43211500": activo_fijo
@@ -19,7 +17,7 @@ The file layout this adapter reads, and the shape proposed for approval:
 Deliberate boundaries:
 
 - a role the file **omits** is not an error — it is exactly the ``UNMAPPED_ACCOUNT`` case the
-  validator flags (§8a:207's "never a default"); likewise a ClaveProdServ the
+  validator flags (§8a/mapping-config's "never a default"); likewise a ClaveProdServ the
   ``classification`` block omits classifies nothing, which the receiving rules review;
 - the ``classification`` block itself is optional: a client whose books never receive a
   purchase carries none. An empty block is the same as an absent one;
@@ -27,9 +25,10 @@ Deliberate boundaries:
   ``mapping_version``, a role name outside ``AccountRole`` or a category outside
   ``AccountingCategory`` (a typo must not vanish), an empty account, malformed YAML. Failing
   loudly is the point: a guessed account would be a silently wrong ledger, which is the one
-  outcome §8a:207 exists to prevent;
+  outcome §8a/mapping-config exists to prevent;
 - the file is read on demand and never cached here. Caching is a run-level decision (the
   caller resolves once per client per run), not a property of the port.
+
 """
 
 from __future__ import annotations
@@ -60,12 +59,13 @@ class YamlMappingProvider:
         self._root = Path(root)
 
     def mapping_for(self, client_rfc: Rfc) -> AccountMapping:
-        """The client's current mapping, read from ``<root>/<RFC>.yaml`` (§8a:207)."""
+        """The client's current mapping, read from ``<root>/<RFC>.yaml`` (§8a/mapping-config)."""
         path = self._root / f"{client_rfc.value}{_MAPPING_SUFFIX}"
         if not path.is_file():
             raise MappingNotConfigured(
                 f"no account mapping for {client_rfc.value}: expected {path}"
-                " — accounting cannot start without the client's chart of accounts (§8a:207)"
+                " — accounting cannot start without the client's chart of accounts "
+                "(§8a/mapping-config)"
             )
         return _read_mapping(path)
 
@@ -84,7 +84,8 @@ def _read_mapping(path: Path) -> AccountMapping:
     version = raw.get("mapping_version")
     if not isinstance(version, str) or not version.strip():
         raise InvalidMapping(
-            f"{path.name}: 'mapping_version' is mandatory: §8:194 keys every posting by it"
+            f"{path.name}: 'mapping_version' is mandatory: §8/idempotency-fingerprint keys every "
+            "posting by it"
         )
 
     accounts_node = raw.get("accounts")

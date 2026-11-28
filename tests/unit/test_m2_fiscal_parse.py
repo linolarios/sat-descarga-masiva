@@ -54,7 +54,8 @@ def test_ingreso_builds_parsed_document() -> None:
 
 
 def test_the_header_fecha_reaches_the_fiscal_model_as_a_calendar_date() -> None:
-    """§8a:209: the CFDI `Fecha` is preserved and dated — journals are dated by it."""
+    """§8a/fiscal-document-fecha: the CFDI `Fecha` is preserved and dated — journals are dated
+    by it."""
     raw, result = _parse_build("cfdi_ingreso_4_0.xml")
     assert (raw.fecha or "").startswith("2024-01-15T12:00:00")
     doc = result.document

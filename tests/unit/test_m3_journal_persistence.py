@@ -1,21 +1,25 @@
-"""M3: the journal store contract — a posting is written once and read back whole (§8:166).
+"""M3: the journal store contract — a posting is written once and read back whole
+(§8/posting-state-vs-review-state).
 
 Behavioral assertions are shared, so ``InMemoryJournalEntryStore`` and
 ``SqliteJournalEntryStore`` cannot diverge. Scope is the three tables of one posting:
 ``journal_entries`` (the entry), ``journal_lines`` (its legs, each with the account the role
-resolved to at posting time) and ``posting_snapshot`` (the §8:159 evidence recorded with it).
+resolved to at posting time) and ``posting_snapshot`` (the §8/posting-eligibility-gate evidence
+recorded with it).
 
 Three truths the tests pin:
 
-- the identity is §8:194's ``entry_key``: re-appending the *identical* record is an
-  idempotent no-op, while a different record under the same key is an
-  ``ImmutableRecordConflict`` and leaves the stored one untouched — a posting state is
-  assigned once (§8:166);
+- the identity is §8/idempotency-fingerprint's ``entry_key``: re-appending the *identical* record
+  is an
+  idempotent no-op, while a different record under the same key is an ``ImmutableRecordConflict``
+  and leaves the stored one untouched — a posting state is assigned once
+  (§8/posting-state-vs-review-state);
 - what is stored is exactly what was recorded: legs keep their order, side, amount, role and
-  posting-time account, and assumptions round-trip through §8:171's codec;
+  posting-time account, and assumptions round-trip through §8/assumed-pue's codec;
 - the POSTED-resolves-every-leg invariant is ``JournalEntryRecord``'s (see
-  ``test_m3_journal_model.py``), so a store is never handed a contradictory posting — which
-  is also why a refused append leaves nothing behind: the failing write never began.
+  ``test_m3_journal_model.py``), so a store is never handed a contradictory posting — which is
+  also why a refused append leaves nothing behind: the failing write never began.
+
 """
 
 import sqlite3
@@ -120,7 +124,8 @@ def _record(
     assumptions: tuple[AccountingAssumption, ...] = (),
     lines: tuple[JournalLineRecord, ...] | None = None,
 ) -> JournalEntryRecord:
-    """One posting as the ledger writes it: keyed by the §8:194 fingerprint of its entry."""
+    """One posting as the ledger writes it: keyed by the §8/idempotency-fingerprint fingerprint
+    of its entry."""
     entry = ProposedJournalEntry(
         rule_id=rule_id,
         rule_version="1",
@@ -158,7 +163,8 @@ def _record(
 
 
 def test_a_posting_is_read_back_exactly_as_it_was_recorded(stores: Stores) -> None:
-    """§8:166: what is read is the decision that was written, field for field."""
+    """§8/posting-state-vs-review-state: what is read is the decision that was written, field
+    for field."""
     record = _record(assumptions=(AccountingAssumption.ASSUMED_PUE,))
     stores.journal.append(record)
 
@@ -168,7 +174,7 @@ def test_a_posting_is_read_back_exactly_as_it_was_recorded(stores: Stores) -> No
 def test_a_leg_keeps_its_role_side_amount_order_and_posting_time_account(
     stores: Stores,
 ) -> None:
-    """§8a:207: the role the rule named and the account the mapping resolved, per leg."""
+    """§8a/mapping-config: the role the rule named and the account the mapping resolved, per leg."""
     record = _record(
         lines=(
             _line(),
@@ -198,7 +204,8 @@ def test_a_leg_keeps_its_role_side_amount_order_and_posting_time_account(
 
 
 def test_an_entry_without_legs_or_assumptions_round_trips(stores: Stores) -> None:
-    """§8a:204/§8:161: a zero-line record is representable — nothing is invented for it."""
+    """§8a/discount-policy-net + §8/skipped-vs-needs-review: a zero-line record is representable
+    — nothing is invented for it."""
     record = _record(posting_state=PostingState.SKIPPED, lines=())
     stores.journal.append(record)
 
@@ -208,7 +215,8 @@ def test_an_entry_without_legs_or_assumptions_round_trips(stores: Stores) -> Non
 
 
 def test_a_proposed_refusal_keeps_the_leg_it_could_not_resolve(stores: Stores) -> None:
-    """§8:167: an unmapped role is stored as ``None``, so the refusal stays auditable."""
+    """§8/posting-state-vs-review-state: an unmapped role is stored as ``None``, so the refusal
+    stays auditable."""
     record = _record(posting_state=PostingState.PROPOSED, lines=(_line(account=None),))
     stores.journal.append(record)
 
@@ -234,7 +242,8 @@ def test_an_unknown_key_is_simply_absent(stores: Stores) -> None:
 
 
 def test_appending_the_identical_record_twice_stores_it_once(stores: Stores) -> None:
-    """§8:166: the same fact recorded twice is one fact — idempotent, never duplicated."""
+    """§8/posting-state-vs-review-state: the same fact recorded twice is one fact — idempotent,
+    never duplicated."""
     record = _record()
     stores.journal.append(record)
     stores.journal.append(record)
@@ -255,7 +264,8 @@ def test_a_different_record_under_the_same_key_is_refused(stores: Stores) -> Non
 
 
 def test_the_same_posting_for_another_book_or_source_is_another_entry(stores: Stores) -> None:
-    """§8:194: one UUID in two clients' books, or two sources of one book, are two postings."""
+    """§8/idempotency-fingerprint: one UUID in two clients' books, or two sources of one book,
+    are two postings."""
     mine = _record()
     theirs = _record(contributor_rfc=OTHER_RFC)
     other_source = _record(source_uuid=OTHER_UUID)
@@ -280,11 +290,13 @@ def test_for_source_reports_one_document_in_a_stable_order(stores: Stores) -> No
 def test_a_posted_entry_with_an_unresolved_leg_is_never_handed_to_a_store(
     stores: Stores,
 ) -> None:
-    """§8:159: the invariant is enforced while the record is *built*, before any store sees it.
+    """§8/posting-eligibility-gate: the invariant is enforced while the record is *built*, before
+    any store sees it.
 
     That is the whole design: there is no adapter-side check to forget, so the refusal is
-    identical for both stores — and because the failing write never began, there is nothing
-    left to roll back.
+    identical for both stores — and because the failing write never began, there is nothing left
+    to roll back.
+
     """
     with pytest.raises(ValueError, match="resolves every leg"):
         _record(
@@ -299,7 +311,8 @@ def test_a_posted_entry_with_an_unresolved_leg_is_never_handed_to_a_store(
 
 
 def _balanced_entry() -> ProposedJournalEntry:
-    """A §8:158-balanced proposal, so the decision that carries it may be `POSTED`."""
+    """A §8/posting-eligibility-gate balanced proposal, so the decision that carries it may be
+    `POSTED`."""
     return ProposedJournalEntry(
         rule_id=RULE_4_1,
         rule_version="1",
@@ -325,12 +338,15 @@ def _balanced_entry() -> ProposedJournalEntry:
 
 
 def test_a_posted_decision_is_stored_as_the_record_it_projects_to(stores: Stores) -> None:
-    """§8:166: the slice end to end — a decision projected to a record, written, read back.
+    """§8/posting-state-vs-review-state: the slice end to end — a decision projected to a record,
+    written, read back.
 
     `PostingDecision`'s own contract is `test_m3_posting_validator.py`'s business; what this
-    proves is the bridge. `to_record` produces exactly the aggregate both adapters accept —
-    keyed by the entry's §8:194 fingerprint under the decision's own mapping version, every
-    leg carrying the account the decision resolved — and the store returns it unchanged.
+    proves is the bridge. `to_record` produces exactly the aggregate both adapters accept — keyed
+    by the entry's §8/idempotency-fingerprint fingerprint under the decision's own mapping
+    version, every leg carrying the account the decision resolved — and the store returns it
+    unchanged.
+
     """
     entry = _balanced_entry()
     decision = PostingDecision(
@@ -360,7 +376,8 @@ def _counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def test_the_entry_its_legs_and_the_evidence_are_written_together() -> None:
-    """§8:159: the evidence records the versions *with* the posting — never one without it."""
+    """§8/posting-eligibility-gate: the evidence records the versions *with* the posting — never
+    one without it."""
     conn = _conn()
     store = SqliteJournalEntryStore(conn)
     record = _record(assumptions=(AccountingAssumption.ASSUMED_PUE,))
@@ -377,16 +394,17 @@ def test_the_entry_its_legs_and_the_evidence_are_written_together() -> None:
         snapshot["valuation_date"],
         snapshot["valuation_source"],
         snapshot["valuation_rate"],
-    ) == (None, None, None)  # §8:192: no conversion happened, so none is claimed
+    ) == (None, None, None)  # §8/rep-4-5: no conversion happened, so none is claimed
 
 
 def test_a_failure_while_writing_rolls_the_whole_posting_back() -> None:
-    """§8:166: half a posting is not a posting — the entry and its legs go back with the failure.
+    """§8/posting-state-vs-review-state: half a posting is not a posting — the entry and its legs go
+    back with the failure.
 
-    The failure is real, not injected: a `posting_snapshot` row already claims this entry's
-    key, so the *third* write hits the primary key after the entry and its legs were already
-    inserted. Only the transaction the store opened — and rolls back — makes those two
-    writes invisible.
+    The failure is real, not injected: a `posting_snapshot` row already claims this entry's key,
+    so the *third* write hits the primary key after the entry and its legs were already inserted.
+    Only the transaction the store opened — and rolls back — makes those two writes invisible.
+
     """
     conn = _conn()
     store = SqliteJournalEntryStore(conn)

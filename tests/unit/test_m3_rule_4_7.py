@@ -1,6 +1,6 @@
-"""M3 step E2: rule 4.7 — a credit note over a PPD original, issued (§8a:212).
+"""M3 step E2: rule 4.7 — a credit note over a PPD original, issued (§8a/egreso-cash-basis).
 
-A credit note over a PPD original reverses §8:180 (4.2): the revenue comes back as a debit,
+A credit note over a PPD original reverses §8/rule-4-2 (4.2): the revenue comes back as a debit,
 the IVA that was never collected moves out of `IVA_TRASLADADO_NO_COBRADO`, and the receivable
 `CLIENTES` is credited. Nothing about the note's own `MetodoPago` is read — a note is not paid.
 
@@ -134,11 +134,13 @@ def _legs(review: ReviewRequest) -> list[tuple[AccountRole, LineSide, str]]:
     return [(line.account_role, line.side, str(line.amount.amount)) for line in entry.lines]
 
 
-# --- the golden reversal (§8a:212) -------------------------------------------------------
+# --- the golden reversal (§8a/egreso-cash-basis)
+# -------------------------------------------------------
 
 
 def test_rule_4_7_reverses_the_issued_ppd_entry() -> None:
-    """§8a:212: `DR Ingresos=base · DR IVA No Cobrado=IVA · CR Clientes=Total` — 4.2 mirrored."""
+    """§8a/egreso-cash-basis: `DR Ingresos=base · DR IVA No Cobrado=IVA · CR Clientes=Total` —
+    4.2 mirrored."""
     review = _refused(rule_4_7(_context()))
     assert _legs(review) == [
         (AccountRole.CLIENTES, LineSide.HABER, "116.00"),
@@ -154,13 +156,15 @@ def test_rule_4_7_reverses_the_issued_ppd_entry() -> None:
 
 
 def test_the_entry_names_the_evidence_it_cannot_observe() -> None:
-    """§8a:212: PPD payments and REPs are in no read model, so the entry must not post."""
+    """§8a/egreso-cash-basis: PPD payments and REPs are in no read model, so the entry must not
+    post."""
     review = _refused(rule_4_7(_context()))
     assert _flag_types(review) == [ReviewFlagType.EGRESO_PAYMENT_HISTORY_UNAVAILABLE]
 
 
 def test_the_reversal_presumes_nothing_paid() -> None:
-    """§8:171: 4.2 presumes nothing, so its mirror books no `ASSUMED_PUE` and no clearing."""
+    """§8/assumed-pue: 4.2 presumes nothing, so its mirror books no `ASSUMED_PUE` and no
+    clearing."""
     review = _refused(rule_4_7(_context()))
     entry = review.entry
     assert entry is not None
@@ -169,7 +173,8 @@ def test_the_reversal_presumes_nothing_paid() -> None:
 
 
 def test_the_line_keys_stay_structural() -> None:
-    """§8:194: total/base/iva identify the legs; the evidence flag is not part of a key."""
+    """§8/idempotency-fingerprint: total/base/iva identify the legs; the evidence flag is not
+    part of a key."""
     review = _refused(rule_4_7(_context()))
     entry = review.entry
     assert entry is not None
@@ -190,7 +195,8 @@ def test_an_exempt_note_books_no_iva_leg() -> None:
 
 
 def test_the_entry_carries_the_notes_own_provenance() -> None:
-    """§8:169/194 + §8a:209: keyed and dated by the note, never by the original."""
+    """§8/ledger-fact-invariant + §8/idempotency-fingerprint + §8a/fiscal-document-fecha: keyed
+    and dated by the note, never by the original."""
     document = _document()
     review = _refused(rule_4_7(_context(document)))
     entry = review.entry
@@ -205,13 +211,14 @@ def test_the_entry_carries_the_notes_own_provenance() -> None:
 
 
 def test_a_pue_note_over_a_ppd_original_is_still_rule_4_7s() -> None:
-    """§8a:212: the note's own method is ignored; the original's PPD selects this row."""
+    """§8a/egreso-cash-basis: the note's own method is ignored; the original's PPD selects this
+    row."""
     review = _refused(rule_4_7(_context(_document(metodo_pago=PUE))))
     assert _legs(review)[0] == (AccountRole.CLIENTES, LineSide.HABER, "116.00")
 
 
 def test_a_pue_original_is_not_rule_4_7s() -> None:
-    """§8a:212: a PUE original is 4.6's row, not this one."""
+    """§8a/egreso-cash-basis: a PUE original is 4.6's row, not this one."""
     review = _refused(rule_4_7(_context(original=_original(metodo_pago=PUE))))
     assert _flag_types(review) == [ReviewFlagType.UNSUPPORTED_RULE]
     entry = review.entry
@@ -228,7 +235,7 @@ def test_a_received_note_is_not_rule_4_7s() -> None:
 
 
 def test_an_unposted_original_is_recorded_and_refused() -> None:
-    """§8:173: a note cannot reverse a receivable the ledger never held."""
+    """§8/rule-contract: a note cannot reverse a receivable the ledger never held."""
     review = _refused(rule_4_7(_context(original=_original(posted=False))))
     assert _flag_types(review) == [ReviewFlagType.EGRESO_ORIGINAL_NOT_POSTED]
     entry = review.entry
@@ -236,7 +243,8 @@ def test_an_unposted_original_is_recorded_and_refused() -> None:
 
 
 def test_a_note_that_exceeds_its_original_is_refused() -> None:
-    """§8a:212: the original's Total caps a single note; more would overstate the reversal."""
+    """§8a/egreso-cash-basis: the original's Total caps a single note; more would overstate the
+    reversal."""
     review = _refused(rule_4_7(_context(original=_original(total=_money("115.00")))))
     assert _flag_types(review) == [ReviewFlagType.EGRESO_EXCEEDS_ORIGINAL]
     entry = review.entry
@@ -250,7 +258,7 @@ def test_an_original_without_a_total_is_reviewed() -> None:
 
 
 def test_a_note_in_another_currency_is_not_valued() -> None:
-    """§8:193: no rate chain valued the note, so its reversal would be a conversion."""
+    """§8/fx-rate-port: no rate chain valued the note, so its reversal would be a conversion."""
     document = replace(_document(), moneda="USD")
     review = _refused(rule_4_7(_context(document)))
     assert _flag_types(review) == [ReviewFlagType.AMBIGUOUS_FX]
@@ -260,12 +268,14 @@ def test_a_note_in_another_currency_is_not_valued() -> None:
 
 
 def test_the_registry_contains_rule_4_7_at_its_version() -> None:
-    """§8:159's supported rule: the validator is wired with this row's id and version."""
+    """§8/posting-eligibility-gate's supported rule: the validator is wired with this row's id
+    and version."""
     assert SUPPORTED_RULES[RULE_4_7] == RULE_4_7_VERSION
 
 
 def test_the_selector_finds_rule_4_7_for_a_ppd_original() -> None:
-    """§8:161: the credit-note rows claim an `E` note by the original's method."""
+    """§8/skipped-vs-needs-review: the credit-note rows claim an `E` note by the original's
+    method."""
     review = _refused(propose(_context()))
     entry = review.entry
     assert entry is not None

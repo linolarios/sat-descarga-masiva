@@ -1,15 +1,16 @@
-"""M3 step 4c: rule 4.1 — an issued PUE income comprobante (§8:179).
+"""M3 step 4c: rule 4.1 — an issued PUE income comprobante (§8/rule-4-1).
 
 §8's first row, and the one that carries an *assumption*: a PUE comprobante is presumed paid in
-one exhibition (§8:171), so the cash leg goes to `CLEARING` and the entry says `ASSUMED_PUE` —
-an accounting assumption, never payment evidence (§8a:208).
+one exhibition (§8/assumed-pue), so the cash leg goes to `CLEARING` and the entry says
+`ASSUMED_PUE` — an accounting assumption, never payment evidence (§8a/assumed-pue-promotion).
 
 These tests are written the way §12 asks: a golden entry from a real CFDI fixture
 (`cfdi_tfd_4_0.xml`, an `I` EMITIDO PUE comprobante with IVA), and mutation tests that corrupt
-one source fact at a time — Total, SubTotal, the IVA amount, the currency, the identity — each
-of which must produce a *review* (with a reason), never a posting and never a crash. The last
-test walks the whole seam: fixture XML → fiscal model → rule → validator → `POSTED` with real
-accounts from a mapping file.
+one source fact at a time — Total, SubTotal, the IVA amount, the currency, the identity — each of
+which must produce a *review* (with a reason), never a posting and never a crash. The last test
+walks the whole seam: fixture XML → fiscal model → rule → validator → `POSTED` with real accounts
+from a mapping file.
+
 """
 
 from dataclasses import replace
@@ -125,7 +126,7 @@ def _refused(proposal: ProposedJournalEntry | ReviewRequest) -> ReviewRequest:
 
 
 def test_rule_4_1_posts_the_issued_pue_comprobante() -> None:
-    """§8:179: `DR Clearing=Total · CR Ingresos=base · CR IVA Trasl. Cobrado=IVA`."""
+    """§8/rule-4-1: `DR Clearing=Total · CR Ingresos=base · CR IVA Trasl. Cobrado=IVA`."""
     document = _fixture_document()
     entry = _posted(rule_4_1(_context(document)))
     assert _legs(entry) == [
@@ -140,7 +141,8 @@ def test_rule_4_1_posts_the_issued_pue_comprobante() -> None:
 
 
 def test_the_entry_carries_the_documents_own_provenance() -> None:
-    """§8:169/194 + §8a:209: contributor, source, date — a posting is reproducible, not guessed."""
+    """§8/ledger-fact-invariant + §8/idempotency-fingerprint + §8a/fiscal-document-fecha:
+    contributor, source, date — a posting is reproducible, not guessed."""
     document = _fixture_document()
     entry = _posted(rule_4_1(_context(document)))
     assert entry.contributor_rfc == document.emisor_rfc
@@ -150,21 +152,24 @@ def test_the_entry_carries_the_documents_own_provenance() -> None:
 
 
 def test_the_clearing_leg_records_the_pue_assumption() -> None:
-    """§8:171/§8a:208: the assumption is explicit evidence on the entry, not a comment."""
+    """§8/assumed-pue + §8a/assumed-pue-promotion: the assumption is explicit evidence on the
+    entry, not a comment."""
     entry = _posted(rule_4_1(_context()))
     assert entry.assumptions == (AccountingAssumption.ASSUMED_PUE,)
     assert AccountingAssumption.ASSUMED_PUE == "assumed_pue"
 
 
 def test_the_line_keys_stay_structural() -> None:
-    """§8:194: `line_key` is the leg's identity, so no assumption text may leak into it."""
+    """§8/idempotency-fingerprint: `line_key` is the leg's identity, so no assumption text may
+    leak into it."""
     entry = _posted(rule_4_1(_context()))
     assert [line.line_key for line in entry.lines] == ["clearing", "base", "iva"]
     assert not any(AccountingAssumption.ASSUMED_PUE.value in line.line_key for line in entry.lines)
 
 
 def test_the_base_is_subtotal_minus_descuento() -> None:
-    """§8:175/191 + §8a:204: `base = SubTotal − Descuento`, the M3 `net` discount policy."""
+    """§8/base-subtotal-minus-discount + §8/discounts + §8a/discount-policy-net: `base =
+    SubTotal − Descuento`, the M3 `net` discount policy."""
     document = _document(
         subtotal="100.00",
         descuento="10.00",
@@ -197,7 +202,7 @@ def test_an_exempt_comprobante_posts_without_an_iva_leg() -> None:
 
 
 def test_several_iva_traslados_are_summed_into_the_one_leg() -> None:
-    """§8:179 names one IVA line: several rates are the same tax, so they aggregate."""
+    """§8/rule-4-1 names one IVA line: several rates are the same tax, so they aggregate."""
     document = _document(
         impuestos=RawImpuestos(
             traslados=(
@@ -232,7 +237,8 @@ def test_a_total_that_disagrees_with_the_documents_arithmetic_is_reviewed() -> N
 
 
 def test_a_missing_subtotal_is_reviewed() -> None:
-    """§8:175: the base comes from SubTotal — absent means the rule cannot compute, not zero."""
+    """§8/base-subtotal-minus-discount: the base comes from SubTotal — absent means the rule
+    cannot compute, not zero."""
     refusal = _refused(rule_4_1(_context(_document(subtotal=None))))
     assert _flag_types(refusal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
 
@@ -253,7 +259,7 @@ def test_a_traslado_with_a_rate_but_no_importe_is_reviewed() -> None:
 
 
 def test_retenciones_are_never_silently_dropped() -> None:
-    """§8:179's entry books no retenciones, and an entry that ignores them is a wrong entry."""
+    """§8/rule-4-1's entry books no retenciones, and an entry that ignores them is a wrong entry."""
     document = _document(
         impuestos=RawImpuestos(
             traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
@@ -266,7 +272,8 @@ def test_retenciones_are_never_silently_dropped() -> None:
 
 
 def test_an_ieps_traslado_is_not_booked_by_4_1() -> None:
-    """§8a:210: IEPS has its own role, so 4.1 cannot quietly fold it into the IVA leg."""
+    """§8a/ieps-creditable: IEPS has its own role, so 4.1 cannot quietly fold it into the IVA
+    leg."""
     document = _document(
         impuestos=RawImpuestos(
             traslados=(
@@ -282,25 +289,28 @@ def test_an_ieps_traslado_is_not_booked_by_4_1() -> None:
 
 
 def test_a_foreign_currency_document_is_reviewed() -> None:
-    """§8:193: FX valuation is a policy this engine does not have yet, so it never values one."""
+    """§8/fx-rate-port: FX valuation is a policy this engine does not have yet, so it never
+    values one."""
     refusal = _refused(rule_4_1(_context(_document(moneda="EUR"))))
     assert _flag_types(refusal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
 
 
 def test_a_ppd_comprobante_is_not_rule_4_1s() -> None:
-    """§8:180: a PPD document must never be booked under the PUE presumption (§8:171)."""
+    """§8/rule-4-2: a PPD document must never be booked under the PUE presumption
+    (§8/assumed-pue)."""
     refusal = _refused(rule_4_1(_context(_document(metodo_pago="PPD"))))
     assert _flag_types(refusal) == [ReviewFlagType.UNSUPPORTED_RULE]
 
 
 def test_the_method_is_compared_as_sourced() -> None:
-    """Nothing is normalized: `MetodoPago` is the word §8:179/180 are chosen by."""
+    """Nothing is normalized: `MetodoPago` is the word §8/rule-4-1 + §8/rule-4-2 are chosen by."""
     refusal = _refused(rule_4_1(_context(_document(metodo_pago="pue"))))
     assert _flag_types(refusal) == [ReviewFlagType.UNSUPPORTED_RULE]
 
 
 def test_a_document_that_cannot_be_keyed_is_flagged_on_the_document() -> None:
-    """§8:194 + §8a:209: without a UUID or a Fecha there is no entry to record a review against."""
+    """§8/idempotency-fingerprint + §8a/fiscal-document-fecha: without a UUID or a Fecha there
+    is no entry to record a review against."""
     without_uuid = _refused(rule_4_1(_context(_document(uuid=None))))
     assert without_uuid.entry is None
     assert _flag_types(without_uuid) == [ReviewFlagType.MISSING_POSTING_IDENTITY]
@@ -311,7 +321,8 @@ def test_a_document_that_cannot_be_keyed_is_flagged_on_the_document() -> None:
 
 
 def test_a_keyed_refusal_carries_the_same_provenance_a_posting_would() -> None:
-    """§8:169: a refusal is an auditable fact, so it is dated, identified and versioned too."""
+    """§8/ledger-fact-invariant: a refusal is an auditable fact, so it is dated, identified and
+    versioned too."""
     document = _document(total="999.00")
     refusal = _refused(rule_4_1(_context(document)))
     entry = refusal.entry
@@ -331,8 +342,9 @@ def test_a_keyed_refusal_carries_the_same_provenance_a_posting_would() -> None:
 def test_the_fixture_document_posts_end_to_end() -> None:
     """Fixture XML → fiscal model → rule → validator → `POSTED`, with the client's accounts.
 
-    §8:159 needs a *resolved* source state, so the document the metadata join would have
-    stamped `VIGENTE` is the one that posts (§8:194).
+    §8/posting-eligibility-gate needs a *resolved* source state, so the document the metadata
+    join would have stamped `VIGENTE` is the one that posts (§8/cancellation-temporal).
+
     """
     context = _context(replace(_fixture_document(), status=FiscalDocumentStatus.VIGENTE))
     decision = PostingEligibilityValidator(
@@ -347,5 +359,6 @@ def test_the_fixture_document_posts_end_to_end() -> None:
 
 
 def test_the_registry_the_validator_is_wired_with_matches_the_rule() -> None:
-    """§8:159's "supported rule": the id and version the validator checks are this rule's."""
+    """§8/posting-eligibility-gate's "supported rule": the id and version the validator checks
+    are this rule's."""
     assert SUPPORTED_RULES[RULE_4_1] == RULE_4_1_VERSION

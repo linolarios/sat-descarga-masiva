@@ -33,7 +33,7 @@ class ReviewFlagType(StrEnum):
 
     # Posting eligibility — the PostingEligibilityValidator's refusal reasons (§8).
     # Raised once per document by the validator, or by the selector/rule that finds no
-    # supported treatment for the document's shape (§8:161).
+    # supported treatment for the document's shape (§8/skipped-vs-needs-review).
     UNSUPPORTED_RULE = "unsupported_rule"
     MISSING_SOURCE_FIELD = "missing_source_field"
     MISSING_POSTING_IDENTITY = "missing_posting_identity"
@@ -46,7 +46,8 @@ class ReviewFlagType(StrEnum):
     MISSING_REP_ORIGINAL = "missing_rep_original"
     REP_INVARIANT_VIOLATION = "rep_invariant_violation"
     PAYROLL_DRAFT_UNSUPPORTED = "payroll_draft_unsupported"
-    # Rule 4.15 cancellation reversal (§8:194): the source was already POSTED and has since been
+    # Rule 4.15 cancellation reversal (§8/cancellation-temporal): the source was already POSTED and
+    # has since been
     # cancelled, and the rule proposed the exact compensating reversal. A human accepts it before
     # it becomes an accounting fact. Never used for a cancellation before posting (that is a
     # SKIPPED entry), for an unknown status, a missing observation or an unread payment history.
@@ -54,7 +55,8 @@ class ReviewFlagType(StrEnum):
 
     RETENCION_DRAFT_UNSUPPORTED = "retencion_draft_unsupported"
 
-    # The source-state gate at posting time — the latest *known* status (§8:159/194).
+    # The source-state gate at posting time — the latest *known* status (§8/posting-eligibility-gate
+    # + §8/idempotency-fingerprint).
     # `INELIGIBLE` is a known cancellation; `UNKNOWN` is a status nobody has resolved yet,
     # and "nothing uncertain is posted", so it fails the same gate rather than being taken
     # as a presumption that an unread status is vigente.
@@ -67,13 +69,15 @@ class ReviewFlagType(StrEnum):
     FX_DIFFERENCE_UNCONFIRMED = "fx_difference_unconfirmed"
     PARTIAL_PAYMENT_REVERSAL_UNSPECIFIED = "partial_payment_reversal_unspecified"
 
-    # §8a:233 — approved review vocabulary for a credit note that affects **IVA retenido**: the
+    # §8a/credit-note-iva-retenido-review — approved review vocabulary for a credit note that
+    # affects **IVA retenido**: the
     # accounting/declaration treatment of the withholding adjustment cannot be determined, so a
     # human decides. It says nothing about whether the retention was remitted — and there is
     # deliberately no flag for "already remitted", because no evidence port can prove it.
     RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW = "retencion_iva_adjustment_requires_review"
 
-    # §8a:212 credit notes — the two evidence gaps this milestone cannot observe, and the four
+    # §8a/egreso-cash-basis credit notes — the two evidence gaps this milestone cannot observe, and
+    # the four
     # relation facts that keep a note from being claimed at all. The first two are *blocking*: an
     # entry is produced and may not post. The rest are refusals a human resolves.
     EGRESO_RELATION_MISSING = "egreso_relation_missing"

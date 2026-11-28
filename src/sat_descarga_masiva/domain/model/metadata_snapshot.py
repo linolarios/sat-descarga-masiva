@@ -11,16 +11,18 @@ Two deliberate choices live in this type:
 - ``status`` is ``FiscalDocumentStatus`` (§6a) — the *received* fiscal vocabulary
   (``unknown``/``vigente``/``cancelled``) — and never the query-side ``DocumentStatus`` codes
   (D-M3-7b). The SAT's own words (``'Vigente'``/``'Cancelado'``/``'Todos'``) are mapped to it at
-  the infrastructure adapter boundary (§5/§8a:206); a raw word string never reaches the domain.
+  the infrastructure adapter boundary (§5/§8a/metadata-snapshot-representation); a raw word
+  string never reaches the domain.
 - the cancellation evidence (``cancellation_date``/``cancellation_reason``/``substitution_uuid``)
-  is captured verbatim but interpreted nowhere here. ``substitution_uuid`` is recorded, not netted:
-  M3 never auto-offsets a replacement CFDI against the one it replaces — a human reconciles the
-  pair. ``cancellation_date`` is the cancellation's effective date, which is also when it enters
-  the journal as a 4.15 reversal (§8a:203).
+  is captured verbatim but interpreted nowhere here. ``substitution_uuid`` is recorded, not
+  netted: M3 never auto-offsets a replacement CFDI against the one it replaces — a human
+  reconciles the pair. ``cancellation_date`` is the cancellation's effective date, which is also
+  when it enters the journal as a 4.15 reversal (§8a/fiscal-event-kind).
 
 History is append-only and idempotent, keyed by ``(uuid, contributor_rfc, retrieved_at,
-source_hash)``: re-observing the identical evidence is a no-op, and a *new* observation is a
-new row — a later refresh never rewrites the recorded facts of an earlier one (§4/§6).
+source_hash)``: re-observing the identical evidence is a no-op, and a *new* observation is a new
+row — a later refresh never rewrites the recorded facts of an earlier one (§4/§6).
+
 """
 
 from __future__ import annotations
@@ -48,7 +50,8 @@ class MetadataSnapshot:
     status: FiscalDocumentStatus
     retrieved_at: datetime
     source_hash: str
-    #: The cancellation's effective date (§8a:203) — the day a 4.15 reversal would be dated by.
+    #: The cancellation's effective date (§8a/fiscal-event-kind) — the day a 4.15 reversal would be
+    #: dated by.
     #: ``None`` for a vigente observation or a cancellation that states no date.
     cancellation_date: date | None = None
     #: The SAT's cancellation motive (a bare source code, e.g. ``01``/``02``/``04``); what it

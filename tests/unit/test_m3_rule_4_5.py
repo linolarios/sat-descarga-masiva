@@ -1,23 +1,28 @@
-"""M3 step 4e: rules 4.5a/4.5b — the REP (`pago20`), §8:184/185/192.
+"""M3 step 4e: rules 4.5a/4.5b — the REP (`pago20`), §8/rule-4-5a + §8/rule-4-5b + §8/rep-4-5.
 
 A REP states payments, not sales: each `Pago` names the `DoctoRelacionado`s it settles, and each
-related document states what it was paid and which taxes that payment carries. §8:192 turns that
-into a *reclassification* — per related document, cash against the receivable (or payable) the
-original created, and the IVA from pending to realized — and these tests pin every part of it that
-could go wrong quietly:
+related document states what it was paid and which taxes that payment carries. §8/rep-4-5 turns
+that into a *reclassification* — per related document, cash against the receivable (or payable)
+the original created, and the IVA from pending to realized — and these tests pin every part of it
+that could go wrong quietly:
 
 - the **line key** is the leg's identity: role + related-document UUID + `NumParcialidad`, so two
-  roles of one document and two partialidades of one document are different facts (§8:194), and
-  the side is never part of it;
-- the **IVA** is the sum of every `002` traslado the related document states, never the first one;
-- the **ledger**, not the rule, says whether an original was ever posted — and only `POSTED` counts,
+  roles of one document and two partialidades of one document are different facts
+  (§8/idempotency-fingerprint), and the side is never part of it;
+- the **IVA** is the sum of every `002` traslado the related document states, never the first
+  one;
+- the **ledger**, not the rule, says whether an original was ever posted — and only `POSTED`
+  counts,
   because a `PROPOSED` or `SKIPPED` record moved nothing to settle;
-- **§8:192's invariants** (`ImpSaldoAnt − ImpPagado == ImpSaldoInsoluto`, `Σ ImpPagado == Monto`,
+- **§8/rep-4-5's invariants** (`ImpSaldoAnt − ImpPagado == ImpSaldoInsoluto`, `Σ ImpPagado ==
+  Monto`,
   one key per fact) are checked rather than assumed, and a broken one refuses the document whole;
 - a **blocking flag** keeps the deterministic legs and forbids the posting, while a **refusal**
   proposes no legs at all;
-- **FX** (§8:193) is never invented: a payment or related document in another currency is flagged
+- **FX** (§8/fx-rate-port) is never invented: a payment or related document in another currency
+  is flagged
   and not valued, and the `P` header's own currency is not what that test looks at.
+
 """
 
 from dataclasses import replace
@@ -77,13 +82,14 @@ _MAPPINGS = _FIXTURES / "mappings"
 _SOURCE_HASH = "d" * 64
 CONTRIBUTOR = Rfc("AAA010101AAA")
 RECEPTOR = Rfc("BBB010101BBB")
-#: The REP's own TFD UUID — what the *entry* is keyed by (§8:194).
+#: The REP's own TFD UUID — what the *entry* is keyed by (§8/idempotency-fingerprint).
 REP_UUID = Uuid("333E4567-E89B-12D3-A456-426614174000")
-#: Two CFDI the payment settles — what each *leg* is keyed by (§8:194).
+#: Two CFDI the payment settles — what each *leg* is keyed by (§8/idempotency-fingerprint).
 PAID = Uuid("111E4567-E89B-12D3-A456-426614174000")
 OTHER_PAID = Uuid("222E4567-E89B-12D3-A456-426614174000")
 FECHA = "2024-03-15T10:30:00"
-#: The payment's own date, deliberately different from the comprobante's `Fecha`: §8:192 dates the
+#: The payment's own date, deliberately different from the comprobante's `Fecha`: §8/rep-4-5 dates
+#: the
 #: entry by the document, so a key or date taken from here would be visible in these tests.
 PAID_AT = "2024-04-01T09:00:00"
 
@@ -128,8 +134,9 @@ def _docto(**overrides: object) -> RawDoctoRelacionado:
     """One `DoctoRelacionado`: a fully paid MXN invoice carrying 16.00 of IVA.
 
     The outstanding balance is derived from the other two by default, so the fixture is always
-    self-consistent (§8:192's `ImpSaldoAnt − ImpPagado == ImpSaldoInsoluto`) and a test that wants
-    to break it says so explicitly.
+    self-consistent (§8/rep-4-5's `ImpSaldoAnt − ImpPagado == ImpSaldoInsoluto`) and a test that
+    wants to break it says so explicitly.
+
     """
     saldo_ant = str(overrides.pop("imp_saldo_ant", "116.00"))
     pagado = overrides.pop("imp_pagado", "116.00")
@@ -231,7 +238,7 @@ def _context(
 ) -> PostingContext:
     """The engine's view: whose books, which document, as whom, and what the ledger already holds.
 
-    ``posted`` is §8:192's presence seam as the application layer supplies it: the related
+    ``posted`` is §8/rep-4-5's presence seam as the application layer supplies it: the related
     documents the client's books hold as `POSTED` entries.
     """
     return PostingContext(
@@ -269,11 +276,13 @@ def _flag_types(proposal: ProposedJournalEntry | Skip | ReviewRequest) -> list[R
     return [flag.flag_type for flag in _refused(proposal).flags]
 
 
-# --- 4.5a: collecting, per related document (§8:184/192) --------------------------------
+# --- 4.5a: collecting, per related document (§8/rule-4-5a + §8/rep-4-5)
+# --------------------------------
 
 
 def test_rule_4_5a_reclassifies_a_collection_of_a_posted_original() -> None:
-    """§8:184: cash in debits clearing, settles the receivable, and realizes the IVA (§8:202)."""
+    """§8/rule-4-5a: cash in debits clearing, settles the receivable, and realizes the IVA
+    (§8a/account-roles)."""
     entry = _entry(rule_4_5a(_settled()))
     assert _legs(entry) == [
         (AccountRole.CLEARING, LineSide.DEBE, "116.00"),
@@ -287,7 +296,8 @@ def test_rule_4_5a_reclassifies_a_collection_of_a_posted_original() -> None:
 
 
 def test_rule_4_5a_keys_every_leg_by_its_role_the_uuid_and_the_partialidad() -> None:
-    """§8:194: the key names the *fact*, and the fact here is "role, document, partialidad"."""
+    """§8/idempotency-fingerprint: the key names the *fact*, and the fact here is "role,
+    document, partialidad"."""
     entry = _entry(rule_4_5a(_settled()))
     assert _keys(entry) == [
         f"clearing:{PAID.value}:1",
@@ -298,7 +308,8 @@ def test_rule_4_5a_keys_every_leg_by_its_role_the_uuid_and_the_partialidad() -> 
 
 
 def test_the_entry_carries_the_reps_own_provenance_not_the_payments() -> None:
-    """§8:169/194 + §8a:209: the entry is the comprobante's, dated by its own Fecha (§8:192)."""
+    """§8/ledger-fact-invariant + §8/idempotency-fingerprint + §8a/fiscal-document-fecha: the
+    entry is the comprobante's, dated by its own Fecha (§8/rep-4-5)."""
     document = _document()
     entry = _entry(rule_4_5a(_settled(document)))
     assert entry.contributor_rfc == CONTRIBUTOR
@@ -309,7 +320,7 @@ def test_the_entry_carries_the_reps_own_provenance_not_the_payments() -> None:
 
 
 def test_one_comprobante_is_one_entry_however_many_payments_it_states() -> None:
-    """§8:192: every `Pago` and every `DoctoRelacionado` contributes to the *one* entry.
+    """§8/rep-4-5: every `Pago` and every `DoctoRelacionado` contributes to the *one* entry.
 
     Two payments of one document (partialidades 1 and 2), plus a second document settled by the
     second: six money legs and six IVA legs, one entry.
@@ -344,11 +355,13 @@ def test_one_comprobante_is_one_entry_however_many_payments_it_states() -> None:
 
 
 def test_the_same_role_of_two_documents_and_two_partialidades_are_four_facts() -> None:
-    """The corrected key scheme: role + UUID + NumParcialidad, and never a side (§8:194).
+    """The corrected key scheme: role + UUID + NumParcialidad, and never a side
+    (§8/idempotency-fingerprint).
 
-    Two related documents paid in one partialidad each, and one of them paid twice: the *same* role
-    with different UUIDs, and the same role with the same UUID and different partialidades, all
-    coexist — which a side-suffixed or UUID-only key could not express.
+    Two related documents paid in one partialidad each, and one of them paid twice: the *same*
+    role with different UUIDs, and the same role with the same UUID and different partialidades,
+    all coexist — which a side-suffixed or UUID-only key could not express.
+
     """
     again = _docto(num_parcialidad="2", imp_saldo_ant="58.00", imp_pagado="58.00")
     other = _docto(id_documento=OTHER_PAID.value, imp_pagado="50.00")
@@ -369,15 +382,19 @@ def test_the_same_role_of_two_documents_and_two_partialidades_are_four_facts() -
         f"clearing:{PAID.value}:2",
         f"clearing:{OTHER_PAID.value}:1",
     ]
-    assert len(set(_keys(entry))) == len(_keys(entry))  # §8:194: one key, one fact
+    assert len(set(_keys(entry))) == len(
+        _keys(entry)
+    )  # §8/idempotency-fingerprint: one key, one fact
     assert entry.is_balanced()
 
 
-# --- 4.5b: paying — the mirror, per related document (§8:185/192) ------------------------
+# --- 4.5b: paying — the mirror, per related document (§8/rule-4-5b + §8/rep-4-5)
+# ------------------------
 
 
 def test_rule_4_5b_reclassifies_a_payment_of_a_posted_original() -> None:
-    """§8:185: cash out credits clearing, settles the payable, and realizes the IVA (§8:202)."""
+    """§8/rule-4-5b: cash out credits clearing, settles the payable, and realizes the IVA
+    (§8a/account-roles)."""
     entry = _entry(
         rule_4_5b(
             _context(
@@ -398,7 +415,8 @@ def test_rule_4_5b_reclassifies_a_payment_of_a_posted_original() -> None:
 
 
 def test_rule_4_5b_keys_every_leg_by_its_role_the_uuid_and_the_partialidad() -> None:
-    """§8:194: the other side's roles, the same identity — role, document, partialidad."""
+    """§8/idempotency-fingerprint: the other side's roles, the same identity — role, document,
+    partialidad."""
     entry = _entry(rule_4_5b(_context(perspective=Perspective.RECIBIDO, posted=(PAID,))))
     assert _keys(entry) == [
         f"clearing:{PAID.value}:1",
@@ -409,7 +427,8 @@ def test_rule_4_5b_keys_every_leg_by_its_role_the_uuid_and_the_partialidad() -> 
 
 
 def test_the_two_rows_move_the_same_four_role_families_on_opposite_sides() -> None:
-    """§8:202: 4.5a/4.5b add no role — the same four, oriented by the direction of the money."""
+    """§8a/account-roles: 4.5a/4.5b add no role — the same four, oriented by the direction of
+    the money."""
     collected = _entry(rule_4_5a(_settled()))
     paid = _entry(rule_4_5b(_context(perspective=Perspective.RECIBIDO, posted=(PAID,))))
     assert {line.account_role for line in collected.lines} == {
@@ -426,11 +445,12 @@ def test_the_two_rows_move_the_same_four_role_families_on_opposite_sides() -> No
     }
 
 
-# --- the IVA comes from the document's own impuestos_dr[], aggregated (§8:192) -----------
+# --- the IVA comes from the document's own impuestos_dr[], aggregated (§8/rep-4-5) -----------
 
 
 def test_the_iva_is_the_sum_of_every_iva_traslado_not_the_first() -> None:
-    """§8:192: aggregate the `002` traslados — `impuestos_dr[0]` books one rate as all of them."""
+    """§8/rep-4-5: aggregate the `002` traslados — `impuestos_dr[0]` books one rate as all of
+    them."""
     document = _document(
         pagos=RawPagos20(
             version="2.0",
@@ -459,7 +479,7 @@ def test_the_iva_is_the_sum_of_every_iva_traslado_not_the_first() -> None:
 
 
 def test_an_exempt_traslado_contributes_nothing() -> None:
-    """An exempt traslado moves no amount, so it adds no leg and no cent (§8:192)."""
+    """An exempt traslado moves no amount, so it adds no leg and no cent (§8/rep-4-5)."""
     document = _document(
         pagos=RawPagos20(
             version="2.0",
@@ -486,7 +506,8 @@ def test_an_exempt_traslado_contributes_nothing() -> None:
 
 
 def test_zero_iva_proposes_no_reclassification_legs() -> None:
-    """§8:192 + §8:159: a zero leg is not a leg, so a tax-free payment reclassifies none."""
+    """§8/rep-4-5 + §8/posting-eligibility-gate: a zero leg is not a leg, so a tax-free payment
+    reclassifies none."""
     document = _document(
         pagos=RawPagos20(
             version="2.0",
@@ -513,7 +534,7 @@ def test_zero_iva_proposes_no_reclassification_legs() -> None:
 
 
 def test_an_absent_impuestos_dr_is_not_a_missing_reading_but_a_statement() -> None:
-    """§8:192: `impuestos_dr[]` is where a REP states taxes, so its absence states none."""
+    """§8/rep-4-5: `impuestos_dr[]` is where a REP states taxes, so its absence states none."""
     document = _document(
         pagos=RawPagos20(
             version="2.0",
@@ -528,14 +549,17 @@ def test_an_absent_impuestos_dr_is_not_a_missing_reading_but_a_statement() -> No
     assert entry.is_balanced()
 
 
-# --- blocking flags: the deterministic legs are kept, and nothing posts (§8:192) ---------
+# --- blocking flags: the deterministic legs are kept, and nothing posts (§8/rep-4-5) ---------
 
 
 def test_a_non_iva_traslado_keeps_the_iva_legs_and_blocks_the_entry() -> None:
-    """§8:192: IVA is what these rows reclassify, so another impuesto is named — and never dropped.
+    """§8/rep-4-5: IVA is what these rows reclassify, so another impuesto is named — and never
+    dropped.
 
     The IVA the document *does* state is still perfectly deterministic, so its legs are proposed
-    beside the flag that stops them from posting: what the document says is never quietly reduced.
+    beside the flag that stops them from posting: what the document says is never quietly
+    reduced.
+
     """
     impuestos_dr = _impuestos_dr(
         _traslado_dr("16.00"), _traslado_dr("10.00", impuesto="003", base="100.00")
@@ -562,10 +586,12 @@ def test_a_non_iva_traslado_keeps_the_iva_legs_and_blocks_the_entry() -> None:
 
 
 def test_retenciones_dr_keeps_the_deterministic_legs_and_blocks_the_entry() -> None:
-    """§8:192: a withholding the reclassification does not book is a *blocking* flag, not a loss.
+    """§8/rep-4-5: a withholding the reclassification does not book is a *blocking* flag, not a
+    loss.
 
     The reclassification itself is fully determined by what the related document states, so every
     leg survives; the withholding keeps them from posting, and no advisory flag is involved.
+
     """
     impuestos_dr = _impuestos_dr(_traslado_dr(), retenciones=(_retencion_dr(),))
     document = _document(
@@ -585,9 +611,9 @@ def test_retenciones_dr_keeps_the_deterministic_legs_and_blocks_the_entry() -> N
 
 
 def test_impuestos_p_disagreeing_with_the_related_documents_is_never_silently_chosen() -> None:
-    """§8:192: the payment's own summary and its related documents are both evidence.
+    """§8/rep-4-5: the payment's own summary and its related documents are both evidence.
 
-    §8:192 books the related documents' own taxes, so the legs are theirs — but a payment whose
+    §8/rep-4-5 books the related documents' own taxes, so the legs are theirs — but a payment whose
     summary states something else is flagged rather than resolved quietly.
     """
     impuestos_p = RawImpuestosP(
@@ -624,11 +650,11 @@ def test_retenciones_p_keeps_the_legs_and_blocks_the_entry() -> None:
     assert len(entry.lines) == 4
 
 
-# --- the ledger, not the rule, decides whether an original was posted (§8:192) ----------
+# --- the ledger, not the rule, decides whether an original was posted (§8/rep-4-5) ----------
 
 
 def test_a_related_document_whose_original_is_not_posted_lands_on_the_unapplied_account() -> None:
-    """§8:192: an unbooked original leaves the money nothing to settle, so it is flagged.
+    """§8/rep-4-5: an unbooked original leaves the money nothing to settle, so it is flagged.
 
     The cash movement is still a fact — it is booked against the configured unapplied-payment
     account — and the IVA is deliberately not realized or reclassified, so the reclassification is
@@ -663,7 +689,7 @@ def test_a_payment_of_an_unbooked_purchase_debits_the_unapplied_account() -> Non
 
 
 def test_a_mixed_known_and_unknown_original_stays_one_balanced_entry() -> None:
-    """§8:192's mandatory mix: one related document is booked, the other is not.
+    """§8/rep-4-5's mandatory mix: one related document is booked, the other is not.
 
     The known one reclassifies normally; the unknown one books its cash to the unapplied-payment
     account with a flag; and the single entry they share still balances, because each related
@@ -700,11 +726,12 @@ def test_a_mixed_known_and_unknown_original_stays_one_balanced_entry() -> None:
     assert entry.is_balanced()
 
 
-# --- refusals: the document contradicts itself, so no legs are proposed (§8:192) ---------
+# --- refusals: the document contradicts itself, so no legs are proposed (§8/rep-4-5) ---------
 
 
 def test_a_saldo_that_does_not_reconcile_is_refused_whole() -> None:
-    """§8:192's invariant: `ImpSaldoAnt − ImpPagado == ImpSaldoInsoluto`, or nothing is proposed."""
+    """§8/rep-4-5's invariant: `ImpSaldoAnt − ImpPagado == ImpSaldoInsoluto`, or nothing is
+    proposed."""
     docto = _docto(imp_saldo_insoluto="99.00")
     document = _document(pagos=_pagos_with(_pago(doctos_relacionados=(docto,))))
     proposal = rule_4_5a(_settled(document))
@@ -714,13 +741,14 @@ def test_a_saldo_that_does_not_reconcile_is_refused_whole() -> None:
 
 
 def test_a_payment_whose_related_documents_do_not_sum_to_its_monto_is_refused() -> None:
-    """§8:192: the payment's own arithmetic must hold before any of it is booked."""
+    """§8/rep-4-5: the payment's own arithmetic must hold before any of it is booked."""
     proposal = rule_4_5a(_settled(_document(pagos=_pagos_with(_pago(monto="50.00")))))
     assert _flag_types(proposal) == [ReviewFlagType.REP_INVARIANT_VIOLATION]
 
 
 def test_the_same_partialidad_of_the_same_document_twice_is_refused() -> None:
-    """§8:194: one key names one fact, so a repeat is a contradiction — not a crash."""
+    """§8/idempotency-fingerprint: one key names one fact, so a repeat is a contradiction — not
+    a crash."""
     twice = _pagos_with(
         _pago(monto="232.00", doctos_relacionados=(_docto(), _docto())),
     )
@@ -729,14 +757,14 @@ def test_the_same_partialidad_of_the_same_document_twice_is_refused() -> None:
 
 
 def test_a_rep_without_a_pago20_complemento_is_reviewed() -> None:
-    """§8:192: the REP *is* its `Pagos` tree, so a `P` without one states nothing to book."""
+    """§8/rep-4-5: the REP *is* its `Pagos` tree, so a `P` without one states nothing to book."""
     proposal = rule_4_5a(_settled(_document(pagos=None)))
     assert _flag_types(proposal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
     assert _refused(proposal).entry is not None
 
 
 def test_a_payment_that_states_no_related_document_is_refused() -> None:
-    """§8:192's row is per related document, so a payment naming none proposes no legs."""
+    """§8/rep-4-5's row is per related document, so a payment naming none proposes no legs."""
     proposal = rule_4_5a(_settled(_document(pagos=_pagos_with(_pago(doctos_relacionados=())))))
     assert _flag_types(proposal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
     entry = _refused(proposal).entry
@@ -745,7 +773,8 @@ def test_a_payment_that_states_no_related_document_is_refused() -> None:
 
 @pytest.mark.parametrize("pagado", ["0.00", "-10.00", "NaN"])
 def test_an_unreadable_imp_pagado_is_refused(pagado: str) -> None:
-    """§8:159/§12: a leg moves a positive, finite amount, so an unusable one is a reason."""
+    """§8/posting-eligibility-gate + §12: a leg moves a positive, finite amount, so an unusable
+    one is a reason."""
     docto = _docto(imp_pagado=pagado, imp_saldo_insoluto="0.00")
     document = _document(pagos=_pagos_with(_pago(doctos_relacionados=(docto,))))
     proposal = rule_4_5a(_settled(document))
@@ -755,7 +784,7 @@ def test_an_unreadable_imp_pagado_is_refused(pagado: str) -> None:
 
 
 def test_a_missing_imp_pagado_is_refused() -> None:
-    """§8:192 reads what a document was paid, so an absent amount is a reason, not a zero."""
+    """§8/rep-4-5 reads what a document was paid, so an absent amount is a reason, not a zero."""
     proposal = rule_4_5a(_settled(_with_first_docto(_document(), imp_pagado=None)))
     assert _flag_types(proposal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
     entry = _refused(proposal).entry
@@ -763,13 +792,14 @@ def test_a_missing_imp_pagado_is_refused() -> None:
 
 
 def test_a_payment_that_states_no_monto_is_refused() -> None:
-    """§8:192 checks what the payment applied against what it says it moved (§8:159)."""
+    """§8/rep-4-5 checks what the payment applied against what it says it moved
+    (§8/posting-eligibility-gate)."""
     proposal = rule_4_5a(_settled(_with_first_pago(_document(), monto=None)))
     assert _flag_types(proposal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
 
 
 def test_an_iva_traslado_without_an_importe_is_refused() -> None:
-    """A rate-bearing traslado the rule cannot compute from is a reason, not a zero (§8:192)."""
+    """A rate-bearing traslado the rule cannot compute from is a reason, not a zero (§8/rep-4-5)."""
     impuestos_dr = _impuestos_dr(_traslado_dr(None, tipo_factor="Tasa"))
     document = _document(
         pagos=_pagos_with(_pago(doctos_relacionados=(_docto(impuestos_dr=impuestos_dr),)))
@@ -779,7 +809,8 @@ def test_an_iva_traslado_without_an_importe_is_refused() -> None:
 
 
 def test_impuestos_p_without_an_importe_is_refused() -> None:
-    """A summary that cannot be read is a reason: §8:192 never silently prefers one statement."""
+    """A summary that cannot be read is a reason: §8/rep-4-5 never silently prefers one
+    statement."""
     impuestos_p = RawImpuestosP(
         traslados_p=(RawTrasladoP(base_p="100.00", impuesto_p="002", tipo_factor_p="Tasa"),)
     )
@@ -789,17 +820,19 @@ def test_impuestos_p_without_an_importe_is_refused() -> None:
 
 
 def test_an_undatable_rep_cannot_name_an_entry() -> None:
-    """§8a:209: a document with no Fecha is flagged on itself, never dated by 'today'."""
+    """§8a/fiscal-document-fecha: a document with no Fecha is flagged on itself, never dated by
+    'today'."""
     proposal = rule_4_5a(_context(_document(fecha=None), posted=(PAID,)))
     assert _flag_types(proposal) == [ReviewFlagType.MISSING_SOURCE_FIELD]
     assert _refused(proposal).entry is None
 
 
-# --- FX: never invented, and never about the `P` header (§8:192/193) ----------------------
+# --- FX: never invented, and never about the `P` header (§8/rep-4-5 + §8/fx-rate-port)
+# ----------------------
 
 
 def test_a_payment_in_another_currency_is_flagged_and_cannot_post() -> None:
-    """§8:193: a payment in a currency nobody valued keeps the entry un-postable.
+    """§8/fx-rate-port: a payment in a currency nobody valued keeps the entry un-postable.
 
     The related documents' own amounts *are* valued — they are stated in `MXN` — so their legs are
     the deterministic part of the calculation and are recorded; what is missing is the FX decision
@@ -832,7 +865,8 @@ def test_a_payment_in_another_currency_is_flagged_and_cannot_post() -> None:
 
 
 def test_a_related_document_in_another_currency_is_not_valued_but_its_sibling_is() -> None:
-    """§8:193 per related document: the ones that can be valued are, the one that cannot is not."""
+    """§8/fx-rate-port per related document: the ones that can be valued are, the one that
+    cannot is not."""
     foreign = _docto(id_documento=OTHER_PAID.value, moneda_dr="USD", imp_pagado="100.00")
     document = _document(
         pagos=_pagos_with(
@@ -855,7 +889,8 @@ def test_a_related_document_in_another_currency_is_not_valued_but_its_sibling_is
     assert entry.is_balanced()
 
 
-# --- the selector, and the whole seam (§8:159/184/185) -----------------------------------
+# --- the selector, and the whole seam (§8/posting-eligibility-gate + §8/rule-4-5a + §8/rule-4-5b)
+# -----------------------------------
 
 
 @pytest.mark.parametrize(
@@ -863,7 +898,8 @@ def test_a_related_document_in_another_currency_is_not_valued_but_its_sibling_is
     [(Perspective.EMITIDO, RULE_4_5A), (Perspective.RECIBIDO, RULE_4_5B)],
 )
 def test_the_one_door_routes_a_rep_to_its_side(perspective: Perspective, rule_id: str) -> None:
-    """§8:161/184/185: a `P` comprobante is claimed by its side's REP row and by nothing else."""
+    """§8/skipped-vs-needs-review + §8/rule-4-5a + §8/rule-4-5b: a `P` comprobante is claimed by
+    its side's REP row and by nothing else."""
     proposal = propose(_context(perspective=perspective, posted=(PAID,)))
     entry = _entry(proposal)
     assert entry.rule_id == rule_id
@@ -871,7 +907,8 @@ def test_the_one_door_routes_a_rep_to_its_side(perspective: Perspective, rule_id
 
 
 def test_a_rep_is_never_silently_skipped_and_never_needs_a_metodo_pago() -> None:
-    """§8:161/192: a REP is not out of scope, and it carries no header method to select on."""
+    """§8/skipped-vs-needs-review + §8/rep-4-5: a REP is not out of scope, and it carries no
+    header method to select on."""
     document = _document()
     assert document.metodo_pago is None
     proposal = propose(_context(document, posted=(PAID,)))
@@ -879,7 +916,8 @@ def test_a_rep_is_never_silently_skipped_and_never_needs_a_metodo_pago() -> None
 
 
 def test_the_collection_posts_end_to_end_through_the_committed_chart() -> None:
-    """§8:159/§8:184/§8a:207: source facts → the rule → the validator → the chart a human wrote."""
+    """§8/posting-eligibility-gate + §8/rule-4-5a + §8a/mapping-config: source facts → the rule
+    → the validator → the chart a human wrote."""
     document = replace(_document(), status=FiscalDocumentStatus.VIGENTE)
     context = _settled(document)
     decision = PostingEligibilityValidator(
@@ -896,10 +934,12 @@ def test_the_collection_posts_end_to_end_through_the_committed_chart() -> None:
 
 
 def test_a_blocked_rep_stays_proposed_however_balanced_its_legs_are() -> None:
-    """§8:192 + §8:159: a blocking flag is a reason, and a reason outranks arithmetic.
+    """§8/rep-4-5 + §8/posting-eligibility-gate: a blocking flag is a reason, and a reason outranks
+    arithmetic.
 
-    The entry balances and every role resolves, and the retenciones the reclassification cannot book
-    still keep it from posting — which is exactly why the flag is not advisory.
+    The entry balances and every role resolves, and the retenciones the reclassification cannot
+    book still keep it from posting — which is exactly why the flag is not advisory.
+
     """
     impuestos_dr = _impuestos_dr(_traslado_dr(), retenciones=(_retencion_dr(),))
     document = replace(
@@ -921,12 +961,15 @@ def test_a_blocked_rep_stays_proposed_however_balanced_its_legs_are() -> None:
 
 
 def test_an_unbooked_original_is_recorded_and_refused_with_a_reason() -> None:
-    """§8:192: the cash movement is written down, the reclassification is not, and a human decides.
+    """§8/rep-4-5: the cash movement is written down, the reclassification is not, and a human
+    decides.
 
-    The rule refuses; the validator honours that verdict verbatim and adds nothing (§8:159's
-    conditions are the rule's to run, not the validator's), so the single reason on the decision is
-    the one the rule gave. The chart names no account for `PAGOS_NO_APLICADOS` either — which is
-    why the recorded leg carries no resolved account rather than a guessed one.
+    The rule refuses; the validator honours that verdict verbatim and adds nothing
+    (§8/posting-eligibility-gate's conditions are the rule's to run, not the validator's), so the
+    single reason on the decision is the one the rule gave. The chart names no account for
+    `PAGOS_NO_APLICADOS` either — which is why the recorded leg carries no resolved account
+    rather than a guessed one.
+
     """
     document = replace(_document(), status=FiscalDocumentStatus.VIGENTE)
     context = _context(document)

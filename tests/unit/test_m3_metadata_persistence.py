@@ -5,13 +5,15 @@ Behavioral assertions are shared, so ``InMemoryMetadataSnapshotStore`` and
 flag** (§6), so this suite pins three truths:
 
 - what is stored is exactly what was recorded: the status (as a ``FiscalDocumentStatus``, never a
-  word — the vocabulary mapping lives in the SQLite adapter, §8a:206), the three cancellation
-  fields, the retrieval instant and the observation hash all round-trip;
+  word — the vocabulary mapping lives in the SQLite adapter,
+  §8a/metadata-snapshot-representation), the three cancellation fields, the retrieval instant and
+  the observation hash all round-trip;
 - the history is append-only and idempotent, keyed by
-  ``(uuid, contributor_rfc, retrieved_at, source_hash)``: identical evidence appends nothing, and a
-  refreshed observation is a *new* fact rather than a rewrite of the old one;
+  ``(uuid, contributor_rfc, retrieved_at, source_hash)``: identical evidence appends nothing, and
+  a refreshed observation is a *new* fact rather than a rewrite of the old one;
 - ``latest_for`` answers the current status: the observation with the greatest ``retrieved_at``
   (never insertion order), scoped to one contributor so one client's read cannot see another's.
+
 """
 
 import sqlite3
@@ -110,7 +112,8 @@ def test_a_snapshot_is_read_back_exactly_as_recorded(stores: Stores) -> None:
 
 
 def test_an_absent_observation_reads_as_none(stores: Stores) -> None:
-    """§6/§8a:206: with no observation there is no status to read — the domain's own ``None``."""
+    """§6/§8a/metadata-snapshot-representation: with no observation there is no status to read —
+    the domain's own ``None``."""
     assert stores.metadata.latest_for(RFC, UUID) is None
 
 

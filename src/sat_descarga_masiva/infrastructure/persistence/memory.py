@@ -380,13 +380,15 @@ class InMemoryPipelineRunRepository:
 
 
 class InMemoryJournalEntryStore:
-    """JournalEntryStore over an append-only dict keyed by §8:194's ``entry_key``.
+    """JournalEntryStore over an append-only dict keyed by §8/idempotency-fingerprint's
+    ``entry_key``.
 
-    One record *is* the whole posting (entry, legs and evidence together), so the
-    in-memory adapter needs no partial write: a record is either stored or not, which is
-    the same guarantee ``SqliteJournalEntryStore`` buys with its transaction.
-    ``for_source`` sorts by ``(recorded_at, entry_key)`` — the total order the SQLite
-    adapter reads in — so the two adapters cannot disagree about the order they report.
+    One record *is* the whole posting (entry, legs and evidence together), so the in-memory
+    adapter needs no partial write: a record is either stored or not, which is the same guarantee
+    ``SqliteJournalEntryStore`` buys with its transaction. ``for_source`` sorts by
+    ``(recorded_at, entry_key)`` — the total order the SQLite adapter reads in — so the two
+    adapters cannot disagree about the order they report.
+
     """
 
     def __init__(self) -> None:
@@ -399,7 +401,7 @@ class InMemoryJournalEntryStore:
             if existing != incoming:
                 raise ImmutableRecordConflict(
                     f"journal entry {incoming.entry_key} is already recorded with different"
-                    " content: a posting state is assigned once (§8:166)"
+                    " content: a posting state is assigned once (§8/posting-state-vs-review-state)"
                 )
             return  # identical re-append: idempotent no-op
         self._records[incoming.entry_key] = incoming

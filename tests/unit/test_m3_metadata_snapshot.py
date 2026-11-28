@@ -53,7 +53,8 @@ def test_a_vigente_observation_carries_no_cancellation_evidence() -> None:
 
 
 def test_a_cancelled_observation_records_what_the_sat_stated() -> None:
-    """§6/§8a:203: the effective date and the substitution UUID are captured verbatim."""
+    """§6/§8a/fiscal-event-kind: the effective date and the substitution UUID are captured
+    verbatim."""
     snapshot = MetadataSnapshot(
         uuid=UUID,
         contributor_rfc=RFC,

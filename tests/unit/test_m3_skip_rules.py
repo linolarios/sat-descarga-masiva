@@ -1,18 +1,22 @@
-"""M3 step 3: rules 4.11/4.12/4.14 — §8:161's exact `SKIPPED` set, and nothing more.
+"""M3 step 3: rules 4.11/4.12/4.14 — §8/skipped-vs-needs-review's exact `SKIPPED` set, and nothing
+more.
 
-`SKIPPED` is a claim that **no human decision is needed**, so it is the one posting state
-that must never be reached by accident. These tests pin both edges of the set:
+`SKIPPED` is a claim that **no human decision is needed**, so it is the one posting state that
+must never be reached by accident. These tests pin both edges of the set:
 
 - the inside: exactly ``T`` (any decided perspective), ``N`` **recibido**, ``R``
-  **recibido** — enumerated exhaustively over every type × perspective pair, so widening
-  the set costs a failing test;
-- the outside: the ``N``/``R`` **emitido** drafts (§8a:205's `NEEDS_REVIEW` with zero
-  lines), an ``UNDETERMINED`` perspective (§8:163), an unsupported document type
-  (§8:161) and a document that cannot be dated or identified (§8:158/159) all return
-  `None` — they are the validator's refusals, never a silent skip.
+  **recibido** — enumerated exhaustively over every type × perspective pair, so widening the set
+  costs a failing test;
+- the outside: the ``N``/``R`` **emitido** drafts (§8a/payroll-withholding-drafts's
+  `NEEDS_REVIEW` with zero
+  lines), an ``UNDETERMINED`` perspective (§8/perspective-router), an unsupported document type
+  (§8/skipped-vs-needs-review) and a document that cannot be dated or identified
+  (§8/posting-eligibility-gate) all return `None` — they are the validator's refusals, never a
+  silent skip.
 
-A skip is also an *auditable* fact (§8:169): every one of them is dated, identified and
-fingerprintable, which is asserted here rather than assumed by the ledger.
+A skip is also an *auditable* fact (§8/ledger-fact-invariant): every one of them is dated,
+identified and fingerprintable, which is asserted here rather than assumed by the ledger.
+
 """
 
 from datetime import date
@@ -96,7 +100,8 @@ def _skipped_documents() -> set[tuple[str, Perspective]]:
 def test_a_traslado_is_skipped_as_rule_4_12_from_either_perspective(
     perspective: Perspective,
 ) -> None:
-    """§8:161: tipo T is out of scope whichever side of it the contributor is on."""
+    """§8/skipped-vs-needs-review: tipo T is out of scope whichever side of it the contributor
+    is on."""
     skip = out_of_scope(_context(tipo="T", perspective=perspective))
     assert isinstance(skip, Skip)
     assert skip.entry.rule_id == "4.12"
@@ -105,7 +110,8 @@ def test_a_traslado_is_skipped_as_rule_4_12_from_either_perspective(
 
 
 def test_a_payroll_receipt_is_skipped_as_rule_4_11() -> None:
-    """§8:161: `N` *recibido* is the payroll receipt — deliberately not accounted."""
+    """§8/skipped-vs-needs-review: `N` *recibido* is the payroll receipt — deliberately not
+    accounted."""
     skip = out_of_scope(_context(tipo="N", perspective=Perspective.RECIBIDO))
     assert isinstance(skip, Skip)
     assert skip.entry.rule_id == "4.11"
@@ -113,7 +119,7 @@ def test_a_payroll_receipt_is_skipped_as_rule_4_11() -> None:
 
 
 def test_a_withholding_receipt_is_skipped_as_rule_4_14() -> None:
-    """§8:161: `R` *recibido* is the acuse — it feeds DIOT, not the ledger."""
+    """§8/skipped-vs-needs-review: `R` *recibido* is the acuse — it feeds DIOT, not the ledger."""
     skip = out_of_scope(_context(tipo="R", perspective=Perspective.RECIBIDO))
     assert isinstance(skip, Skip)
     assert skip.entry.rule_id == "4.14"
@@ -121,7 +127,8 @@ def test_a_withholding_receipt_is_skipped_as_rule_4_14() -> None:
 
 
 def test_the_skipped_set_is_exactly_the_three_cases_of_the_spec() -> None:
-    """§8:161 enumerates `SKIPPED` exactly; a fourth case would be a spec change."""
+    """§8/skipped-vs-needs-review enumerates `SKIPPED` exactly; a fourth case would be a spec
+    change."""
     assert _skipped_documents() == {
         ("T", Perspective.EMITIDO),
         ("T", Perspective.RECIBIDO),
@@ -144,19 +151,21 @@ def test_the_skip_table_is_three_distinct_versioned_rules() -> None:
 
 @pytest.mark.parametrize("tipo", ["N", "R"])
 def test_the_payroll_and_withholding_drafts_are_refusals_not_skips(tipo: str) -> None:
-    """§8a:205: `N`/`R` *emitido* are drafts needing a human — zero lines, NEEDS_REVIEW."""
+    """§8a/payroll-withholding-drafts: `N`/`R` *emitido* are drafts needing a human — zero
+    lines, NEEDS_REVIEW."""
     assert out_of_scope(_context(tipo=tipo, perspective=Perspective.EMITIDO)) is None
 
 
 @pytest.mark.parametrize("tipo", ["I", "E", "P", "T", "N", "R"])
 def test_an_undetermined_perspective_is_never_silently_skipped(tipo: str) -> None:
-    """§8:163: an undetermined perspective is a review case, never a skip."""
+    """§8/perspective-router: an undetermined perspective is a review case, never a skip."""
     assert out_of_scope(_context(tipo=tipo, perspective=Perspective.UNDETERMINED)) is None
 
 
 @pytest.mark.parametrize("tipo", ["X", "", "i", "I "])
 def test_an_unsupported_document_type_is_never_silently_skipped(tipo: str) -> None:
-    """§8:161: "Unsupported is never silently SKIPPED" — and no letter is normalized here."""
+    """§8/skipped-vs-needs-review: "Unsupported is never silently SKIPPED" — and no letter is
+    normalized here."""
     assert out_of_scope(_context(tipo=tipo)) is None
 
 
@@ -168,23 +177,26 @@ def test_an_in_scope_type_is_left_to_the_posting_rules(tipo: str, perspective: P
 
 
 def test_a_document_that_cannot_be_dated_or_identified_is_not_skipped() -> None:
-    """§8:158/159: a skip must be recordable (dated, fingerprintable) — else review it."""
+    """§8/posting-eligibility-gate: a skip must be recordable (dated, fingerprintable) — else
+    review it."""
     assert out_of_scope(_context(tipo="T", fecha=None)) is None
     assert out_of_scope(_context(tipo="T", source_uuid=None)) is None
 
 
-# --- the skip is an auditable fact (§8:169) ---------------------------------
+# --- the skip is an auditable fact (§8/ledger-fact-invariant) ---------------------------------
 
 
 def test_the_skip_is_dated_on_the_documents_own_fecha() -> None:
-    """§8a:209: `FiscalDocument.fecha` is what an entry is dated by — never "today"."""
+    """§8a/fiscal-document-fecha: `FiscalDocument.fecha` is what an entry is dated by — never
+    "today"."""
     skip = out_of_scope(_context(tipo="T"))
     assert isinstance(skip, Skip)
     assert skip.entry.entry_date == FECHA
 
 
 def test_the_skip_carries_the_documents_posting_identity() -> None:
-    """§8:194: the persisted `SKIPPED` row is keyed by this, so it cannot be guessed later."""
+    """§8/idempotency-fingerprint: the persisted `SKIPPED` row is keyed by this, so it cannot be
+    guessed later."""
     skip = out_of_scope(_context(tipo="N", perspective=Perspective.RECIBIDO))
     assert isinstance(skip, Skip)
     entry = skip.entry
@@ -219,7 +231,7 @@ def test_every_skip_is_recordable(tipo: str, perspective: Perspective) -> None:
 
 
 def test_the_document_type_vocabulary_is_the_six_spec_letters() -> None:
-    """§8:177: exactly six letters; the lookup answers None instead of guessing."""
+    """§8/rule-table: exactly six letters; the lookup answers None instead of guessing."""
     assert {tipo.value for tipo in TipoComprobante} == {"I", "E", "T", "N", "P", "R"}
     assert TipoComprobante.of("T") is TipoComprobante.TRASLADO
     assert TipoComprobante.of("Z") is None

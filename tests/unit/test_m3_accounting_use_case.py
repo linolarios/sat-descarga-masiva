@@ -1,30 +1,34 @@
 """M3 application layer: `ExecuteAccountingUseCase` — the accounting stage, one document at a time.
 
-The engine already decides everything: §8's rules 4.1/4.2/4.3/4.4 propose, §8:161's
-out-of-scope table skips (4.11/4.12/4.14), and the `PostingEligibilityValidator` is the only
-word that may say ``POSTED`` (§8:159). What these tests pin is the *orchestration* the
-application layer owes them, because that is where the engine's guarantees are easiest to lose:
+The engine already decides everything: §8's rules 4.1/4.2/4.3/4.4 propose,
+§8/skipped-vs-needs-review's out-of-scope table skips (4.11/4.12/4.14), and the
+`PostingEligibilityValidator` is the only word that may say ``POSTED``
+(§8/posting-eligibility-gate). What these tests pin is the *orchestration* the application layer
+owes them, because that is where the engine's guarantees are easiest to lose:
 
 - **the sequence.** One mapping load, one classification, one `propose`, one `decide`, one
-  clock read, one `append`. A second load could version one posting two ways; a second clock
-  read could date one record two ways.
+  clock read, one `append`. A second load could version one posting two ways; a second clock read
+  could date one record two ways.
 - **the review state is not dropped.** §6's projection composes flags from three producers on
   the `ProcessedDocument` while a rule reads the document, so the two are merged before the
-  context is built: a signature flag M2 raised must still stop §8:159's posting (A29's
-  regression).
+  context is built: a signature flag M2 raised must still stop §8/posting-eligibility-gate's
+  posting (A29's regression).
 - **what is written, and what is not.** A decision that names an entry is appended — including
-  a ``PROPOSED`` one, which is §8:167's audit evidence. A *document-level* refusal (no `Fecha`
-  to date by, no TFD UUID to key by) names no entry, so nothing is appended and no clock is
-  read: inventing §8:194's identity is the one thing the ledger must never do.
-- **the second balance gate aborts.** §8:158 is checked twice, deliberately. The validator's
+  a ``PROPOSED`` one, which is §8/posting-state-vs-review-state's audit evidence. A
+  *document-level* refusal (no `Fecha` to date by, no TFD UUID to key by) names no entry, so
+  nothing is appended and no clock is read: inventing §8/idempotency-fingerprint's identity is
+  the one thing the ledger must never do.
+- **the second balance gate aborts.** §8/posting-eligibility-gate is checked twice, deliberately.
+  The validator's
   check is a review case; the commit-time check raises `UnbalancedJournalCommit`, is
   ``POSTED``-only, ``Decimal``-only, and runs *before* `append` — a ``POSTED`` record that does
   not balance is a writer bug, never a downgrade and never a partial write.
 
 Independent collaborators are faked at their ports (a recording `MappingProvider`, a fake
-`Clock`, the shared in-memory journal store), so a failure names the seam it belongs to. The
-real propose/validator path is exercised end-to-end in
-``test_m3_accounting_contract.py`` against the versioned mapping YAML.
+`Clock`, the shared in-memory journal store), so a failure names the seam it belongs to. The real
+propose/validator path is exercised end-to-end in ``test_m3_accounting_contract.py`` against the
+versioned mapping YAML.
+
 """
 
 from dataclasses import dataclass, replace
@@ -90,15 +94,16 @@ from sat_descarga_masiva.infrastructure.persistence.memory import (
 
 CONTRIBUTOR = Rfc("AAA010101AAA")
 EMISOR = Rfc("BBB010101BBB")
-#: Another managed client: the same CFDI belongs to two books under two charts (§8:194).
+#: Another managed client: the same CFDI belongs to two books under two charts
+#: (§8/idempotency-fingerprint).
 OTHER_CLIENT = Rfc("CCC010101CCC")
 UUID = Uuid("333E4567-E89B-12D3-A456-426614174000")
 SOURCE_HASH = "c" * 64
 MAPPING_VERSION = "2026.01"
-#: When the posting becomes durable (§8:166): the fake clock's one answer.
+#: When the posting becomes durable (§8/posting-state-vs-review-state): the fake clock's one answer.
 WHEN = datetime(2026, 2, 1, 9, 30, tzinfo=UTC)
 
-#: The ClaveProdServ codes the fixture chart classifies (§8a:207).
+#: The ClaveProdServ codes the fixture chart classifies (§8a/mapping-config).
 GASTO = "84111506"
 INVENTARIO = "53131600"
 ACTIVO_FIJO = "43211500"
@@ -122,14 +127,16 @@ _CLASSIFICATION = {
 }
 
 
-# --- the collaborators, faked at their ports (§8a:207, §12) ---------------------------------
+# --- the collaborators, faked at their ports (§8a/mapping-config, §12)
+# ---------------------------------
 
 
 class _Provider:
     """A `MappingProvider` that records who asked, so a double load cannot hide.
 
-    ``configured=False`` is the §8a:207 configuration failure, not a document outcome: it must
-    raise rather than become one flag per document.
+    ``configured=False`` is the §8a/mapping-config configuration failure, not a document outcome:
+    it must raise rather than become one flag per document.
+
     """
 
     def __init__(self, mapping: AccountMapping | None = None, *, configured: bool = True) -> None:
@@ -149,7 +156,8 @@ class _Provider:
 
 
 class _Clock:
-    """A `Clock` that counts: §8:166's ``recorded_at`` is read once per written record."""
+    """A `Clock` that counts: §8/posting-state-vs-review-state's ``recorded_at`` is read once
+    per written record."""
 
     def __init__(self, now: datetime = WHEN) -> None:
         self._now = now
@@ -182,7 +190,8 @@ class _Harness:
 
 
 def _harness(*, provider: _Provider | None = None) -> _Harness:
-    """The use case wired with the engine's real propose and validator (§8:159, §8:173)."""
+    """The use case wired with the engine's real propose and validator
+    (§8/posting-eligibility-gate, §8/rule-contract)."""
     resolved = provider if provider is not None else _Provider()
     store = InMemoryJournalEntryStore()
     clock = _Clock()
@@ -226,7 +235,8 @@ def _raw(**overrides: object) -> RawCfd:
 def _document(
     *, status: FiscalDocumentStatus = FiscalDocumentStatus.VIGENTE, **overrides: object
 ) -> FiscalDocument:
-    """A parseable document with a *resolved* status: §8:159 posts only a VIGENTE."""
+    """A parseable document with a *resolved* status: §8/posting-eligibility-gate posts only a
+    VIGENTE."""
     parsed = build_fiscal_document(_raw(**overrides), SOURCE_HASH)
     assert parsed.document is not None, (parsed.outcome, overrides)
     return replace(parsed.document, status=status)
@@ -266,11 +276,13 @@ def _legs(record: JournalEntryRecord) -> list[tuple[AccountRole, LineSide, str, 
     ]
 
 
-# --- A1-A4: the four built rules post, and the record is the decision (§8:181/§8:166) -------
+# --- A1-A4: the four built rules post, and the record is the decision (§8/rule-4-3 +
+# §8/posting-state-vs-review-state) -------
 
 
 def test_a1_a_received_pue_purchase_is_posted_and_appended() -> None:
-    """A1 §8:181/§8:159/§8:166: one POSTED verdict becomes exactly one durable record."""
+    """A1 §8/rule-4-3 + §8/posting-eligibility-gate + §8/posting-state-vs-review-state: one
+    POSTED verdict becomes exactly one durable record."""
     harness = _harness()
     result = harness.execute(_processed(_document()))
 
@@ -287,7 +299,9 @@ def test_a1_a_received_pue_purchase_is_posted_and_appended() -> None:
         (AccountRole.IVA_ACRED_PAGADO, LineSide.DEBE, "16.00", "118-001"),
         (AccountRole.CLEARING, LineSide.HABER, "116.00", "102-099"),
     ]
-    assert harness.records == (result.record,)  # §8:166: appended once, readable back
+    assert harness.records == (
+        result.record,
+    )  # §8/posting-state-vs-review-state: appended once, readable back
 
 
 _RULE_CASES = (
@@ -331,7 +345,8 @@ _RULE_CASES = (
 def test_a2_a4_every_built_rule_posts_and_resolves_every_leg(
     perspective: Perspective, metodo_pago: str, rule_id: str, legs: list[Any]
 ) -> None:
-    """A2-A4 §8:179/180/182 + §8a:207: the other three rows post with their accounts resolved."""
+    """A2-A4 §8/rules-4-1-to-4-4 + §8a/mapping-config: the other three rows post with their
+    accounts resolved."""
     harness = _harness()
     result = harness.execute(
         _processed(_document(metodo_pago=metodo_pago), perspective=perspective)
@@ -344,11 +359,13 @@ def test_a2_a4_every_built_rule_posts_and_resolves_every_leg(
     assert harness.records == (result.record,)
 
 
-# --- A5-A7: §8:161's SKIPPED set, which is a decision and therefore persisted (§8:169) -----
+# --- A5-A7: §8/skipped-vs-needs-review's SKIPPED set, which is a decision and therefore persisted
+# (§8/ledger-fact-invariant) -----
 
 
 def test_a5_a_received_payroll_receipt_is_skipped_and_recorded() -> None:
-    """A5 §8:161: rule 4.11 — `N` recibido is deliberately out of scope, so nothing posts."""
+    """A5 §8/skipped-vs-needs-review: rule 4.11 — `N` recibido is deliberately out of scope, so
+    nothing posts."""
     harness = _harness()
     result = harness.execute(_processed(_document(tipo="N")))
 
@@ -363,7 +380,8 @@ def test_a5_a_received_payroll_receipt_is_skipped_and_recorded() -> None:
 
 
 def test_a6_a_traslado_is_skipped_for_either_perspective() -> None:
-    """A6 §8:161: rule 4.12 — `T` carries no financial operation, emitted or received."""
+    """A6 §8/skipped-vs-needs-review: rule 4.12 — `T` carries no financial operation, emitted or
+    received."""
     for perspective in (Perspective.EMITIDO, Perspective.RECIBIDO):
         harness = _harness()
         result = harness.execute(_processed(_document(tipo="T"), perspective=perspective))
@@ -374,7 +392,7 @@ def test_a6_a_traslado_is_skipped_for_either_perspective() -> None:
 
 
 def test_a7_a_received_retenciones_acuse_is_skipped_and_recorded() -> None:
-    """A7 §8:161: rule 4.14 — `R` recibido feeds DIOT instead of the journal."""
+    """A7 §8/skipped-vs-needs-review: rule 4.14 — `R` recibido feeds DIOT instead of the journal."""
     harness = _harness()
     result = harness.execute(_processed(_document(tipo="R")))
 
@@ -383,12 +401,15 @@ def test_a7_a_received_retenciones_acuse_is_skipped_and_recorded() -> None:
     assert harness.records[0].posting_state is PostingState.SKIPPED
 
 
-# --- A9-A13: a refusal that names no entry writes nothing and reads no clock (§8:167) ------
+# --- A9-A13: a refusal that names no entry writes nothing and reads no clock
+# (§8/posting-state-vs-review-state) ------
 
-#: What every document-level refusal asserts: `PROPOSED` with a reason, and no §8:194 identity
-#: to append under — inventing one is exactly what §8:167 forbids.
+#: What every document-level refusal asserts: `PROPOSED` with a reason, and no
+#: §8/idempotency-fingerprint identity
+#: to append under — inventing one is exactly what §8/posting-state-vs-review-state forbids.
 _DOCUMENT_LEVEL = (
-    "§8:167: the document itself could not be keyed or read, so the review fact attaches to"
+    "§8/posting-state-vs-review-state: the document itself could not be keyed or read, so the "
+    "review fact attaches to"
     " the document and there is nothing to append"
 )
 
@@ -396,14 +417,19 @@ _DOCUMENT_LEVEL = (
 def _assert_document_level(result: AccountingResult, harness: _Harness) -> None:
     assert result.decision.posting_state is PostingState.PROPOSED, _DOCUMENT_LEVEL
     assert result.decision.entry is None
-    assert result.decision.review_flags  # §8:167: a refusal always says why
+    assert (
+        result.decision.review_flags
+    )  # §8/posting-state-vs-review-state: a refusal always says why
     assert result.record is None
     assert harness.records == ()
-    assert harness.clock.calls == 0  # nothing became durable, so nothing was dated (§8:166)
+    assert (
+        harness.clock.calls == 0
+    )  # nothing became durable, so nothing was dated (§8/posting-state-vs-review-state)
 
 
 def test_a9_an_unsupported_document_type_is_reviewed_never_posted() -> None:
-    """A9 §8:161/§8:177: an unbuilt row of §8's table waits for a human."""
+    """A9 §8/skipped-vs-needs-review + §8/rule-table: an unbuilt row of §8's table waits for a
+    human."""
     harness = _harness()
     result = harness.execute(_processed(_document(tipo="Z")))
 
@@ -412,7 +438,8 @@ def test_a9_an_unsupported_document_type_is_reviewed_never_posted() -> None:
 
 
 def test_a9b_a_credit_note_without_a_relation_is_reviewed_on_the_document() -> None:
-    """A9 §8a:212: `E` has rows now, but a note naming no original has none to mirror."""
+    """A9 §8a/egreso-cash-basis: `E` has rows now, but a note naming no original has none to
+    mirror."""
     harness = _harness()
     result = harness.execute(_processed(_document(tipo="E"), perspective=Perspective.EMITIDO))
 
@@ -421,7 +448,8 @@ def test_a9b_a_credit_note_without_a_relation_is_reviewed_on_the_document() -> N
 
 
 def test_a10_an_undetermined_perspective_is_never_decided_for_the_human() -> None:
-    """A10 §8:163: an undetermined perspective is precisely what cannot be decided."""
+    """A10 §8/perspective-router: an undetermined perspective is precisely what cannot be
+    decided."""
     harness = _harness()
     result = harness.execute(_processed(_document(), perspective=Perspective.UNDETERMINED))
 
@@ -429,7 +457,8 @@ def test_a10_an_undetermined_perspective_is_never_decided_for_the_human() -> Non
 
 
 def test_a11_a_document_without_a_fecha_cannot_be_dated_and_is_not_appended() -> None:
-    """A11 §8a:209/§8:167: no `Fecha` means no entry date, so no §8:194 identity."""
+    """A11 §8a/fiscal-document-fecha + §8/posting-state-vs-review-state: no `Fecha` means no
+    entry date, so no §8/idempotency-fingerprint identity."""
     harness = _harness()
     result = harness.execute(_processed(_document(fecha=None)))
 
@@ -438,7 +467,8 @@ def test_a11_a_document_without_a_fecha_cannot_be_dated_and_is_not_appended() ->
 
 
 def test_a12_a_document_without_a_tfd_uuid_cannot_be_keyed_and_is_not_appended() -> None:
-    """A12 §8:194: the TFD UUID is the identity; without it there is nothing to key."""
+    """A12 §8/idempotency-fingerprint: the TFD UUID is the identity; without it there is nothing
+    to key."""
     harness = _harness()
     result = harness.execute(_processed(_document(uuid=None)))
 
@@ -450,7 +480,8 @@ def test_a12_a_document_without_a_tfd_uuid_cannot_be_keyed_and_is_not_appended()
 def test_a13_an_unknown_metodo_pago_chooses_neither_row_of_the_table(
     metodo_pago: str | None,
 ) -> None:
-    """A13 §8:171/§8:179-182: presuming PUE would book a payment the document never stated."""
+    """A13 §8/assumed-pue + §8/rules-4-1-to-4-4: presuming PUE would book a payment the
+    document never stated."""
     harness = _harness()
     result = harness.execute(_processed(_document(metodo_pago=metodo_pago)))
 
@@ -458,11 +489,13 @@ def test_a13_an_unknown_metodo_pago_chooses_neither_row_of_the_table(
     assert _flag_types(result) == [ReviewFlagType.MISSING_SOURCE_FIELD]
 
 
-# --- A8, A14-A18: a refusal that names an entry is still recorded (§8:167's audit evidence) -
+# --- A8, A14-A18: a refusal that names an entry is still recorded
+# (§8/posting-state-vs-review-state's audit evidence) -
 
 
 def _assert_proposed_record(result: AccountingResult, harness: _Harness) -> JournalEntryRecord:
-    """§8:167/§8:169: a refusal is real evidence — `PROPOSED`, dated, appended, never posted."""
+    """§8/posting-state-vs-review-state + §8/ledger-fact-invariant: a refusal is real evidence —
+    `PROPOSED`, dated, appended, never posted."""
     assert result.decision.posting_state is PostingState.PROPOSED
     assert result.decision.review_flags
     assert result.record is not None
@@ -474,19 +507,23 @@ def _assert_proposed_record(result: AccountingResult, harness: _Harness) -> Jour
 
 
 def test_a8_an_issued_payroll_draft_names_a_zero_line_entry_never_a_skip() -> None:
-    """A8 §8a:205: `N` *emitido* is a draft — a recorded, zero-line `NEEDS_REVIEW`, never a skip."""
+    """A8 §8a/payroll-withholding-drafts: `N` *emitido* is a draft — a recorded, zero-line
+    `NEEDS_REVIEW`, never a skip."""
     harness = _harness()
     result = harness.execute(_processed(_document(tipo="N"), perspective=Perspective.EMITIDO))
 
     record = _assert_proposed_record(result, harness)
-    assert record.rule_id == "4.10"  # §8:194: keyed by the rule that raised the draft
+    assert (
+        record.rule_id == "4.10"
+    )  # §8/idempotency-fingerprint: keyed by the rule that raised the draft
     assert record.lines == ()
     assert record.entry_date == date(2024, 5, 15)
     assert _flag_types(result) == [ReviewFlagType.PAYROLL_DRAFT_UNSUPPORTED]
 
 
 def test_a14_an_unresolved_source_state_is_refused_and_the_refusal_is_recorded() -> None:
-    """A14 §8:159/§8:194: nothing uncertain is posted, and the entry it refused is explainable."""
+    """A14 §8/posting-eligibility-gate + §8/idempotency-fingerprint: nothing uncertain is
+    posted, and the entry it refused is explainable."""
     harness = _harness()
     result = harness.execute(_processed(_document(status=FiscalDocumentStatus.UNKNOWN)))
 
@@ -500,13 +537,15 @@ def test_a14_an_unresolved_source_state_is_refused_and_the_refusal_is_recorded()
 
 
 def test_a14_a_cancelled_document_without_a_date_is_proposed_not_skipped() -> None:
-    """A14 §8a:218: a cancelled source with no posted history is 4.15a — and 4.15a needs its date.
+    """A14 §8a/cancellation-dating: a cancelled source with no posted history is 4.15a — and 4.15a
+    needs its date.
 
-    The projection can already carry ``CANCELLED`` (the metadata join is one way to learn it), and
-    the answer it is owed is the skip: nothing was posted, so nothing is reversed and no human
-    decision is needed (§8:161). What the engine must not do is date that skip by the invoice's
-    ``Fecha``: with no ``FechaCancelacion`` there is no key to record under, so the refusal lands
-    on the document and nothing is appended.
+    The projection can already carry ``CANCELLED`` (the metadata join is one way to learn it),
+    and the answer it is owed is the skip: nothing was posted, so nothing is reversed and no
+    human decision is needed (§8/skipped-vs-needs-review). What the engine must not do is date
+    that skip by the invoice's ``Fecha``: with no ``FechaCancelacion`` there is no key to record
+    under, so the refusal lands on the document and nothing is appended.
+
     """
     harness = _harness()
     result = harness.execute(_processed(_document(status=FiscalDocumentStatus.CANCELLED)))
@@ -520,7 +559,8 @@ def test_a14_a_cancelled_document_without_a_date_is_proposed_not_skipped() -> No
 
 
 def test_a15_a_foreign_currency_document_posts_at_the_rate_it_states() -> None:
-    """A15 §8a:227/231: the document's own TipoCambio values the entry, and the evidence stays."""
+    """A15 §8a/fx-source-rate + §8a/fx-valuation-evidence: the document's own TipoCambio values
+    the entry, and the evidence stays."""
     harness = _harness()
     result = harness.execute(_processed(_document(moneda="USD", tipo_cambio="17.5")))
 
@@ -528,26 +568,27 @@ def test_a15_a_foreign_currency_document_posts_at_the_rate_it_states() -> None:
     assert record is not None
     assert result.decision.posting_state is PostingState.POSTED
     assert harness.records == (record,)
-    # §8a:230 — every leg is converted at the stated rate and rounded once, in pesos.
+    # §8a/fx-rounding — every leg is converted at the stated rate and rounded once, in pesos.
     assert _legs(record) == [
         (AccountRole.GASTO, LineSide.DEBE, "1750.00", "601-001"),
         (AccountRole.IVA_ACRED_PAGADO, LineSide.DEBE, "280.00", "118-001"),
         (AccountRole.CLEARING, LineSide.HABER, "2030.00", "102-099"),
     ]
-    # §8a:231 — the conversion is recorded with the posting it produced.
+    # §8a/fx-valuation-evidence — the conversion is recorded with the posting it produced.
     assert record.valuation_rate == Decimal("17.5")
     assert record.valuation_source is FXSource.SOURCE_DOCUMENT
     assert record.valuation_date == date(2024, 5, 15)
 
 
 def test_a15b_a_foreign_currency_document_that_states_no_rate_is_proposed() -> None:
-    """A15 §8:193/§8a:229: no stated rate and no configured rung ⇒ `AMBIGUOUS_FX`, no guess."""
+    """A15 §8/fx-rate-port + §8a/fx-ambiguous-refusal: no stated rate and no configured rung ⇒
+    `AMBIGUOUS_FX`, no guess."""
     harness = _harness()
     result = harness.execute(_processed(_document(moneda="USD")))
 
     record = _assert_proposed_record(result, harness)
     assert _flag_types(result) == [ReviewFlagType.AMBIGUOUS_FX]
-    # §8a:231 — nothing was converted, so no valuation evidence is recorded.
+    # §8a/fx-valuation-evidence — nothing was converted, so no valuation evidence is recorded.
     assert (record.valuation_date, record.valuation_source, record.valuation_rate) == (
         None,
         None,
@@ -556,7 +597,7 @@ def test_a15b_a_foreign_currency_document_that_states_no_rate_is_proposed() -> N
 
 
 def test_a16_an_unmapped_role_is_never_defaulted_to_an_account() -> None:
-    """A16 §8a:207: a role the chart does not name is `None`, not something plausible."""
+    """A16 §8a/mapping-config: a role the chart does not name is `None`, not something plausible."""
     harness = _harness(
         provider=_Provider(
             AccountMapping(MAPPING_VERSION, {AccountRole.GASTO: "601-001"}, _CLASSIFICATION)
@@ -587,18 +628,20 @@ def test_a16_an_unmapped_role_is_never_defaulted_to_an_account() -> None:
     ],
 )
 def test_a17_a_purchase_that_does_not_classify_is_reviewed_whole(overrides: dict[str, Any]) -> None:
-    """A17 §8a:196/§8:173: the rule refuses the whole document and proposes no legs at all."""
+    """A17 §8/classification-account-role + §8/rule-contract: the rule refuses the whole
+    document and proposes no legs at all."""
     harness = _harness()
     result = harness.execute(_processed(_document(**overrides)))
 
     record = _assert_proposed_record(result, harness)
-    assert record.rule_id == "4.3"  # §8:194: keyed by the rule that refused it
+    assert record.rule_id == "4.3"  # §8/idempotency-fingerprint: keyed by the rule that refused it
     assert record.lines == ()
     assert record.entry_date == date(2024, 5, 15)
 
 
 def test_a18_a_documents_own_review_flag_outranks_the_posting_decision() -> None:
-    """A18 §8:159: an unresolved review flag on the document stops the posting it would post."""
+    """A18 §8/posting-eligibility-gate: an unresolved review flag on the document stops the
+    posting it would post."""
     flagged = replace(
         _document(),
         review_flags=ReviewFlags(
@@ -617,10 +660,12 @@ def test_a18_a_documents_own_review_flag_outranks_the_posting_decision() -> None
 
 
 class _RecordingValidator:
-    """The engine's validator, wrapped to record what ``decide`` was handed (§8a:207).
+    """The engine's validator, wrapped to record what ``decide`` was handed (§8a/mapping-config).
 
-    ``mapping`` is what makes a decision's outcome versioned (§8:194), so *which* object reached
-    it — and how many times — is part of the contract, not an implementation detail.
+    ``mapping`` is what makes a decision's outcome versioned (§8/idempotency-fingerprint), so
+    *which* object reached it — and how many times — is part of the contract, not an
+    implementation detail.
+
     """
 
     def __init__(self, inner: PostingEligibilityValidator) -> None:
@@ -642,11 +687,13 @@ class _RecordingValidator:
 
 
 class _SpyMapping(AccountMapping):
-    """A chart that records which documents ``classify`` was asked about (§8a:207).
+    """A chart that records which documents ``classify`` was asked about (§8a/mapping-config).
 
-    Observing *asking* is the only way §8a:207's gate is visible: the emitter-side rules ignore
-    the answer, so a document that should never have been classified would look identical.
-    ``asked`` is attached with ``object.__setattr__`` because `AccountMapping` is frozen.
+    Observing *asking* is the only way §8a/mapping-config's gate is visible: the emitter-side
+    rules ignore the answer, so a document that should never have been classified would look
+    identical. ``asked`` is attached with ``object.__setattr__`` because `AccountMapping` is
+    frozen.
+
     """
 
     asked: list[FiscalDocument]
@@ -661,7 +708,8 @@ class _SpyMapping(AccountMapping):
 
 
 def test_a19_the_mapping_is_loaded_once_and_the_same_object_reaches_the_validator() -> None:
-    """A19 §8a:207/§8:194: one load, one version — a second load could version a posting twice."""
+    """A19 §8a/mapping-config + §8/idempotency-fingerprint: one load, one version — a second
+    load could version a posting twice."""
     provider = _Provider()
     store = InMemoryJournalEntryStore()
     clock = _Clock()
@@ -682,7 +730,8 @@ def test_a19_the_mapping_is_loaded_once_and_the_same_object_reaches_the_validato
 
 
 def test_a20_an_unconfigured_client_stops_the_stage_instead_of_flagging_every_document() -> None:
-    """A20 §8a:207: a missing chart of accounts is a configuration failure, not a review case."""
+    """A20 §8a/mapping-config: a missing chart of accounts is a configuration failure, not a
+    review case."""
     harness = _harness(provider=_Provider(configured=False))
 
     with pytest.raises(MappingNotConfigured):
@@ -693,11 +742,13 @@ def test_a20_an_unconfigured_client_stops_the_stage_instead_of_flagging_every_do
 
 
 def test_a21_only_a_received_income_comprobante_asks_the_classification_table() -> None:
-    """A21 §8a:207: §8:181/182's base role is the *only* thing a chart has to classify."""
+    """A21 §8a/mapping-config: §8/rule-4-3 + §8/rule-4-4's base role is the *only* thing a chart
+    has to classify."""
     spy = _SpyMapping(MAPPING_VERSION, _ACCOUNTS, _CLASSIFICATION)
     harness = _harness(provider=_Provider(spy))
 
-    # an emitted document: §8:179/180 fix the base role, so the chart is never consulted
+    # an emitted document: §8/rule-4-1 + §8/rule-4-2 fix the base role, so the chart is never
+    # consulted
     emitted = harness.execute(
         _processed(
             _document(conceptos=(RawConcepto("99999999", "1", "100.00", "100.00", None),)),
@@ -707,13 +758,14 @@ def test_a21_only_a_received_income_comprobante_asks_the_classification_table() 
     assert emitted.decision.posting_state is PostingState.POSTED
     assert spy.asked == []
 
-    # a received purchase: §8:181's base role *is* the client's classification decision
+    # a received purchase: §8/rule-4-3's base role *is* the client's classification decision
     harness.execute(_processed(_document()))
     assert len(spy.asked) == 1
 
 
 def test_a22_a_received_document_that_is_not_an_ingreso_is_never_classified() -> None:
-    """A22 §8:161/§8a:207: a skip is decided without asking a question it does not need."""
+    """A22 §8/skipped-vs-needs-review + §8a/mapping-config: a skip is decided without asking a
+    question it does not need."""
     spy = _SpyMapping(MAPPING_VERSION, _ACCOUNTS, _CLASSIFICATION)
     harness = _harness(provider=_Provider(spy))
 
@@ -725,7 +777,8 @@ def test_a22_a_received_document_that_is_not_an_ingreso_is_never_classified() ->
 
 
 def test_a23_the_clock_is_read_once_per_written_record_and_never_without_one() -> None:
-    """A23 §8:166: ``recorded_at`` is when the posting became durable — one fact, one moment."""
+    """A23 §8/posting-state-vs-review-state: ``recorded_at`` is when the posting became durable
+    — one fact, one moment."""
     posted = _harness()
     posted.execute(_processed(_document()))
     assert posted.clock.calls == 1
@@ -742,12 +795,15 @@ def test_a23_the_clock_is_read_once_per_written_record_and_never_without_one() -
 
 
 def test_a24_the_result_carries_no_second_posting_state_vocabulary() -> None:
-    """A24 §8:166: the verdict lives on the decision; a record exists iff one was named."""
+    """A24 §8/posting-state-vs-review-state: the verdict lives on the decision; a record exists
+    iff one was named."""
     harness = _harness()
     posted = harness.execute(_processed(_document()))
     assert posted.record is not None
     assert posted.decision.entry is not None
-    assert not hasattr(posted, "posting_state")  # nothing to drift from §8:166's words
+    assert not hasattr(
+        posted, "posting_state"
+    )  # nothing to drift from §8/posting-state-vs-review-state's words
     assert posted.decision.posting_state is posted.record.posting_state
 
     refused = _harness().execute(_processed(_document(uuid=None)))
@@ -780,7 +836,8 @@ def _journal_line(
 
 
 def _unbalanced_entry() -> ProposedJournalEntry:
-    """A proposal whose `Debe` is 100.00 and `Haber` 90.00 — §8:158's exact failure."""
+    """A proposal whose `Debe` is 100.00 and `Haber` 90.00 — §8/posting-eligibility-gate's exact
+    failure."""
     return ProposedJournalEntry(
         rule_id="4.3",
         rule_version="1",
@@ -828,7 +885,8 @@ def _balanced_record() -> JournalEntryRecord:
 
 
 def _skipped_record() -> JournalEntryRecord:
-    """§8:161: a skip carries no legs at all, so it has no balance to be held to."""
+    """§8/skipped-vs-needs-review: a skip carries no legs at all, so it has no balance to be
+    held to."""
     return replace(
         _unbalanced_record(PostingState.PROPOSED), posting_state=PostingState.SKIPPED, lines=()
     )
@@ -836,7 +894,8 @@ def _skipped_record() -> JournalEntryRecord:
 
 @dataclass
 class _StubVerdict:
-    """A `PostingDecision`-shaped verdict whose record contradicts §8:158 — a writer bug."""
+    """A `PostingDecision`-shaped verdict whose record contradicts §8/posting-eligibility-gate —
+    a writer bug."""
 
     entry: ProposedJournalEntry
     record: JournalEntryRecord
@@ -865,7 +924,8 @@ class _StubValidator:
 
 
 def test_a26_re_running_the_same_document_appends_one_record() -> None:
-    """A26 §8:166: a posting state is assigned once, so a re-run adds no second fact."""
+    """A26 §8/posting-state-vs-review-state: a posting state is assigned once, so a re-run adds
+    no second fact."""
     harness = _harness()
     first = harness.execute(_processed(_document()))
     second = harness.execute(_processed(_document()))
@@ -876,7 +936,8 @@ def test_a26_re_running_the_same_document_appends_one_record() -> None:
 
 
 def test_a27_a_posted_record_that_does_not_balance_aborts_before_the_append() -> None:
-    """A27 §8:158: the second gate is defense in depth — it aborts, and it never downgrades."""
+    """A27 §8/posting-eligibility-gate: the second gate is defense in depth — it aborts, and it
+    never downgrades."""
     store = InMemoryJournalEntryStore()
     clock = _Clock()
     use_case = ExecuteAccountingUseCase(
@@ -891,18 +952,22 @@ def test_a27_a_posted_record_that_does_not_balance_aborts_before_the_append() ->
     with pytest.raises(UnbalancedJournalCommit):
         use_case.execute(_processed(_document()), contributor_rfc=CONTRIBUTOR)
 
-    assert store.for_source(CONTRIBUTOR, UUID) == ()  # §8:166: nothing half-written
+    assert (
+        store.for_source(CONTRIBUTOR, UUID) == ()
+    )  # §8/posting-state-vs-review-state: nothing half-written
 
 
 def test_a28_the_commit_time_gate_only_holds_posted_records_to_the_balance() -> None:
-    """A28 §8:161/§8:167: a skip has no legs, a refusal is not a commitment — neither is blocked."""
+    """A28 §8/skipped-vs-needs-review + §8/posting-state-vs-review-state: a skip has no legs, a
+    refusal is not a commitment — neither is blocked."""
     _assert_balanced_for_commit(_balanced_record())  # a real POSTED record passes
     _assert_balanced_for_commit(_unbalanced_record(PostingState.PROPOSED))
     _assert_balanced_for_commit(_skipped_record())
 
 
 def test_a29_a_flag_carried_only_by_the_projection_still_stops_the_posting() -> None:
-    """A29 §6/§8:159: M2's flags ride the projection, so merging them is not optional."""
+    """A29 §6/§8/posting-eligibility-gate: M2's flags ride the projection, so merging them is
+    not optional."""
     flagged = _processed(
         _document(),
         review_flags=ReviewFlags(
@@ -940,7 +1005,8 @@ def test_a30_a_projection_with_no_document_is_a_calling_error_not_a_document_out
     assert harness.clock.calls == 0
 
 
-# --- A31: the metadata join resolves the source state (§6:123/§8:159) -----------------------
+# --- A31: the metadata join resolves the source state (§6a/live-status-verification +
+# §8/posting-eligibility-gate) -----------------------
 
 #: When the SAT was read (§6): a metadata observation's own instant, distinct from the posting's.
 RETRIEVED_AT = datetime(2026, 1, 20, 9, 30, tzinfo=UTC)
@@ -964,7 +1030,8 @@ def _observation(
 
 
 def _harness_joined(*observations: MetadataSnapshot) -> _Harness:
-    """The use case wired with a metadata store holding ``observations`` (§6:123)."""
+    """The use case wired with a metadata store holding ``observations``
+    (§6a/live-status-verification)."""
     provider = _Provider()
     store = InMemoryJournalEntryStore()
     clock = _Clock()
@@ -987,7 +1054,8 @@ def _harness_joined(*observations: MetadataSnapshot) -> _Harness:
 
 
 def test_a31_a_vigente_observation_resolves_the_unknown_status_and_the_document_posts() -> None:
-    """A31 §6:123/§8:159: M2.6's UNKNOWN is joined to the SAT's word, so eligibility follows it."""
+    """A31 §6a/live-status-verification + §8/posting-eligibility-gate: M2.6's UNKNOWN is joined
+    to the SAT's word, so eligibility follows it."""
     harness = _harness_joined(_observation(FiscalDocumentStatus.VIGENTE))
     result = harness.execute(_processed(_document(status=FiscalDocumentStatus.UNKNOWN)))
 
@@ -997,11 +1065,14 @@ def test_a31_a_vigente_observation_resolves_the_unknown_status_and_the_document_
 
 
 def test_a31_a_cancelled_observation_skips_a_source_that_was_never_posted() -> None:
-    """A31 §8:159/194: the SAT's cancellation outranks the projection's VIGENTE.
+    """A31 §8/posting-eligibility-gate + §8/cancellation-temporal: the SAT's cancellation outranks
+    the projection's VIGENTE.
 
-    Nothing was posted, so there is no fact to reverse: 4.15a answers with ``SKIPPED``, carries no
-    legs and is dated by the cancellation's own ``FechaCancelacion`` (§8a:218) — never by the
-    document's ``Fecha``, which says nothing about when the cancellation took effect.
+    Nothing was posted, so there is no fact to reverse: 4.15a answers with ``SKIPPED``, carries
+    no legs and is dated by the cancellation's own ``FechaCancelacion`` (§8a/cancellation-dating)
+    — never by the document's ``Fecha``, which says nothing about when the cancellation took
+    effect.
+
     """
     harness = _harness_joined(
         _observation(FiscalDocumentStatus.CANCELLED, cancellation_date=CANCELLED_ON)
@@ -1019,7 +1090,8 @@ def test_a31_a_cancelled_observation_skips_a_source_that_was_never_posted() -> N
 
 
 def test_a31_without_an_observation_the_document_stays_unresolved_and_nothing_is_posted() -> None:
-    """A31 §6:123: with no metadata fact there is no eligibility — UNKNOWN is never presumed."""
+    """A31 §6a/live-status-verification: with no metadata fact there is no eligibility — UNKNOWN
+    is never presumed."""
     harness = _harness_joined()  # a store, but no observation for this CFDI
     result = harness.execute(_processed(_document(status=FiscalDocumentStatus.UNKNOWN)))
 
@@ -1027,11 +1099,13 @@ def test_a31_without_an_observation_the_document_stays_unresolved_and_nothing_is
     assert ReviewFlagType.UNKNOWN_SOURCE_STATE in _flag_types(result)
 
 
-# --- T1/T2: §8:194's cancellation reversal, end to end (§8:166/194) ---------------------
+# --- T1/T2: §8/cancellation-temporal's cancellation reversal, end to end
+# (§8/posting-state-vs-review-state + §8/cancellation-temporal) ---------------------
 
 #: The cancellation's effective date: later than the invoice and the posting, and never either.
 CANCELLED_ON = date(2026, 2, 3)
-#: A later observation instant, so the *latest* fact is the cancellation (§6:123).
+#: A later observation instant, so the *latest* fact is the cancellation
+#: (§6a/live-status-verification).
 CANCELLED_AT = datetime(2026, 2, 4, 9, 30, tzinfo=UTC)
 
 
@@ -1056,7 +1130,8 @@ def _cancel(harness: _Harness, *, cancellation_date: date | None) -> None:
 
 
 def test_a34_a_cancellation_after_posting_appends_an_exact_reversal() -> None:
-    """A34 §8:166/194: the posted fact is permanent, so the correction is a new mirror entry."""
+    """A34 §8/posting-state-vs-review-state + §8/idempotency-fingerprint: the posted fact is
+    permanent, so the correction is a new mirror entry."""
     harness = _harness_joined(_observation(FiscalDocumentStatus.VIGENTE))
     original = _posted(harness)
 
@@ -1079,7 +1154,8 @@ def test_a34_a_cancellation_after_posting_appends_an_exact_reversal() -> None:
 
 
 def test_a34_the_original_posting_stays_exactly_as_it_was_recorded() -> None:
-    """A34 §8:166: append-only means the reversal cannot rewrite the fact it compensates."""
+    """A34 §8/posting-state-vs-review-state: append-only means the reversal cannot rewrite the
+    fact it compensates."""
     harness = _harness_joined(_observation(FiscalDocumentStatus.VIGENTE))
     original = _posted(harness)
 
@@ -1092,7 +1168,8 @@ def test_a34_the_original_posting_stays_exactly_as_it_was_recorded() -> None:
 
 
 def test_a35_a_retried_cancellation_is_the_same_record_not_a_second_one() -> None:
-    """A35 §8:194: the retry derives the identical key, so the append is a no-op."""
+    """A35 §8/idempotency-fingerprint: the retry derives the identical key, so the append is a
+    no-op."""
     harness = _harness_joined(_observation(FiscalDocumentStatus.VIGENTE))
     _posted(harness)
 
@@ -1107,7 +1184,8 @@ def test_a35_a_retried_cancellation_is_the_same_record_not_a_second_one() -> Non
 
 
 def test_a36_a_cancellation_with_no_effective_date_writes_nothing() -> None:
-    """A36 §8a:203 + §8:167: an undated reversal is never invented, so nothing is appended."""
+    """A36 §8a/fiscal-event-kind + §8/posting-state-vs-review-state: an undated reversal is
+    never invented, so nothing is appended."""
     harness = _harness_joined(_observation(FiscalDocumentStatus.VIGENTE))
     original = _posted(harness)
 
@@ -1123,10 +1201,12 @@ def test_a36_a_cancellation_with_no_effective_date_writes_nothing() -> None:
 
 
 def test_a37_a_cancelled_source_that_was_never_posted_writes_nothing() -> None:
-    """A37 §8a:218 + §8:167: no cancellation date and nothing posted means nothing is recorded.
+    """A37 §8a/cancellation-dating + §8/posting-state-vs-review-state: no cancellation date and
+    nothing posted means nothing is recorded.
 
     The invoice's ``Fecha`` is not a cancellation date, so 4.15a refuses on the document instead
     of appending a ``SKIPPED`` row under a date the cancellation never asserted.
+
     """
     harness = _harness_joined(_observation(FiscalDocumentStatus.CANCELLED))
     result = harness.execute(_processed(_document(status=FiscalDocumentStatus.VIGENTE)))
@@ -1139,9 +1219,10 @@ def test_a37_a_cancelled_source_that_was_never_posted_writes_nothing() -> None:
     assert harness.clock.calls == 0
 
 
-# --- T23: a REP is accounted against the ledger, not against what it states (§8:184/§8:192) --
+# --- T23: a REP is accounted against the ledger, not against what it states (§8/rule-4-5a +
+# §8/rep-4-5) --
 
-#: The CFDI a REP settles — its own UUID, never the REP's (§8:194).
+#: The CFDI a REP settles — its own UUID, never the REP's (§8/idempotency-fingerprint).
 ORIGINAL = Uuid("111E4567-E89B-12D3-A456-426614174000")
 
 
@@ -1206,7 +1287,8 @@ def _rep_document() -> FiscalDocument:
 
 
 def _posted_original() -> JournalEntryRecord:
-    """The client's books holding the settled CFDI as a `POSTED` entry — §8:192's presence seam."""
+    """The client's books holding the settled CFDI as a `POSTED` entry — §8/rep-4-5's presence
+    seam."""
     return JournalEntryRecord(
         entry_key='["AAA010101AAA","111E4567","4.1","1","","2026.01"]',
         contributor_rfc=CONTRIBUTOR,
@@ -1230,19 +1312,24 @@ def _posted_original() -> JournalEntryRecord:
 
 
 def test_a23_a_rep_is_accounted_against_the_ledger_the_client_holds() -> None:
-    """T23 §8:184/§8:192: the store, not the REP, says whether the original was ever booked.
+    """T23 §8/rule-4-5a + §8/rep-4-5: the store, not the REP, says whether the original was ever
+    booked.
 
-    A REP states payments, never that the CFDI it settles was ever posted, so the application layer
-    resolves that presence from the store and the rule reads it as `posted_source_uuids`. With no
-    `POSTED` original the collection is refused — and the refusal is still recorded for review;
-    once the client's books hold the original as `POSTED`, the same REP reclassifies it and posts.
+    A REP states payments, never that the CFDI it settles was ever posted, so the application
+    layer resolves that presence from the store and the rule reads it as `posted_source_uuids`.
+    With no `POSTED` original the collection is refused — and the refusal is still recorded for
+    review; once the client's books hold the original as `POSTED`, the same REP reclassifies it
+    and posts.
+
     """
     collected = _processed(_rep_document(), perspective=Perspective.EMITIDO)
 
     refused = _harness().execute(collected)
     assert refused.decision.posting_state is PostingState.PROPOSED
     assert _flag_types(refused) == [ReviewFlagType.MISSING_REP_ORIGINAL]
-    assert refused.record is not None  # §8:167: the refusal is the audit evidence
+    assert (
+        refused.record is not None
+    )  # §8/posting-state-vs-review-state: the refusal is the audit evidence
 
     harness = _harness()
     harness.store.append(_posted_original())  # nothing but the ledger changed
@@ -1257,10 +1344,13 @@ def test_a23_a_rep_is_accounted_against_the_ledger_the_client_holds() -> None:
         (AccountRole.IVA_TRASLADADO_NO_COBRADO, LineSide.DEBE, "16.00", "209-001"),
         (AccountRole.IVA_TRASLADADO_COBRADO, LineSide.HABER, "16.00", "208-001"),
     ]
-    assert harness.records == (settled.record,)  # §8:166: appended once, readable back
+    assert harness.records == (
+        settled.record,
+    )  # §8/posting-state-vs-review-state: appended once, readable back
 
 
-# --- A32-A33: §8a:212's originals, read through the three ports ---------------------------
+# --- A32-A33: §8a/egreso-cash-basis's originals, read through the three ports
+# ---------------------------
 
 
 class _Documents:
@@ -1345,12 +1435,14 @@ def _note_harness(
 
 
 def test_a32_a_credit_note_reads_its_original_through_the_three_ports() -> None:
-    """A32 §8a:212: MetodoPago/Total come from the archive, `posted` from the ledger.
+    """A32 §8a/egreso-cash-basis: MetodoPago/Total come from the archive, `posted` from the ledger.
 
-    The note states one `01` UUID and nothing about the document it names, so which of §8a:212's
-    four rows books it is decided by a file the note does not contain. The stage resolves that
-    file through the same three ports M2.8 uses and carries the answer as `related_documents`,
-    so the rule proposes the mirror of §8:179 with the evidence flag this slice cannot clear.
+    The note states one `01` UUID and nothing about the document it names, so which of
+    §8a/egreso-cash-basis's four rows books it is decided by a file the note does not contain.
+    The stage resolves that file through the same three ports M2.8 uses and carries the answer as
+    `related_documents`, so the rule proposes the mirror of §8/rule-4-1 with the evidence flag
+    this slice cannot clear.
+
     """
     documents = _Documents({ORIGINAL: _record(ORIGINAL)})
     reader = _Xml({ORIGINAL.value: b"cfdi/"})
@@ -1372,14 +1464,17 @@ def test_a32_a_credit_note_reads_its_original_through_the_three_ports() -> None:
     entry = _entry(result.decision)
     assert entry.rule_id == "4.6"
     assert entry.is_balanced()
-    assert result.record is not None  # a PROPOSED decision is still the audit evidence (§8:167)
+    assert (
+        result.record is not None
+    )  # a PROPOSED decision is still the audit evidence (§8/posting-state-vs-review-state)
     assert documents.asked == [ORIGINAL]
     assert reader.reads == [ORIGINAL.value]
     assert parser.calls == 1
 
 
 def test_a33_an_unwired_original_is_a_review_not_a_crash() -> None:
-    """A33 §8a:212: with no ports wired the method is unknown, so no row is selected."""
+    """A33 §8a/egreso-cash-basis: with no ports wired the method is unknown, so no row is
+    selected."""
     use_case, _ = _note_harness()
 
     result = use_case.execute(

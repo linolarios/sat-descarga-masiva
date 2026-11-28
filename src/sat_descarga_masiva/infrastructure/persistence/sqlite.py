@@ -83,11 +83,11 @@ SCHEMA_VERSION = 6
     contributor_profiles.codigo_postal
 4 = M3 accounting facts (metadata_snapshots, journal_entries, journal_lines,
     posting_snapshot) + append-only guards on all four
-5 = M3 accounting assumptions: journal_entries.assumptions, the §8:171 evidence a
+5 = M3 accounting assumptions: journal_entries.assumptions, the §8/assumed-pue evidence a
     rule presumed (a JSON array of the stable ``AccountingAssumption`` words, ``[]``
     when it presumed nothing)
 6 = M3 posting-time account resolution: a nullable journal_lines.resolved_account,
-    the §8a:207 account a role resolved to when the leg was posted, so a POSTED
+    the §8a/mapping-config account a role resolved to when the leg was posted, so a POSTED
     leg stays explainable without the client's current YAML (NULL on a leg nothing
     was posted to — a PROPOSED/refused audit row)
 """
@@ -291,7 +291,8 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 #: §6's metadata observation — what was read, when, and the hash that proves it.
 #: ``status`` carries the fiscal vocabulary (``Vigente``/``Cancelado``); the SAT query's
 #: internal codes never reach this table (D-M3-7b). ``cancellation_date`` is the
-#: cancellation's effective date, which is also when it enters the journal (§8a:205).
+#: cancellation's effective date, which is also when it enters the journal
+#: (§8a/payroll-withholding-drafts).
 _CREATE_METADATA_SNAPSHOTS = """
 CREATE TABLE IF NOT EXISTS metadata_snapshots (
     snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -308,19 +309,24 @@ CREATE TABLE IF NOT EXISTS metadata_snapshots (
 """
 
 #: One journal entry per (contributor, source, rule, rule_version, mapping_version):
-#: ``entry_key`` is the §8:194 fingerprint, and the fields it was built from are stored
+#: ``entry_key`` is the §8/idempotency-fingerprint fingerprint, and the fields it was built from are
+#: stored
 #: beside it so the row stays auditable without decoding the key. ``posting_state`` is
-#: one of the three words of §8:166 and is never updated (see the guards below). No
-#: ``perspective`` column: §8:194 encodes EMITIDO/RECIBIDO in the rule id. ``source_uuid``
+#: one of the three words of §8/posting-state-vs-review-state and is never updated (see the guards
+#: below). No
+#: ``perspective`` column: §8/idempotency-fingerprint encodes EMITIDO/RECIBIDO in the rule id.
+#: ``source_uuid``
 #: is NOT NULL because an entry without it has no fingerprint to be keyed by — the
-#: missing-identity case is a review flag on the document, never a keyless entry (§8:158).
-#: ``assumptions`` is the §8:171 evidence a rule presumed, as a JSON array of the stable
+#: missing-identity case is a review flag on the document, never a keyless entry
+#: (§8/posting-eligibility-gate).
+#: ``assumptions`` is the §8/assumed-pue evidence a rule presumed, as a JSON array of the stable
 #: ``AccountingAssumption`` words — evidence *about* the entry, never part of its key or a
-#: leg's (§8:194), which is why no fingerprint depends on it. It is NOT NULL DEFAULT '[]'
+#: leg's (§8/idempotency-fingerprint), which is why no fingerprint depends on it. It is NOT NULL
+#: DEFAULT '[]'
 #: because ``[]`` is the domain's own value for "presumed nothing", so an unassumed entry
 #: needs no special case; a writer that omits the column is indistinguishable from a rule
 #: that presumed nothing, so the journal writer must state its assumptions explicitly.
-#: A later promotion (§8:171) is a new record: the table is append-only.
+#: A later promotion (§8/assumed-pue) is a new record: the table is append-only.
 _CREATE_JOURNAL_ENTRIES = """
 CREATE TABLE IF NOT EXISTS journal_entries (
     entry_key TEXT PRIMARY KEY,
@@ -337,16 +343,19 @@ CREATE TABLE IF NOT EXISTS journal_entries (
 )
 """
 
-#: One leg per row: ``(entry_key, line_key)`` identifies it (§8:194) and ``ordinal``
+#: One leg per row: ``(entry_key, line_key)`` identifies it (§8/idempotency-fingerprint) and
+#: ``ordinal``
 #: records the order the rule proposed. ``amount`` is TEXT — money is Decimal end to end
-#: and never REAL (§4). An entry may have zero legs (§8a:204's 4.10/4.13 drafts), so
+#: and never REAL (§4). An entry may have zero legs (§8a/payroll-withholding-drafts's 4.10/4.13
+#: drafts), so
 #: nothing requires a leg. The parent link is a recorded key verified by the test suite;
 #: SQLite foreign keys are not enforced anywhere in this repository (M2-E convention).
 #: ``account_role`` is the semantic role the rule named and ``resolved_account`` the
-#: concrete account the client's mapping resolved it to *at posting time* (§8a:207), so a
+#: concrete account the client's mapping resolved it to *at posting time* (§8a/mapping-config), so a
 #: POSTED leg never depends on today's YAML. It is nullable because ``None`` is the
 #: resolution of a leg nothing was posted to: a refused entry's unmapped role is a
-#: ``PROPOSED`` audit row, and a skip has no legs at all (§8:161). A POSTED aggregate that
+#: ``PROPOSED`` audit row, and a skip has no legs at all (§8/skipped-vs-needs-review). A POSTED
+#: aggregate that
 #: left a leg unresolved is refused by ``JournalEntryStore``'s shared contract, never
 #: stored — the column's nullability is about *non-posted* rows, not about POSTED ones.
 _CREATE_JOURNAL_LINES = """
@@ -366,7 +375,7 @@ CREATE TABLE IF NOT EXISTS journal_lines (
 #: The evidence of one posting, written with the entry: the extracted XML hash plus the
 #: rule/policy/mapping versions that produced it, so the posting can be explained later
 #: without re-reading the source. The FX columns are filled only when a conversion was
-#: needed (§8:192); the rate is TEXT like every other amount.
+#: needed (§8/rep-4-5); the rate is TEXT like every other amount.
 _CREATE_POSTING_SNAPSHOT = """
 CREATE TABLE IF NOT EXISTS posting_snapshot (
     entry_key TEXT PRIMARY KEY,
@@ -389,7 +398,8 @@ _M3_FACT_TABLES: tuple[str, ...] = (
 )
 
 #: The only database-level enforcement in this repository: an accounting fact is written
-#: once (§8:166). UPDATE and DELETE abort, so a rewritten posting state or a silently
+#: once (§8/posting-state-vs-review-state). UPDATE and DELETE abort, so a rewritten posting state or
+#: a silently
 #: re-amounted leg is not merely forbidden by convention — SQLite refuses it. Guard names
 #: are derived from the table, and ``IF NOT EXISTS`` keeps re-running ``init_schema`` on an
 #: existing database a no-op.
@@ -478,10 +488,12 @@ _SELECT_EVENTS = f"""
 SELECT {_EVENT_COLUMNS} FROM fiscal_events WHERE uuid = ? ORDER BY event_id
 """
 
-#: The stored vocabulary of ``status`` is the received fiscal word (§8a:206/D-M3-7b), never the
+#: The stored vocabulary of ``status`` is the received fiscal word
+#: (§8a/metadata-snapshot-representation/D-M3-7b), never the
 #: SAT query's internal codes; the mapping lives only in this adapter, so no word reaches the
 #: domain. ``_status_word``/``_status_from_word`` fall back to the enum's own value / ``UNKNOWN``
-#: exactly as §8a:206 prescribes ("anything else/absent → UNKNOWN; never crash, never guess").
+#: exactly as §8a/metadata-snapshot-representation prescribes ("anything else/absent → UNKNOWN;
+#: never crash, never guess").
 _STATUS_FROM_WORD: dict[str, FiscalDocumentStatus] = {
     "Vigente": FiscalDocumentStatus.VIGENTE,
     "Cancelado": FiscalDocumentStatus.CANCELLED,
@@ -608,7 +620,8 @@ SELECT {_RUN_COLUMNS} FROM pipeline_runs WHERE client_rfc = ? ORDER BY started_a
 """
 
 #: `journal_entries` and `posting_snapshot` are two halves of one recorded fact — the entry
-#: and the evidence written beside it (§8:159) — so a read joins them instead of trusting the
+#: and the evidence written beside it (§8/posting-eligibility-gate) — so a read joins them instead
+#: of trusting the
 #: entry row on its own. ``policy_version`` lives only in the snapshot (it is evidence about
 #: the posting, not part of its identity), which is what makes the join mandatory rather than
 #: a convenience. ``LEFT JOIN`` so a half-written posting is *seen* and refused, never
@@ -650,7 +663,8 @@ INSERT INTO journal_lines (
 ) VALUES (?, ?, ?, ?, ?, ?, ?)
 """
 
-#: §8a:231's valuation evidence is written only when a conversion happened: the three columns
+#: §8a/fx-valuation-evidence's valuation evidence is written only when a conversion happened: the
+#: three columns
 #: are NULL for an `MXN` posting, and a reader can therefore tell "valued at this rate" from
 #: "needed no valuation" without re-reading the source document.
 _INSERT_POSTING_SNAPSHOT = """
@@ -716,7 +730,7 @@ def _ensure_profile_postal_code(conn: sqlite3.Connection) -> None:
 
 
 def _ensure_entry_assumptions(conn: sqlite3.Connection) -> None:
-    """Add `journal_entries.assumptions` to a schema-4 database (M3, §8:171).
+    """Add `journal_entries.assumptions` to a schema-4 database (M3, §8/assumed-pue).
 
     The v4 step created the table; v5 adds a column to a table that already exists, so
     this is the same guarded, additive ALTER shape M2 and M2-E used. No table, no-op;
@@ -737,7 +751,7 @@ def _ensure_entry_assumptions(conn: sqlite3.Connection) -> None:
 
 
 def _ensure_line_resolved_account(conn: sqlite3.Connection) -> None:
-    """Add `journal_lines.resolved_account` to a schema-5 database (M3, §8a:207).
+    """Add `journal_lines.resolved_account` to a schema-5 database (M3, §8a/mapping-config).
 
     The v4 step created the table and v6 adds a column to it, so this is the same
     guarded, additive ALTER shape v5 used for the entry's assumptions. No table, no-op;
@@ -965,7 +979,8 @@ def _status_word(status: FiscalDocumentStatus) -> str:
 
 
 def _status_from_word(word: str) -> FiscalDocumentStatus:
-    """The stored fiscal word → domain enum; anything else is ``UNKNOWN`` (§8a:206)."""
+    """The stored fiscal word → domain enum; anything else is ``UNKNOWN``
+    (§8a/metadata-snapshot-representation)."""
     return _STATUS_FROM_WORD.get(word, FiscalDocumentStatus.UNKNOWN)
 
 
@@ -1190,9 +1205,10 @@ class SqliteMetadataSnapshotStore:
     """MetadataSnapshotStore over the append-only `metadata_snapshots` table (§6).
 
     ``status`` is stored as the received fiscal word and mapped to the domain enum on read
-    (§8a:206); the word never reaches the domain. ``ON CONFLICT DO NOTHING`` (never
-    ``INSERT OR REPLACE``) makes identical evidence an idempotent no-op while a refreshed
-    observation inserts, so the history only ever grows.
+    (§8a/metadata-snapshot-representation); the word never reaches the domain. ``ON CONFLICT DO
+    NOTHING`` (never ``INSERT OR REPLACE``) makes identical evidence an idempotent no-op while a
+    refreshed observation inserts, so the history only ever grows.
+
     """
 
     def __init__(self, conn: sqlite3.Connection) -> None:
@@ -1494,15 +1510,18 @@ def _journal_entry_from_row(
 ) -> JournalEntryRecord:
     """One `journal_entries` row (joined with its snapshot) as the aggregate it recorded.
 
-    A missing ``policy_version`` means the entry exists without the evidence §8:159 records
-    with it — a half-written posting, which ``append`` cannot produce (the three rows share
-    one transaction). It is refused loudly rather than read as an entry whose policy version
-    was blank: an unreadable posting is store corruption, and quietly reconstructing a
-    lesser fact from it would be the same mistake §8:166 exists to prevent.
+    A missing ``policy_version`` means the entry exists without the evidence
+    §8/posting-eligibility-gate records with it — a half-written posting, which ``append`` cannot
+    produce (the three rows share one transaction). It is refused loudly rather than read as an
+    entry whose policy version was blank: an unreadable posting is store corruption, and quietly
+    reconstructing a lesser fact from it would be the same mistake
+    §8/posting-state-vs-review-state exists to prevent.
+
     """
     if row["policy_version"] is None:
         raise ValueError(
-            f"journal entry {row['entry_key']} has no posting snapshot: §8:159 records the"
+            f"journal entry {row['entry_key']} has no posting snapshot: "
+            "§8/posting-eligibility-gate records the"
             " policy version with the posting, so half a posting is no posting"
         )
     return JournalEntryRecord(
@@ -1532,24 +1551,25 @@ def _journal_entry_from_row(
 class SqliteJournalEntryStore:
     """JournalEntryStore over `journal_entries` + `journal_lines` + `posting_snapshot`.
 
-    One posting is three writes — the entry, its legs, and the evidence §8:159 records
-    with it — and they are written together (`append` commits once, at the end; any
-    failure rolls the transaction back) so a reader can never meet half of one.
+    One posting is three writes — the entry, its legs, and the evidence
+    §8/posting-eligibility-gate records with it — and they are written together (`append` commits
+    once, at the end; any failure rolls the transaction back) so a reader can never meet half of
+    one.
 
     Nothing here decides *what* a posting is: the record arrives complete, with
-    ``JournalEntryRecord``'s POSTED-needs-an-account invariant already enforced, so the
-    adapter's whole job is to write it once and truthfully. Append-only, by the same
-    machinery as the ledger — the §8:194 ``entry_key`` is the primary key and the table's
-    guards refuse UPDATE/DELETE — and idempotent the same way ``SqliteFiscalEventStore``
-    is: the identical record re-appended is a no-op, while a *different* record under the
-    same key is an ``ImmutableRecordConflict``. That check runs before anything is
-    written, so the refusal can name what is already recorded instead of leaving a
-    partially-inserted posting behind.
+    ``JournalEntryRecord``'s POSTED-needs-an-account invariant already enforced, so the adapter's
+    whole job is to write it once and truthfully. Append-only, by the same machinery as the
+    ledger — the §8/idempotency-fingerprint ``entry_key`` is the primary key and the table's
+    guards refuse UPDATE/DELETE — and idempotent the same way ``SqliteFiscalEventStore`` is: the
+    identical record re-appended is a no-op, while a *different* record under the same key is an
+    ``ImmutableRecordConflict``. That check runs before anything is written, so the refusal can
+    name what is already recorded instead of leaving a partially-inserted posting behind.
 
-    ``commit=False`` makes the posting durable only when an explicit unit of work says so
-    (the M2.8 convention): a posting is one fact, but it may belong to a larger one, and
-    this store's own COMMIT would end that unit early. In that mode rollback is the unit
-    of work's business too — this store never rolls back a transaction it did not begin.
+    ``commit=False`` makes the posting durable only when an explicit unit of work says so (the
+    M2.8 convention): a posting is one fact, but it may belong to a larger one, and this store's
+    own COMMIT would end that unit early. In that mode rollback is the unit of work's business
+    too — this store never rolls back a transaction it did not begin.
+
     """
 
     def __init__(self, conn: sqlite3.Connection, *, commit: bool = True) -> None:
@@ -1567,7 +1587,7 @@ class SqliteJournalEntryStore:
             if self._record(existing) != incoming:
                 raise ImmutableRecordConflict(
                     f"journal entry {incoming.entry_key} is already recorded with different"
-                    " content: a posting state is assigned once (§8:166)"
+                    " content: a posting state is assigned once (§8/posting-state-vs-review-state)"
                 )
             return  # identical re-append: idempotent no-op
         try:

@@ -1,9 +1,10 @@
 """T4c: a tax fact must be sound before it may contribute money (§12).
 
 §12 corrupts one source fact at a time and expects a refusal, never a silent posting. The tax
-facts had a hole: §8a:210 fixes `c_TipoFactor` to `{Tasa, Cuota, Exento}`, yet any other word
-with a stated `Importe` was summed into the IVA leg and booked — an out-of-vocabulary factor
-treated as an ordinary taxable transfer, which is the one thing §8:161 forbids.
+facts had a hole: §8a/tax-word-not-bookable fixes `c_TipoFactor` to `{Tasa, Cuota, Exento}`, yet
+any other word with a stated `Importe` was summed into the IVA leg and booked — an
+out-of-vocabulary factor treated as an ordinary taxable transfer, which is the one thing
+§8/skipped-vs-needs-review forbids.
 
 Three gates live here and they stay separate, because they answer different questions:
 
@@ -13,15 +14,16 @@ Three gates live here and they stay separate, because they answer different ques
 * **C, arithmetic** — do `Base`, `TasaOCuota` and `Importe` satisfy the SAT technical interval?
 * **B, catalog applicability** — does the active `c_TasaOCuota` catalog permit the
   combination? **Deferred**, deliberately: the supplied workbook is a catalog, not the
-  validation-rule text, so no test here pins `IVA/Cuota` or `IVA/Tasa/0.04` as postable.
-  Passing C never implies B, and the mutation matrix keeps the two apart.
+  validation-rule text, so no test here pins `IVA/Cuota` or `IVA/Tasa/0.04` as postable. Passing
+  C never implies B, and the mutation matrix keeps the two apart.
 
 The gates are applied per XML node, and the node matters. `FiscalDocument.impuestos` is the
 *comprobante summary* (`Comprobante/Impuestos`), where SAT validates the totals against the sum
-of the concept-level facts — a rule this repository has no authoritative text for, so the
-summary gets shape only. The `Base × TasaOCuota ↔ Importe` interval belongs to the
-*concept-level* fact (`Comprobante/Conceptos/Concepto/Impuestos`) and to the REP's
-`TrasladoDR` (`DoctoRelacionado/ImpuestosDR`), and is applied exactly there.
+of the concept-level facts — a rule this repository has no authoritative text for, so the summary
+gets shape only. The `Base × TasaOCuota ↔ Importe` interval belongs to the *concept-level* fact
+(`Comprobante/Conceptos/Concepto/Impuestos`) and to the REP's `TrasladoDR`
+(`DoctoRelacionado/ImpuestosDR`), and is applied exactly there.
+
 """
 
 from decimal import Decimal
@@ -245,11 +247,13 @@ def test_the_accounting_policy_is_not_what_validates_a_source_tax_fact() -> None
     )
 
 
-# --- the vocabulary (§8a:210) ---------------------------------------------------------
+# --- the vocabulary (§8a/tax-word-not-bookable)
+# ---------------------------------------------------------
 
 
 def test_the_factor_vocabulary_is_exactly_the_three_catalog_words() -> None:
-    """§8a:210: `Tasa`, `Cuota`, `Exento` — and the values are the source words."""
+    """§8a/tax-word-not-bookable: `Tasa`, `Cuota`, `Exento` — and the values are the source
+    words."""
     assert {factor.value for factor in TipoFactor} == {"Tasa", "Cuota", "Exento"}
 
 
@@ -449,7 +453,7 @@ def test_a_concept_that_states_no_taxes_is_not_validated_against_nothing() -> No
 
 
 def _rep(traslado_dr: RawTrasladoDR) -> FiscalDocument:
-    """A REP whose one related document carries the transfer under test (§8:192)."""
+    """A REP whose one related document carries the transfer under test (§8/rep-4-5)."""
     raw = RawCfd(
         tipo="P",
         version="4.0",
@@ -584,7 +588,8 @@ def test_a_credit_note_cannot_bypass_the_tax_validation() -> None:
 @settings(deadline=None, max_examples=50)
 @given(word=st.text(min_size=0, max_size=8))
 def test_no_word_outside_the_catalog_ever_produces_an_entry(word: str) -> None:
-    """§8:161: an unsupported factor is a review reason, and a review has no legs."""
+    """§8/skipped-vs-needs-review: an unsupported factor is a review reason, and a review has no
+    legs."""
     if TipoFactor.of(word) is not None:
         return
     document = _document(

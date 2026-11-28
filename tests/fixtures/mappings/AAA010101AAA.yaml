@@ -1,4 +1,4 @@
-# Minimal chart of accounts for one test client (§8a:207).
+# Minimal chart of accounts for one test client (§8a/mapping-config).
 #
 # The file is named after the managed client's RFC: the provider resolves
 # `<root>/<RFC>.yaml`, so a client's mapping is an explicit, versioned artifact. The roles listed
@@ -20,9 +20,9 @@ accounts:
   iva_acred_pagado: "118-001"
   iva_acred_pendiente: "119-001"
 
-# §8a:207's ClaveProdServ -> AccountingCategory table for this client. A *received* purchase
+# §8a/mapping-config's ClaveProdServ -> AccountingCategory table for this client. A *received* purchase
 # carries no role, so these entries are what rules 4.3/4.4 classify it by: the base leg goes to
-# the Gasto or Inventario role, and an activo_fijo product is reviewed (capital goods, §8a:196).
+# the Gasto or Inventario role, and an activo_fijo product is reviewed (capital goods, §8/classification-account-role).
 classification:
   "84111506": gasto
   "53131600": inventario

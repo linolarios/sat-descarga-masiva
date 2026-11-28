@@ -1,22 +1,24 @@
 """What every comprobante rule shares: its amounts, and why they cannot be booked (§8).
 
 Two rule modules book two families of §8 row — `posting.py` the `I` rows (4.1–4.4) and
-`credit_notes.py` the credit-note rows (4.6–4.9) — and both start from the same arithmetic:
-`base = SubTotal − Descuento` under M3's `discount_policy = net` (§8a:204), one IVA leg
+`credit_notes.py` the credit-note rows (4.6–4.9) — and both start from the same arithmetic: `base
+= SubTotal − Descuento` under M3's `discount_policy = net` (§8a/discount-policy-net), one IVA leg
 however many `002` traslados contribute to it, and `Total == base + IVA` as the gate that makes
-the proposed entry balance. §8:173's preconditions are shared for the same reason: an absent
-`SubTotal`/`Total`, an unreadable traslado, a retención or a non-IVA impuesto mean the same thing
-whichever row asked, and a refusal must never be reworded per family.
+the proposed entry balance. §8/rule-contract's preconditions are shared for the same reason: an
+absent `SubTotal`/`Total`, an unreadable traslado, a retención or a non-IVA impuesto mean the
+same thing whichever row asked, and a refusal must never be reworded per family.
 
 This module is therefore **not** a second rule engine. It holds no row, no registry and no
 `claims`: it is the arithmetic and the refusal vocabulary, extracted so that neither rule module
 imports the other — `posting.py` appends `credit_notes.py`'s rows to the one registry, and the
 rows themselves may not depend on the module that appends them. Nothing here reads a mapping, a
-ledger or a clock: a rule stays the pure function of its `PostingContext` that makes it replayable.
+ledger or a clock: a rule stays the pure function of its `PostingContext` that makes it
+replayable.
 
-The legs' structural keys travel with the arithmetic: §8:194 keys a leg by them, so every
-rule in the family names the same legs (a money leg, a base, one IVA line) with the same words,
-and a re-keyed leg cannot silently pass for a new fact.
+The legs' structural keys travel with the arithmetic: §8/idempotency-fingerprint keys a leg by
+them, so every rule in the family names the same legs (a money leg, a base, one IVA line) with
+the same words, and a re-keyed leg cannot silently pass for a new fact.
+
 """
 
 from __future__ import annotations
@@ -44,16 +46,17 @@ from sat_descarga_masiva.domain.model.value_objects import Uuid
 from sat_descarga_masiva.domain.policy.money import NormalizedAmount
 from sat_descarga_masiva.domain.policy.sat_tax import importe_in_interval, source_decimals
 
-#: One of §8's payment methods, as the CFDI writes it (`MetodoPago`). Never normalized: §8:179
-#: and §8:180 are chosen by this exact word, so a document that does not carry one is reviewed.
+#: One of §8's payment methods, as the CFDI writes it (`MetodoPago`). Never normalized: §8/rule-4-1
+#: and §8/rule-4-2 are chosen by this exact word, so a document that does not carry one is reviewed.
 METODO_PUE = "PUE"
 METODO_PPD = "PPD"
 
-#: `c_Impuesto` for IVA — the only traslado these rules book (§8:179–182).
+#: `c_Impuesto` for IVA — the only traslado these rules book (§8/rules-4-1-to-4-4).
 IVA_IMPUESTO = "002"
 
-#: The legs' structural keys: §8:179/180/181/182 name one money leg (the clearing account, a
-#: receivable or a payable), one base and one IVA line, whatever the rates. §8:194 keys each leg
+#: The legs' structural keys: §8/rules-4-1-to-4-4 name one money leg (the clearing account, a
+#: receivable or a payable), one base and one IVA line, whatever the rates.
+#: §8/idempotency-fingerprint keys each leg
 #: by these, so they stay structural — `ASSUMED_PUE` is evidence about the entry
 #: (`AccountingAssumption`) and never appears here.
 CLEARING_KEY = "clearing"
@@ -61,7 +64,8 @@ BASE_KEY = "base"
 IVA_KEY = "iva"
 TOTAL_KEY = "total"
 
-#: Why a document that does not classify to one postable role is reviewed, as §8:167 flag types.
+#: Why a document that does not classify to one postable role is reviewed, as
+#: §8/posting-state-vs-review-state flag types.
 #: The refusal's ``kind`` is the machine-readable bit, so this map is total over
 #: `ClassificationRefusalKind` and a reworded ``detail`` can never change a decision.
 REFUSAL_FLAGS: Mapping[ClassificationRefusalKind, ReviewFlagType] = {
@@ -74,11 +78,14 @@ REFUSAL_FLAGS: Mapping[ClassificationRefusalKind, ReviewFlagType] = {
 
 @dataclass(frozen=True)
 class BaseAmounts:
-    """The three amounts §8:175/179/180/181/182 book, once the document is proven to carry them.
+    """The three amounts §8/base-subtotal-minus-discount + §8/rule-4-1 + §8/rule-4-2 + §8/rule-4-3 +
+    §8/rule-4-4 book, once the document is proven to carry them.
 
     ``source_uuid``/``entry_date`` travel with them because they are what the posting is keyed
-    and dated by (§8:194, §8a:209): proving they exist is part of the same precondition check,
-    and handing them over narrowed is what stops a rule from inventing either.
+    and dated by (§8/idempotency-fingerprint, §8a/fiscal-document-fecha): proving they exist is
+    part of the same precondition check, and handing them over narrowed is what stops a rule from
+    inventing either.
+
     """
 
     source_uuid: Uuid
@@ -88,12 +95,14 @@ class BaseAmounts:
     total: NormalizedAmount
 
 
-def base_amounts(  # noqa: PLR0911 (each gate is a distinct §8:173 precondition)
+def base_amounts(  # noqa: PLR0911 (each gate is a distinct §8/rule-contract precondition)
     request: PostingContext, row: EntryKey
 ) -> BaseAmounts | ReviewRequest:
-    """§8:173's preconditions: what `base`, `IVA` and `Total` come from, or why they cannot.
+    """§8/rule-contract's preconditions: what `base`, `IVA` and `Total` come from, or why they
+    cannot.
 
     ``row`` is only carried so a refusal can be keyed by the rule that made it.
+
     """
     document = request.document
     entry_date, source_uuid = document.fecha, document.source_uuid
@@ -143,11 +152,13 @@ def base_amounts(  # noqa: PLR0911 (each gate is a distinct §8:173 precondition
 
 
 def net_base(document: FiscalDocument) -> NormalizedAmount | None:
-    """§8:175/191 + §8a:204: `base = SubTotal − Descuento` under M3's `discount_policy = net`.
+    """§8/base-subtotal-minus-discount + §8/discounts + §8a/discount-policy-net: `base = SubTotal −
+    Descuento` under M3's `discount_policy = net`.
 
     ``None`` when the source carries no ``SubTotal`` (an unnormalized currency nulls it, M2) —
     the caller reviews instead of treating a missing base as zero, which would credit revenue
     that the document does not state.
+
     """
     if document.subtotal is None:
         return None
@@ -156,7 +167,7 @@ def net_base(document: FiscalDocument) -> NormalizedAmount | None:
 
 
 def iva_traslado(document: FiscalDocument, flags: list[ReviewFlag]) -> NormalizedAmount:
-    """The document's own IVA traslados, summed into the one leg §8:179/180/181/182 names.
+    """The document's own IVA traslados, summed into the one leg §8/rules-4-1-to-4-4 names.
 
     Every traslado is validated *before* it contributes money: a fact whose factor or shape
     cannot be believed appends its reason to ``flags`` and contributes nothing, and the caller
@@ -227,7 +238,8 @@ def _decimal_text(text: str | None) -> Decimal | None:
 def tax_fact_refusal(  # noqa: PLR0911 (each gate is a distinct source-fact precondition)
     fact: TaxFact, *, arithmetic: bool
 ) -> ReviewFlag | None:
-    """Why a source tax fact cannot be believed, or `None` when it can (§8:161, §12).
+    """Why a source tax fact cannot be believed, or `None` when it can (§8/skipped-vs-needs-review,
+    §12).
 
     Two gates stay separate because they answer different questions: **shape** is whether the
     fact is formed like the factor it claims to be, and **arithmetic** is whether its three
@@ -236,15 +248,17 @@ def tax_fact_refusal(  # noqa: PLR0911 (each gate is a distinct source-fact prec
 
     Catalog applicability — whether a combination of impuesto, factor and rate is fiscally
     permitted, and from when — is *not* decided here. It needs the versioned `c_TasaOCuota`
-    catalog's applicability and effective-date semantics, which remain unresolved, so
-    recognising a factor never by itself makes a rate bookable.
+    catalog's applicability and effective-date semantics, which remain unresolved, so recognising
+    a factor never by itself makes a rate bookable.
+
     """
     factor = TipoFactor.of(fact.tipo_factor)
     if factor is None:
         return _flag(
             ReviewFlagType.UNSUPPORTED_RULE,
             f"{fact.label} states TipoFactor {fact.tipo_factor!r}, which is not one of"
-            " §8a:210's {Tasa, Cuota, Exento}: an unrecognised factor is never booked as though"
+            " §8a/tax-word-not-bookable's {Tasa, Cuota, Exento}: an unrecognised factor is never "
+            "booked as though"
             " it were an ordinary taxable transfer",
         )
     if fact.base_text is None:
@@ -317,7 +331,7 @@ def tax_fact_refusal(  # noqa: PLR0911 (each gate is a distinct source-fact prec
 
 
 def concept_tax_refusals(document: FiscalDocument) -> tuple[ReviewFlag, ...]:
-    """Why a concept-level tax fact cannot be believed (§12, §8a:210).
+    """Why a concept-level tax fact cannot be believed (§12, §8a/tax-word-not-bookable).
 
     `Comprobante/Conceptos/Concepto/Impuestos` is the node SAT validates `Base`, `TasaOCuota`
     and `Importe` against each other, so the interval applies here — and only here, never to
@@ -342,13 +356,15 @@ def concept_tax_refusals(document: FiscalDocument) -> tuple[ReviewFlag, ...]:
 def amount_refusals(
     base: NormalizedAmount, iva: NormalizedAmount, total: NormalizedAmount
 ) -> tuple[ReviewFlag, ...]:
-    """§12 + §8:175: the amounts must be usable *and* consistent with the document's own total.
+    """§12 + §8/base-subtotal-minus-discount: the amounts must be usable *and* consistent with the
+    document's own total.
 
     A corrupt amount — non-finite, zero or negative — is never posted (non-finite is checked
     first, because a comparison against ``NaN`` raises rather than answering, and a raise is not
-    a review decision either). And with no retenciones and only IVA traslados (§8a's plain
-    shape) a consistent CFDI states `Total == base + IVA`; checking it here is also what makes
-    the proposed entry balance, so an inconsistent source is a corrupt document, not an entry.
+    a review decision either). And with no retenciones and only IVA traslados (§8a's plain shape)
+    a consistent CFDI states `Total == base + IVA`; checking it here is also what makes the
+    proposed entry balance, so an inconsistent source is a corrupt document, not an entry.
+
     """
     values = (("base", base), ("IVA", iva), ("Total", total))
     non_finite = [
@@ -363,7 +379,7 @@ def amount_refusals(
         )
     # The base and the total must move something — a comprobante that sells nothing is not a
     # posting. IVA may legitimately be zero: an exempt document has no tax to book, so it gets
-    # no IVA leg at all (§8:179/181) rather than a zero leg, which is not a leg.
+    # no IVA leg at all (§8/rule-4-1 + §8/rule-4-3) rather than a zero leg, which is not a leg.
     if base.amount <= 0 or total.amount <= 0 or iva.amount < 0:
         return (
             _flag(
@@ -384,18 +400,21 @@ def amount_refusals(
 
 
 def unbookable_tax(document: FiscalDocument) -> ReviewFlag | None:
-    """The one tax shape these rules book: IVA traslados and nothing else (§8:179–182).
+    """The one tax shape these rules book: IVA traslados and nothing else (§8/rule-4-1 +
+    §8/rule-4-4).
 
-    Retenciones and every other impuesto are *not* silently dropped — dropping them would
-    produce an entry that does not state what the document says — so the document is reviewed
-    instead, with the elements named.
+    Retenciones and every other impuesto are *not* silently dropped — dropping them would produce
+    an entry that does not state what the document says — so the document is reviewed instead,
+    with the elements named.
 
     One shape has a word of its own: a **credit note carrying IVA retenido** is refused with
-    `RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW` (§8a:233), the approved vocabulary for "the
-    treatment of this withholding adjustment cannot be determined", whose reason records
-    remittance status as *unknown* — never as remitted or not remitted. The routing is scoped to
-    `E` + `002`, so every other retención (4.1–4.5's comprobantes, ISR alone, other taxes) keeps
-    this shared `UNSUPPORTED_RULE` refusal and no unrelated rule changes word.
+    `RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW` (§8a/credit-note-iva-retenido-review), the
+    approved vocabulary for "the treatment of this withholding adjustment cannot be determined",
+    whose reason records remittance status as *unknown* — never as remitted or not remitted. The
+    routing is scoped to `E` + `002`, so every other retención (4.1–4.5's comprobantes, ISR
+    alone, other taxes) keeps this shared `UNSUPPORTED_RULE` refusal and no unrelated rule
+    changes word.
+
     """
     if document.impuestos.retenciones:
         retained_iva = any(
@@ -406,11 +425,11 @@ def unbookable_tax(document: FiscalDocument) -> ReviewFlag | None:
                 ReviewFlagType.RETENCION_IVA_ADJUSTMENT_REQUIRES_REVIEW,
                 "the credit note carries IVA retenido (002): the accounting and declaration"
                 " treatment of that withholding adjustment is not established, and its"
-                " remittance status is unknown (§8a:233)",
+                " remittance status is unknown (§8a/credit-note-iva-retenido-review)",
             )
         return _flag(
             ReviewFlagType.UNSUPPORTED_RULE,
-            "the document carries retenciones, which §8:179–182's entries do not book",
+            "the document carries retenciones, which §8/rules-4-1-to-4-4's entries do not book",
         )
     others = sorted(
         {
@@ -420,9 +439,11 @@ def unbookable_tax(document: FiscalDocument) -> ReviewFlag | None:
         }
     )
     if others:
+        joined = ", ".join(others)
         return _flag(
             ReviewFlagType.UNSUPPORTED_RULE,
-            f"the document carries traslados of impuesto {', '.join(others)}: §8:179–182 book"
-            " IVA only, and a partial entry would misstate the document",
+            f"the document carries traslados of impuesto {joined}: "
+            "§8/rules-4-1-to-4-4 book IVA only, and a partial entry would misstate "
+            "the document",
         )
     return None

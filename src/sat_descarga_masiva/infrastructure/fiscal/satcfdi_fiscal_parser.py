@@ -92,7 +92,7 @@ def _date_or_none(value: object | None) -> str | None:
 
     Unlike the TFD's ``FechaTimbrado``, the comprobante header's ``Fecha`` is not
     guaranteed present, and a document without it must not acquire one here: the
-    fiscal layer decides what an undatable document means (§8a:209).
+    fiscal layer decides what an undatable document means (§8a/fiscal-document-fecha).
     """
     return _date(value) or None
 

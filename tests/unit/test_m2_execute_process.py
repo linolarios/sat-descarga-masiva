@@ -8,28 +8,28 @@ One invocation of §7's Process flow for one client:
 Decisions, each traceable:
 
 - **A run is an execution of a flow, not a second copy of the stage.** §7 keeps
-  `fiscal` as its own stage with its own report (M2.8); this use case adds the
-  run-level facts §7 asks for — `flow`, `client_rfc`, `period`, `status`,
-  `failed_stage`, `per_stage` — and delegates every document decision untouched.
+  `fiscal` as its own stage with its own report (M2.8); this use case adds the run-level facts §7
+  asks for — `flow`, `client_rfc`, `period`, `status`, `failed_stage`, `per_stage` — and
+  delegates every document decision untouched.
 - **The attempt is recorded before it happens.** The RUNNING row is written first,
-  so a stage failure still leaves a run row that says which stage failed (§7:
-  "a stage (infrastructure) failure prevents later stages for that client").
+  so a stage failure still leaves a run row that says which stage failed (§7: "a stage
+  (infrastructure) failure prevents later stages for that client").
 - **§7's own status rule.** `FAILED` is "nothing parsed ⇒ client error" and
-  `PARTIAL` proceeds: so a run is `COMPLETED` as soon as the stage parsed at least
-  one document, and `FAILED` when it parsed none — including the all-quarantined
-  and empty-set cases (D7). No new status vocabulary is minted: `JobStatus` already
-  is RUNNING/COMPLETED/FAILED.
-- **The process flow requires a resolved profile.** §7:148 — "requires a resolved
-  `ContributorProfile`"; with none stored, the run fails its pre-condition before
-  any fiscal work and no stage runs. That is §7's "per-client error": it is
-  reported on this client's run row, not raised as a batch-aborting fault.
+  `PARTIAL` proceeds: so a run is `COMPLETED` as soon as the stage parsed at least one document,
+  and `FAILED` when it parsed none — including the all-quarantined and empty-set cases (D7). No
+  new status vocabulary is minted: `JobStatus` already is RUNNING/COMPLETED/FAILED.
+- **The process flow requires a resolved profile.** §7/process-flow-resolved-profile — "requires
+  a resolved
+  `ContributorProfile`"; with none stored, the run fails its pre-condition before any fiscal work
+  and no stage runs. That is §7's "per-client error": it is reported on this client's run row,
+  not raised as a batch-aborting fault.
 - **A stage fault is recorded and then propagates.** §7 wants `failed_stage`
-  persisted; M2.8's rule is that a store-integrity failure must never be
-  swallowed. Both hold: the row is saved as FAILED at that stage and the exception
-  continues to the caller.
+  persisted; M2.8's rule is that a store-integrity failure must never be swallowed. Both hold:
+  the row is saved as FAILED at that stage and the exception continues to the caller.
 - **`period` is orchestration metadata.** §7/§9 use `YYYY-MM`, so it is validated
-  as that shape and stored verbatim; it selects nothing — the artifact set is the
-  caller's, and no filtering, discovery or dedup happens here (D2/D3).
+  as that shape and stored verbatim; it selects nothing — the artifact set is the caller's, and
+  no filtering, discovery or dedup happens here (D2/D3).
+
 """
 
 from __future__ import annotations
@@ -250,7 +250,8 @@ def test_an_empty_artifact_set_fails_the_run_after_still_recording_the_attempt()
 
 
 def test_a_client_without_a_resolved_profile_fails_before_any_fiscal_work() -> None:
-    """§7:148 — the process flow "requires a resolved ContributorProfile"."""
+    """§7/process-flow-resolved-profile — the process flow "requires a resolved
+    ContributorProfile"."""
     harness = _harness(onboarded=False)
     returned = harness.run()
     assert harness.profiles.reads == [RFC]

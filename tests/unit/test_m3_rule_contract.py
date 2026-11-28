@@ -1,14 +1,14 @@
 """M3 step 3: the rule contract — what a rule reads and the two answers it may give.
 
-§8:173 fixes a rule's shape (preconditions → inputs → calculation → journal lines →
-review/skip conditions) and §8:159 fixes who decides: **a rule proposes; the
+§8/rule-contract fixes a rule's shape (preconditions → inputs → calculation → journal lines →
+review/skip conditions) and §8/posting-eligibility-gate fixes who decides: **a rule proposes; the
 `PostingEligibilityValidator` decides**. These tests pin the half of that sentence a rule
 *cannot* express, because that is where the safety lives:
 
 - no vocabulary for `POSTED`: the outcomes add no state field, and
   `ProposedJournalEntry.posting_state` is derived and always `PROPOSED`;
 - a `Skip` refuses legs — "deliberately outside accounting scope" and "posts nothing" are
-  one statement (§8:161), so the contradictory combination is not constructible;
+  one statement (§8/skipped-vs-needs-review), so the contradictory combination is not constructible;
 - a `Skip` refuses to be silent: its prose is for the log while the machine-readable
   reason is the rule id, so a reworded sentence can never change a decision;
 - a `PostingContext` is frozen and closed, so a rule cannot accumulate state between
@@ -81,7 +81,8 @@ def _context() -> PostingContext:
 
 
 def test_a_skip_wraps_the_entry_the_rule_would_have_posted() -> None:
-    """The skip is provenance-complete: the same entry type, with no legs (§8:169/194)."""
+    """The skip is provenance-complete: the same entry type, with no legs
+    (§8/ledger-fact-invariant + §8/idempotency-fingerprint)."""
     entry = _entry()
     skip = Skip(entry=entry, detail="tipo T carries no financial operation")
     assert skip.entry is entry
@@ -89,7 +90,8 @@ def test_a_skip_wraps_the_entry_the_rule_would_have_posted() -> None:
 
 
 def test_a_skip_with_legs_is_unrepresentable() -> None:
-    """§8:161: "deliberately out of scope" and "has journal lines" cannot both hold."""
+    """§8/skipped-vs-needs-review: "deliberately out of scope" and "has journal lines" cannot
+    both hold."""
     with pytest.raises(ValueError, match="cannot have legs"):
         Skip(entry=_entry(lines=(LEG,)), detail="tipo T carries no financial operation")
 
@@ -108,19 +110,22 @@ def test_the_context_is_frozen() -> None:
 
 
 def test_the_context_is_exactly_the_books_the_document_the_perspective_and_classification() -> None:
-    """The closed input set (§8:194/§8a:207): no clock, no repository, no client aggregate.
+    """The closed input set (§8/idempotency-fingerprint + §8a/mapping-config): no clock, no
+    repository, no client aggregate.
 
-    ``classification`` is the one *derived* carrier — §8a:207's resolved
-    ``ClaveProdServ → category → role`` answer, resolved before the rule runs — so the
-    receiving rules still read nothing but their context. ``posted_source_uuids`` is the other,
-    and the reason it is a field rather than a lookup: §8:192's REP rows must know which related
+    ``classification`` is the one *derived* carrier — §8a/mapping-config's resolved
+    ``ClaveProdServ → category → role`` answer, resolved before the rule runs — so the receiving
+    rules still read nothing but their context. ``posted_source_uuids`` is the other, and the
+    reason it is a field rather than a lookup: §8/rep-4-5's REP rows must know which related
     documents the ledger already holds as POSTED, and a rule that could read persistence for
     itself would stop being a pure function of its context. ``related_documents`` follows the
-    same rule for §8a:212: a credit note is selected by its **original's** ``MetodoPago``, which
-    the note does not carry, so the original's resolved facts arrive here rather than through a
-    repository read inside the rule. ``previous_entries`` and ``cancellation_effective_on`` are
-    §8:194's pair for the same reason: a reversal is computed from the client's own posted history
-    and dated by the cancellation, so both facts are resolved before the rule runs.
+    same rule for §8a/egreso-cash-basis: a credit note is selected by its **original's**
+    ``MetodoPago``, which the note does not carry, so the original's resolved facts arrive here
+    rather than through a repository read inside the rule. ``previous_entries`` and
+    ``cancellation_effective_on`` are §8/cancellation-temporal's pair for the same reason: a
+    reversal is computed from the client's own posted history and dated by the cancellation, so
+    both facts are resolved before the rule runs.
+
     """
     assert [field.name for field in fields(PostingContext)] == [
         "contributor_rfc",
@@ -135,15 +140,17 @@ def test_the_context_is_exactly_the_books_the_document_the_perspective_and_class
 
 
 def test_the_context_defaults_to_an_empty_ledger() -> None:
-    """A rule that needs no presence reads the same context every other rule does (§8:194)."""
+    """A rule that needs no presence reads the same context every other rule does
+    (§8/idempotency-fingerprint)."""
     assert _context().posted_source_uuids == frozenset()
 
 
-# --- the third answer: a rule that cannot compute says so (§8:173) --------------------
+# --- the third answer: a rule that cannot compute says so (§8/rule-contract) --------------------
 
 
 def test_a_review_request_wraps_the_entry_it_could_not_post() -> None:
-    """§8a:212: a rule may propose a correction *and* refuse to post it — both facts are kept."""
+    """§8a/egreso-cash-basis: a rule may propose a correction *and* refuse to post it — both
+    facts are kept."""
     review = ReviewRequest(
         flags=(ReviewFlag(ReviewFlagType.REP_INVARIANT_VIOLATION, "saldo mismatch"),),
         detail="the payment does not reconcile with its original",
@@ -154,7 +161,8 @@ def test_a_review_request_wraps_the_entry_it_could_not_post() -> None:
 
 
 def test_a_review_request_without_an_entry_flags_the_document() -> None:
-    """§8:167: an undatable, unidentified document is flagged on itself, not on a fake entry."""
+    """§8/posting-state-vs-review-state: an undatable, unidentified document is flagged on
+    itself, not on a fake entry."""
     review = ReviewRequest(
         flags=(ReviewFlag(ReviewFlagType.MISSING_POSTING_IDENTITY, "no TFD UUID"),),
         detail="the document carries no identity to key an entry by",
@@ -163,7 +171,8 @@ def test_a_review_request_without_an_entry_flags_the_document() -> None:
 
 
 def test_a_review_request_must_name_a_reason() -> None:
-    """§8:173: an unmet precondition is a *reason*; silence would be a rule that stopped."""
+    """§8/rule-contract: an unmet precondition is a *reason*; silence would be a rule that
+    stopped."""
     with pytest.raises(ValueError, match="must name why"):
         ReviewRequest(flags=(), detail="something is off")
 

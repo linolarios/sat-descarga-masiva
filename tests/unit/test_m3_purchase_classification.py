@@ -1,4 +1,5 @@
-"""M3 step A: the purchase-classification seam — ``ClaveProdServ → category → role`` (§8a:196/207).
+"""M3 step A: the purchase-classification seam — ``ClaveProdServ → category → role``
+(§8/classification-account-role + §8a/mapping-config).
 
 A *received* income comprobante (rules 4.3/4.4) has no role in the document: §8's row names the
 base leg ``Gasto/Inv``, and which one it is comes from the client's versioned chart
@@ -6,12 +7,14 @@ base leg ``Gasto/Inv``, and which one it is comes from the client's versioned ch
 These tests pin the properties the receiving rules rely on:
 
 - **fixed vocabulary**: the categories are the engine's, and only ``activo_fijo`` posts nothing —
-  §8a:196's capital goods go to a fixed-asset review, never a guessed posting;
+  §8/classification-account-role's capital goods go to a fixed-asset review, never a guessed
+  posting;
 - **total or refused**: a document's concepts reduce to exactly one role, or to a typed
   `ClassificationRefusal` (missing ClaveProdServ, an unclassified product, capital goods, or
   concepts that disagree). Never first-wins, never summed;
 - **versioned with the mapping**: the ``ClaveProdServ → category`` table rides the same YAML and
-  the same ``mapping_version``, so there is no second version scheme (§8a:207).
+  the same ``mapping_version``, so there is no second version scheme (§8a/mapping-config).
+
 """
 
 from decimal import Decimal
@@ -42,7 +45,8 @@ _CONTRIBUTOR = Rfc("AAA010101AAA")
 _EMISOR = Rfc("BBB010101BBB")
 _VERSION = "2026.01"
 
-#: Fixture ClaveProdServ codes, keyed to the categories the fixture YAML assigns them (§8a:207).
+#: Fixture ClaveProdServ codes, keyed to the categories the fixture YAML assigns them
+#: (§8a/mapping-config).
 _GASTO = "84111506"
 _INVENTARIO = "53131600"
 _ACTIVO_FIJO = "43211500"
@@ -85,7 +89,8 @@ def _provider(root: Path | str = _FIXTURES) -> YamlMappingProvider:
     return YamlMappingProvider(root)
 
 
-# --- the fixed vocabulary (§8a:196) -----------------------------------------------------
+# --- the fixed vocabulary (§8/classification-account-role)
+# -----------------------------------------------------
 
 
 def test_each_category_names_the_role_it_books_to() -> None:
@@ -105,12 +110,14 @@ def test_the_vocabulary_is_the_three_purchase_categories() -> None:
 
 
 def test_a_refusal_always_says_why() -> None:
-    """§8:167: a refusal without a reason is indistinguishable from nobody having looked."""
+    """§8/posting-state-vs-review-state: a refusal without a reason is indistinguishable from
+    nobody having looked."""
     with pytest.raises(ValueError, match="must say why"):
         ClassificationRefusal(ClassificationRefusalKind.CAPITAL_GOODS, "   ")
 
 
-# --- classifying a document's concepts (§8a:207) ----------------------------------------
+# --- classifying a document's concepts (§8a/mapping-config)
+# ----------------------------------------
 
 
 def test_concepts_that_agree_classify_to_their_role() -> None:
@@ -120,7 +127,8 @@ def test_concepts_that_agree_classify_to_their_role() -> None:
 
 
 def test_a_concept_without_a_clave_prod_serv_is_refused() -> None:
-    """No product code means no classification: the rule reviews instead of defaulting (§8a:196)."""
+    """No product code means no classification: the rule reviews instead of defaulting
+    (§8/classification-account-role)."""
     refusal = _refusal(classify_document(_document(""), _TABLE))
     assert refusal.kind is ClassificationRefusalKind.MISSING_CLAVE_PROD_SERV
 
@@ -139,23 +147,27 @@ def test_an_unclassified_product_is_refused() -> None:
 
 
 def test_a_capital_good_is_refused_for_fixed_asset_review() -> None:
-    """§8a:196: capital goods are reviewed — the engine never invents a fixed-asset posting."""
+    """§8/classification-account-role: capital goods are reviewed — the engine never invents a
+    fixed-asset posting."""
     refusal = _refusal(classify_document(_document(_ACTIVO_FIJO), _TABLE))
     assert refusal.kind is ClassificationRefusalKind.CAPITAL_GOODS
 
 
 def test_concepts_that_disagree_are_refused_never_first_wins_never_summed() -> None:
-    """A mixed document is reviewed whole: taking one role or summing them misstates it (§8:173)."""
+    """A mixed document is reviewed whole: taking one role or summing them misstates it
+    (§8/rule-contract)."""
     refusal = _refusal(classify_document(_document(_GASTO, _INVENTARIO), _TABLE))
     assert refusal.kind is ClassificationRefusalKind.MIXED_CATEGORIES
     assert "gasto" in refusal.detail and "inventario" in refusal.detail
 
 
-# --- the YAML adapter: the table is the client's, and it is versioned (§8a:207) ----------
+# --- the YAML adapter: the table is the client's, and it is versioned (§8a/mapping-config)
+# ----------
 
 
 def test_the_fixture_classifies_its_products() -> None:
-    """The client's YAML is the versioned artifact §8a:207 asks for, classification included."""
+    """The client's YAML is the versioned artifact §8a/mapping-config asks for, classification
+    included."""
     mapping = _provider().mapping_for(_CLIENT)
     assert mapping.mapping_version == _VERSION
     assert mapping.category_for(_GASTO) is AccountingCategory.GASTO
@@ -170,7 +182,8 @@ def test_a_client_can_classify_its_own_document_end_to_end() -> None:
     assert mapping.classify(_document(_GASTO, _GASTO)) is AccountRole.GASTO
     assert mapping.classify(_document(_ACTIVO_FIJO)) == ClassificationRefusal(
         ClassificationRefusalKind.CAPITAL_GOODS,
-        "ClaveProdServ '43211500' is classified activo_fijo: §8a:196 routes capital goods to a"
+        "ClaveProdServ '43211500' is classified activo_fijo: §8/classification-account-role routes "
+        "capital goods to a"
         " fixed-asset review rather than a guessed posting",
     )
 
@@ -215,7 +228,7 @@ def test_a_classification_entry_must_be_a_code_and_a_name(tmp_path: Path) -> Non
         _provider(tmp_path).mapping_for(_CLIENT)
 
 
-# --- the carrier the receiving rules read (§8:173) --------------------------------------
+# --- the carrier the receiving rules read (§8/rule-contract) --------------------------------------
 
 
 def test_a_mapping_without_a_classification_table_still_exists() -> None:

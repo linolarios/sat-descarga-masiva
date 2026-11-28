@@ -1,7 +1,9 @@
-"""M3 step 4a: the account mapping — its port, its value object, and its YAML adapter (§8a:207).
+"""M3 step 4a: the account mapping — its port, its value object, and its YAML adapter
+(§8a/mapping-config).
 
 A rule names an `AccountRole`; the client's chart of accounts decides which account that is,
-*under a version* (§8:194/196). These tests pin the two properties the engine relies on:
+*under a version* (§8/idempotency-fingerprint + §8/classification-account-role). These tests pin
+the two properties the engine relies on:
 
 - **versioned or nothing**: a mapping without a `mapping_version` cannot exist, because that
   version is part of every posting's identity;
@@ -9,8 +11,9 @@ A rule names an `AccountRole`; the client's chart of accounts decides which acco
   default, and never a guess — while a *broken* mapping (unknown role name, empty account,
   malformed YAML, no file for the client) fails loudly instead of silently unmapping.
 
-The YAML layout is the shape proposed for approval in §8a:207, and the fixture the posting
-tests use is asserted here to cover exactly the roles the issuing rules need.
+The YAML layout is the shape proposed for approval in §8a/mapping-config, and the fixture the
+posting tests use is asserted here to cover exactly the roles the issuing rules need.
+
 """
 
 from pathlib import Path
@@ -65,7 +68,8 @@ def _resolved(provider: MappingProvider, client: Rfc) -> AccountMapping:
 
 
 def test_a_mapping_carries_the_version_it_resolves_under() -> None:
-    """§8:194: the mapping version is part of the posting's identity, so it is mandatory."""
+    """§8/idempotency-fingerprint: the mapping version is part of the posting's identity, so it
+    is mandatory."""
     mapping = AccountMapping(mapping_version=_VERSION, accounts={AccountRole.INGRESOS: "401-001"})
     assert mapping.mapping_version == _VERSION
     assert mapping.resolve(AccountRole.INGRESOS) == "401-001"
@@ -85,7 +89,8 @@ def test_a_mapping_refuses_an_empty_account() -> None:
 
 
 def test_an_unmapped_role_resolves_to_nothing_never_to_a_default() -> None:
-    """§8a:207: the only alternative to an account is "no account", which the caller flags."""
+    """§8a/mapping-config: the only alternative to an account is "no account", which the caller
+    flags."""
     mapping = AccountMapping(mapping_version=_VERSION, accounts={AccountRole.INGRESOS: "401-001"})
     assert mapping.resolve(AccountRole.CLEARING) is None
     assert mapping.unresolved([AccountRole.CLEARING, AccountRole.INGRESOS]) == (
@@ -104,7 +109,7 @@ def test_the_unresolved_roles_keep_first_seen_order_and_do_not_repeat() -> None:
 
 
 def test_the_fixture_mapping_loads_with_its_version_and_roles() -> None:
-    """The client's YAML is the versioned artifact §8a:207 asks for."""
+    """The client's YAML is the versioned artifact §8a/mapping-config asks for."""
     mapping = _resolved(_provider(), _CLIENT)
     assert mapping.mapping_version == _VERSION
     assert mapping.resolve(AccountRole.INGRESOS) == "401-001"
@@ -124,14 +129,15 @@ def test_a_client_without_a_mapping_file_is_a_configuration_failure(tmp_path: Pa
 
 
 def test_a_mapping_without_a_version_is_refused(tmp_path: Path) -> None:
-    """§8:194: the version cannot be defaulted — it is what the posting is keyed by."""
+    """§8/idempotency-fingerprint: the version cannot be defaulted — it is what the posting is
+    keyed by."""
     root = _write(tmp_path, "accounts:\n  ingresos: '401-001'\n")
     with pytest.raises(InvalidMapping, match="mapping_version"):
         _provider(root).mapping_for(_CLIENT)
 
 
 def test_a_role_outside_the_vocabulary_is_refused(tmp_path: Path) -> None:
-    """A mistyped role must not silently become an unmapped one (§8a:207)."""
+    """A mistyped role must not silently become an unmapped one (§8a/mapping-config)."""
     root = _write(tmp_path, "mapping_version: '2026.01'\naccounts:\n  ingreso: '401-001'\n")
     with pytest.raises(InvalidMapping, match="not an AccountRole"):
         _provider(root).mapping_for(_CLIENT)
@@ -163,7 +169,8 @@ def test_unreadable_yaml_is_refused(tmp_path: Path) -> None:
 
 
 def test_the_mapping_is_the_clients_own_file(tmp_path: Path) -> None:
-    """§8:194: two clients' books never resolve a role through one another's accounts."""
+    """§8/idempotency-fingerprint: two clients' books never resolve a role through one another's
+    accounts."""
     _write(tmp_path, "mapping_version: '2026.01'\naccounts:\n  ingresos: '401-001'\n")
     _write(
         tmp_path,

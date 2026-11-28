@@ -1,27 +1,29 @@
 """M3 step 2: the journal model — role-typed legs, a proposed entry, its identity (sec 8).
 
-**A rule proposes; the `PostingEligibilityValidator` decides** (§8:158). These tests
-pin both halves of that sentence: what a rule *can* build (legs, totals, the
-`PostingFingerprint`) and what it cannot express at all — a `POSTED` state, a leg
-with two sides, a negative amount, an account number, or a mapping version.
+**A rule proposes; the `PostingEligibilityValidator` decides** (§8/posting-eligibility-gate).
+These tests pin both halves of that sentence: what a rule *can* build (legs, totals, the
+`PostingFingerprint`) and what it cannot express at all — a `POSTED` state, a leg with two sides,
+a negative amount, an account number, or a mapping version.
 
 Three of §8's invariants are structural here rather than checked later:
 
 - a leg is one side of the entry (`debe`/`haber`) with a strictly positive
   `NormalizedAmount`, so "a credit written as a negative debit" is unrepresentable;
-- `line_key` is non-empty and unique within its entry: §8:194 distinguishes the
+- `line_key` is non-empty and unique within its entry: §8/idempotency-fingerprint distinguishes the
   *lines of one entry* by it, and the empty key is reserved for the entry itself;
 - `mapping_version` is an argument to the fingerprint, never a field of the entry —
-  a rule targets `AccountRole`s and never sees the chart of accounts (§8:196);
-- `assumptions` records what a rule *presumed* rather than verified (§8:171) as
-  entry-level evidence — deliberately not a `line_key`, so promoting an assumption
-  later cannot change which facts were posted (§8:194).
+  a rule targets `AccountRole`s and never sees the chart of accounts
+  (§8/classification-account-role);
+- `assumptions` records what a rule *presumed* rather than verified (§8/assumed-pue) as
+  entry-level evidence — deliberately not a `line_key`, so promoting an assumption later cannot
+  change which facts were posted (§8/idempotency-fingerprint).
 
 What the ledger *writes down* goes through one codec (`encode_assumptions` /
-`decode_assumptions`, §8:171's persisted TEXT) and one aggregate
-(`JournalEntryRecord` / `JournalLineRecord`), so the invariant that a `POSTED` entry
-resolves every leg (§8:159) belongs to the record both stores accept — not to an adapter
-that could forget it.
+`decode_assumptions`, §8/assumed-pue's persisted TEXT) and one aggregate (`JournalEntryRecord` /
+`JournalLineRecord`), so the invariant that a `POSTED` entry resolves every leg
+(§8/posting-eligibility-gate) belongs to the record both stores accept — not to an adapter that
+could forget it.
+
 """
 
 from dataclasses import FrozenInstanceError, fields
@@ -91,13 +93,15 @@ def _entry(**overrides: object) -> ProposedJournalEntry:
 
 def test_the_posting_states_are_the_three_from_8_166() -> None:
     assert {state.value for state in PostingState} == {"proposed", "posted", "skipped"}
-    # §8:167: `NEEDS_REVIEW` is a *review condition* ("a PROPOSED entry the validator could
+    # §8/posting-state-vs-review-state: `NEEDS_REVIEW` is a *review condition* ("a PROPOSED entry
+    # the validator could
     # not post, or any entry carrying an open flag"), never a fourth posting state.
     assert not hasattr(PostingState, "NEEDS_REVIEW")
 
 
 def test_a_rule_builds_a_proposed_entry_and_cannot_express_a_posted_one() -> None:
-    """§8:158/§8:166: the state is derived, so no rule can hand itself `POSTED`."""
+    """§8/posting-eligibility-gate + §8/posting-state-vs-review-state: the state is derived, so
+    no rule can hand itself `POSTED`."""
     assert _entry().posting_state is PostingState.PROPOSED
     assert "posting_state" not in {field.name for field in fields(ProposedJournalEntry)}
 
@@ -127,25 +131,28 @@ def test_a_leg_refuses_a_non_positive_amount(amount: str) -> None:
 
 @pytest.mark.parametrize("amount", ("NaN", "sNaN", "Infinity", "-Infinity"))
 def test_a_leg_refuses_a_corrupt_amount(amount: str) -> None:
-    """§8:159/§12: a non-finite amount is a corrupt source value, not a posting."""
+    """§8/posting-eligibility-gate + §12: a non-finite amount is a corrupt source value, not a
+    posting."""
     with pytest.raises(ValueError, match="positive amount"):
         _line(amount=amount)
 
 
 def test_a_leg_refuses_an_empty_line_key() -> None:
-    """The empty key belongs to the entry: a leg using it would collide with §8:194's key."""
+    """The empty key belongs to the entry: a leg using it would collide with
+    §8/idempotency-fingerprint's key."""
     with pytest.raises(ValueError, match="line_key"):
         _line(line_key="")
 
 
 def test_the_opposite_side_is_the_reversal_side() -> None:
-    """§8:193: a compensating entry books the opposite sides of the original."""
+    """§8/fx-rate-port: a compensating entry books the opposite sides of the original."""
     assert LineSide.DEBE.opposite is LineSide.HABER
     assert LineSide.HABER.opposite is LineSide.DEBE
 
 
 def test_an_entry_refuses_two_legs_with_the_same_line_key() -> None:
-    """§8:194: `line_key` identifies a leg *within* its entry, so it cannot repeat."""
+    """§8/idempotency-fingerprint: `line_key` identifies a leg *within* its entry, so it cannot
+    repeat."""
     legs = (
         _line(line_key="iva", role=AccountRole.IVA_TRASLADADO_COBRADO),
         _line(line_key="iva"),
@@ -158,7 +165,8 @@ def test_an_entry_refuses_two_legs_with_the_same_line_key() -> None:
 
 
 def test_totals_are_exact_decimals_per_side() -> None:
-    """§8:158's gate is arithmetic on `Decimal`, never on a float that 'almost' balances."""
+    """§8/posting-eligibility-gate's gate is arithmetic on `Decimal`, never on a float that
+    'almost' balances."""
     entry = _entry(
         lines=(
             _line(line_key="subtotal", role=AccountRole.INGRESOS, amount="0.10"),
@@ -198,7 +206,8 @@ def test_an_entry_whose_sides_agree_is_balanced() -> None:
 
 
 def test_an_entry_without_legs_balances_arithmetically() -> None:
-    """§8a:204: 4.10/4.13 propose **zero lines** — their block is the flag, not a total."""
+    """§8a/payroll-withholding-drafts: 4.10/4.13 propose **zero lines** — their block is the
+    flag, not a total."""
     entry = _entry(lines=())
     assert entry.debe_total() == Decimal("0")
     assert entry.haber_total() == Decimal("0")
@@ -207,15 +216,16 @@ def test_an_entry_without_legs_balances_arithmetically() -> None:
 
 
 def test_the_entry_keeps_its_accounting_date() -> None:
-    """§8a:208: the CFDI date drives journal dating (and 4.15's cancellation period)."""
+    """§8a/assumed-pue-promotion: the CFDI date drives journal dating (and 4.15's cancellation
+    period)."""
     assert _entry().entry_date == date(2026, 1, 31)
 
 
-# --- accounting assumptions are evidence, not identity (§8:171) ---------------------
+# --- accounting assumptions are evidence, not identity (§8/assumed-pue) ---------------------
 
 
 def test_an_entry_records_an_assumption_beside_its_lines() -> None:
-    """§8:171: `ASSUMED_PUE` is evidence about the entry — never a leg of it."""
+    """§8/assumed-pue: `ASSUMED_PUE` is evidence about the entry — never a leg of it."""
     entry = _entry(assumptions=(AccountingAssumption.ASSUMED_PUE,))
     assert entry.assumptions == (AccountingAssumption.ASSUMED_PUE,)
     assert AccountingAssumption.ASSUMED_PUE == "assumed_pue"
@@ -228,7 +238,8 @@ def test_an_entry_without_assumptions_presumes_nothing() -> None:
 
 
 def test_an_assumption_never_redefines_line_identity() -> None:
-    """§8:194: the key is over structural `line_key`s, so evidence semantics cannot move it."""
+    """§8/idempotency-fingerprint: the key is over structural `line_key`s, so evidence semantics
+    cannot move it."""
     plain = _entry(assumptions=())
     assumed = _entry(assumptions=(AccountingAssumption.ASSUMED_PUE,))
     assert plain.line_fingerprints(MAPPING_VERSION) == assumed.line_fingerprints(MAPPING_VERSION)
@@ -240,7 +251,8 @@ def test_an_entry_refuses_the_same_assumption_twice() -> None:
         _entry(assumptions=(AccountingAssumption.ASSUMED_PUE, AccountingAssumption.ASSUMED_PUE))
 
 
-# --- PostingFingerprint (§8:194) ----------------------------------------------------
+# --- PostingFingerprint (§8/idempotency-fingerprint)
+# ----------------------------------------------------
 
 
 def test_the_entry_fingerprint_carries_all_six_fields_of_8_194() -> None:
@@ -272,7 +284,8 @@ def test_every_8_194_field_changes_the_key(overrides: dict[str, object]) -> None
 
 
 def test_the_mapping_version_changes_the_key() -> None:
-    """§8:194: a new mapping version is a different posting fact, never a silent rebuild."""
+    """§8/idempotency-fingerprint: a new mapping version is a different posting fact, never a
+    silent rebuild."""
     entry = _entry()
     assert entry.fingerprint("2026.02").canonical() != entry.fingerprint("2026.01").canonical()
 
@@ -286,14 +299,16 @@ def test_the_same_client_and_rule_reproduce_the_same_key() -> None:
 
 
 def test_the_two_managed_clients_get_different_keys() -> None:
-    """§8:194: the same CFDI UUID in two clients' folders is two postings, not one."""
+    """§8/idempotency-fingerprint: the same CFDI UUID in two clients' folders is two postings,
+    not one."""
     mine = _entry(contributor_rfc=RFC)
     theirs = _entry(contributor_rfc=OTHER_RFC)
     assert mine.fingerprint(MAPPING_VERSION) != theirs.fingerprint(MAPPING_VERSION)
 
 
 def test_every_line_has_its_own_key_under_the_entry_key() -> None:
-    """§8:194 carries `line_key`, so identity is per leg — and never the entry's own key."""
+    """§8/idempotency-fingerprint carries `line_key`, so identity is per leg — and never the
+    entry's own key."""
     entry = _entry(
         lines=(
             _line(line_key="total"),
@@ -321,17 +336,19 @@ def test_a_key_is_hashable_and_comparable() -> None:
 
 
 def test_an_entry_without_a_source_uuid_has_no_fingerprint() -> None:
-    """§8:158: `source_uuid` + `source_hash` are POSTED preconditions, so identity fails closed."""
+    """§8/posting-eligibility-gate: `source_uuid` + `source_hash` are POSTED preconditions, so
+    identity fails closed."""
     with pytest.raises(ValueError, match="source_uuid"):
         _entry(source_uuid=None).fingerprint(MAPPING_VERSION)
 
 
 def test_the_entry_never_carries_the_mapping_version() -> None:
-    """§8:196: rules are role-typed — the mapping version arrives with the resolution."""
+    """§8/classification-account-role: rules are role-typed — the mapping version arrives with
+    the resolution."""
     assert "mapping_version" not in {field.name for field in fields(ProposedJournalEntry)}
 
 
-# --- the persisted assumptions codec (§8:171) ----------------------------------------
+# --- the persisted assumptions codec (§8/assumed-pue) ----------------------------------------
 
 
 @pytest.mark.parametrize("assumption", list(AccountingAssumption))
@@ -372,7 +389,7 @@ def test_the_codec_is_deterministic() -> None:
     ],
 )
 def test_the_codec_refuses_anything_that_is_not_a_json_array(text: str) -> None:
-    """§8:171: the column is `[]` or an array of words — a shorter read would be a guess."""
+    """§8/assumed-pue: the column is `[]` or an array of words — a shorter read would be a guess."""
     with pytest.raises(ValueError, match="assumptions"):
         decode_assumptions(text)
 
@@ -384,7 +401,8 @@ def test_the_codec_refuses_an_unknown_assumption_word() -> None:
 
 
 def test_the_codec_refuses_a_non_string_element() -> None:
-    """A code — `1`, `true` — is not a word: §8:171's vocabulary is the enum's, not a number."""
+    """A code — `1`, `true` — is not a word: §8/assumed-pue's vocabulary is the enum's, not a
+    number."""
     with pytest.raises(ValueError, match="are words"):
         decode_assumptions("[1]")
 
@@ -395,7 +413,8 @@ def test_the_codec_refuses_the_same_assumption_twice() -> None:
         decode_assumptions('["assumed_pue", "assumed_pue"]')
 
 
-# --- the record a store accepts: one posting, written once (§8:166) ------------------
+# --- the record a store accepts: one posting, written once (§8/posting-state-vs-review-state)
+# ------------------
 
 
 def _record_line(
@@ -440,7 +459,8 @@ def _record(
 
 
 def test_a_record_keeps_the_key_and_every_version_of_its_decision() -> None:
-    """§8:194/§8:159: the key and the versions that shaped the posting travel with it."""
+    """§8/idempotency-fingerprint + §8/posting-eligibility-gate: the key and the versions that
+    shaped the posting travel with it."""
     record = _record(assumptions=(AccountingAssumption.ASSUMED_PUE,))
     assert record.entry_key == _entry().fingerprint(MAPPING_VERSION).canonical()
     assert (record.rule_id, record.rule_version) == (RULE_ID, RULE_VERSION)
@@ -451,11 +471,13 @@ def test_a_record_keeps_the_key_and_every_version_of_its_decision() -> None:
 
 
 def test_a_posted_record_resolves_every_leg() -> None:
-    """§8:159/§8a:207: `POSTED` means the mapping resolved the entry — so no leg is NULL.
+    """§8/posting-eligibility-gate + §8a/mapping-config: `POSTED` means the mapping resolved the
+    entry — so no leg is NULL.
 
-    The refusal is an *internal* contradiction, not a review case: the validator never
-    produces such a decision, so building the record is already a writer bug. Refusing it
-    here is what makes the rule unbypassable — both stores accept only this aggregate.
+    The refusal is an *internal* contradiction, not a review case: the validator never produces
+    such a decision, so building the record is already a writer bug. Refusing it here is what
+    makes the rule unbypassable — both stores accept only this aggregate.
+
     """
     with pytest.raises(ValueError, match="resolves every leg"):
         _record(
@@ -465,24 +487,28 @@ def test_a_posted_record_resolves_every_leg() -> None:
 
 
 def test_a_posted_record_needs_at_least_one_leg() -> None:
-    """§8:159: `POSTED` is "the entry it posted, with its legs" — a word without a fact."""
+    """§8/posting-eligibility-gate: `POSTED` is "the entry it posted, with its legs" — a word
+    without a fact."""
     with pytest.raises(ValueError, match="with its legs"):
         _record(posting_state=PostingState.POSTED, lines=())
 
 
 def test_a_proposed_record_keeps_the_leg_it_could_not_resolve() -> None:
-    """§8:167: a refusal is auditable evidence — the unmapped role is stored as ``None``.
+    """§8/posting-state-vs-review-state: a refusal is auditable evidence — the unmapped role is
+    stored as ``None``.
 
-    `None` is the *truthful* value ("no account was chosen"), and that is exactly why a
-    `POSTED` record may not contain it: one field carries both "not resolved yet" and the
-    absence of a resolution, and only the posting state says which one is meant.
+    `None` is the *truthful* value ("no account was chosen"), and that is exactly why a `POSTED`
+    record may not contain it: one field carries both "not resolved yet" and the absence of a
+    resolution, and only the posting state says which one is meant.
+
     """
     record = _record(posting_state=PostingState.PROPOSED, lines=(_record_line(account=None),))
     assert record.lines[0].resolved_account is None
 
 
 def test_a_skipped_record_carries_no_legs() -> None:
-    """§8:161: a skip posts nothing, so a leg on it would be a posting by another name."""
+    """§8/skipped-vs-needs-review: a skip posts nothing, so a leg on it would be a posting by
+    another name."""
     assert _record(posting_state=PostingState.SKIPPED, lines=()).lines == ()
     with pytest.raises(ValueError, match="carries no legs"):
         _record(posting_state=PostingState.SKIPPED)
@@ -500,13 +526,15 @@ def test_a_skipped_record_carries_no_legs() -> None:
     ],
 )
 def test_a_record_refuses_a_blank_identity_field(overrides: dict[str, object]) -> None:
-    """§8:159/§8:194: the key and the versions that shaped it are not optional prose."""
+    """§8/posting-eligibility-gate + §8/idempotency-fingerprint: the key and the versions that
+    shaped it are not optional prose."""
     with pytest.raises(ValueError):
         _record(**overrides)
 
 
 def test_a_record_refuses_two_legs_at_one_position_or_under_one_key() -> None:
-    """A leg is identified by its `line_key` (§8:194) and sits at exactly one position."""
+    """A leg is identified by its `line_key` (§8/idempotency-fingerprint) and sits at exactly
+    one position."""
     with pytest.raises(ValueError, match="line_key"):
         _record(lines=(_record_line(), _record_line(ordinal=1)))
     with pytest.raises(ValueError, match="one position"):
@@ -514,7 +542,7 @@ def test_a_record_refuses_two_legs_at_one_position_or_under_one_key() -> None:
 
 
 def test_a_record_refuses_the_same_assumption_twice() -> None:
-    """As on the entry: stating one assumption twice adds nothing (§8:171)."""
+    """As on the entry: stating one assumption twice adds nothing (§8/assumed-pue)."""
     with pytest.raises(ValueError, match="twice"):
         _record(assumptions=(AccountingAssumption.ASSUMED_PUE,) * 2)
 
@@ -528,13 +556,15 @@ def test_a_record_refuses_the_same_assumption_twice() -> None:
     ],
 )
 def test_a_record_line_refuses_an_impossible_leg(line_kwargs: dict[str, object]) -> None:
-    """A blank account is not a resolution: §8a:207 answers with an account or with `None`."""
+    """A blank account is not a resolution: §8a/mapping-config answers with an account or with
+    `None`."""
     with pytest.raises(ValueError):
         _record_line(**line_kwargs)
 
 
 def test_the_record_is_frozen_because_a_posting_is_written_once() -> None:
-    """§8:166: an assigned posting state is not a field anyone may assign again."""
+    """§8/posting-state-vs-review-state: an assigned posting state is not a field anyone may
+    assign again."""
     record = _record()
     with pytest.raises(FrozenInstanceError):
         record.posting_state = PostingState.PROPOSED  # type: ignore[misc]

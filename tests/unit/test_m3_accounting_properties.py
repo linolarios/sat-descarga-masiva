@@ -7,11 +7,12 @@ arithmetic:
 - **P1** — a `POSTED` entry balances, and every leg it carries is a positive, finite `Decimal`;
 - **P2** — an ineligible fiscal state never silently produces the ordinary `POSTED` fact;
 - **P3** — the `I` family (4.1–4.4) conserves debits, credits, base and IVA, with the roles and
-  sides §8:179–182 approves;
+  sides §8/rules-4-1-to-4-4 approves;
 - **P4/P5** — a REP's own arithmetic (`Σ ImpPagado == Pago.Monto`, `ImpSaldoAnt − ImpPagado ==
   ImpSaldoInsoluto`) is what the accounting consumes, and an incoherent one never posts;
 - **P6** — no monetary scalar becomes a `float`, and the one serializer round-trips exactly;
-- **P7** — the valuation evidence a posting records is the one its currency requires (§8a:231).
+- **P7** — the valuation evidence a posting records is the one its currency requires
+  (§8a/fx-valuation-evidence).
 
 Two things this module deliberately does **not** do. It never asserts that a given input *must*
 post — a property is an implication (`POSTED ⇒ …`), so a refusal is always a pass. And it never
@@ -20,6 +21,7 @@ property is wrong, and that is reported, not papered over.
 
 Production is not touched by this module. The generation is exact (`Decimal` cents, no `float`
 anywhere), so shrinking yields a readable counterexample rather than a rounding artefact.
+
 """
 
 from __future__ import annotations
@@ -74,7 +76,7 @@ from sat_descarga_masiva.domain.policy.money import (
 from sat_descarga_masiva.fiscal.parse import build_fiscal_document
 
 #: The client whose books every document is booked into — emisor when emitted, receptor when
-#: received, because §8:194 keys a posting by the client as well as the source.
+#: received, because §8/idempotency-fingerprint keys a posting by the client as well as the source.
 CONTRIBUTOR = Rfc("AAA010101AAA")
 COUNTERPARTY = Rfc("BBB010101BBB")
 SOURCE_UUID = Uuid("4E80345D-917F-40BB-A98F-4A73939353C5")
@@ -105,7 +107,8 @@ _ACCOUNTS = {
     AccountRole.PAGOS_NO_APLICADOS: "102-098",
 }
 
-#: §8:179–182's approved shape, stated as the roles each row must produce. Written out rather than
+#: §8/rules-4-1-to-4-4's approved shape, stated as the roles each row must produce. Written
+#: out rather than
 #: read from `POSTING_RULES`: a property pins the *approved semantics*, not whatever the registry's
 #: internal metadata happens to say today.
 _EMITTED_BASE_ROLE = AccountRole.INGRESOS
@@ -119,7 +122,7 @@ _IVA_ROLE = {
 _CLASSIFIED_ROWS = frozenset({"4.3", "4.4"})
 _ORDINARY_RULE_IDS = frozenset({"4.1", "4.2", "4.3", "4.4"})
 
-#: The national currency §8:193 books without a valuation decision.
+#: The national currency §8/fx-rate-port books without a valuation decision.
 _NATIONAL = "MXN"
 
 _MONEY = MoneyPolicy()
@@ -213,7 +216,8 @@ def _income_document(
     )
     parsed = build_fiscal_document(raw, SOURCE_HASH)
     assert parsed.document is not None
-    # §8:159 — only a *resolved* vigente source can post; the parse's own default is UNKNOWN.
+    # §8/posting-eligibility-gate — only a *resolved* vigente source can post; the parse's own
+    # default is UNKNOWN.
     return replace(parsed.document, status=status)
 
 
@@ -224,7 +228,7 @@ def _incomes(
     currencies: st.SearchStrategy[str] | None = None,
     statuses: st.SearchStrategy[FiscalDocumentStatus] | None = None,
 ) -> _Income:
-    """A coherent `I` document drawn from the 4.1–4.4 family (§8:179–182).
+    """A coherent `I` document drawn from the 4.1–4.4 family (§8/rules-4-1-to-4-4).
 
     Restricted to `Tipo = I` with both perspectives and both payment methods: this *is* the
     4.1–4.4 family, so a `Tipo = E` example is never generated merely to fall through. Discounts
@@ -263,7 +267,8 @@ def _incomes(
         contributor_rfc=CONTRIBUTOR,
         document=document,
         perspective=perspective,
-        # §8a:207 — the receiving rows read the client's classification; the emitting ones need
+        # §8a/mapping-config — the receiving rows read the client's classification; the emitting
+        # ones need
         # none. Supplied for both so one generator covers the whole family.
         classification=classification,
     )
@@ -277,7 +282,8 @@ def _incomes(
 
 @dataclass(frozen=True)
 class _Outcome:
-    """What the rule answered and what the gate returned, in that order (§8:161/173/226).
+    """What the rule answered and what the gate returned, in that order
+    (§8/rule-contract + §8/posting-eligibility-gate).
 
     ``proposal`` is kept as the rule wrote it — an entry, a skip or a refusal — because several
     properties need to distinguish "no entry was proposed" from "an entry was proposed and
@@ -294,7 +300,7 @@ class _Outcome:
 
 
 def _run(context: PostingContext) -> _Outcome:
-    """The production sequence for one document: propose → value → decide (§8a:226).
+    """The production sequence for one document: propose → value → decide (§8a/fx-resolution).
 
     The conversion is resolved only for a `ProposedJournalEntry`, exactly as
     `ExecuteAccountingUseCase.execute` does, so a property measures the path production takes and
@@ -321,7 +327,7 @@ def _flag_types(decision: PostingDecision) -> set[ReviewFlagType]:
     return {flag.flag_type for flag in decision.review_flags}
 
 
-# --- the source: a REP built the way a payment complemento states it (§8:192) -----------------
+# --- the source: a REP built the way a payment complemento states it (§8/rep-4-5) -----------------
 
 
 def _rep_traslado(base: Decimal, iva: Decimal) -> RawTrasladoDR:
@@ -374,7 +380,7 @@ def _rep_document(
 
 @st.composite
 def _reps(draw: st.DrawFn) -> _Rep:
-    """A REP whose *own* arithmetic is drawn, coherent or not (§8:192).
+    """A REP whose *own* arithmetic is drawn, coherent or not (§8/rep-4-5).
 
     Two independent defects are generated, because they are two different sentences in the rule:
     the payment's total may disagree with what it applied (`P4`), and one related document's
@@ -427,7 +433,7 @@ def _reps(draw: st.DrawFn) -> _Rep:
         contributor_rfc=CONTRIBUTOR,
         document=document,
         perspective=perspective,
-        # §8:192 — the ledger, not the rule, decides whether an original was posted. Both
+        # §8/rep-4-5 — the ledger, not the rule, decides whether an original was posted. Both
         # documents are booked, so the settled path is the one these properties measure.
         posted_source_uuids=frozenset(PAID_UUIDS[:count]),
     )
@@ -441,22 +447,27 @@ def _reps(draw: st.DrawFn) -> _Rep:
     )
 
 
-# --- P1: a posted entry is balanced, in positive finite Decimals (§8:158/159) ----------------
+# --- P1: a posted entry is balanced, in positive finite Decimals (§8/posting-eligibility-gate)
+# ----------------
 
 
 @given(_incomes())
 @_PROPERTY
 def test_p1_a_posted_entry_balances_in_positive_finite_decimals(income: _Income) -> None:
-    """§8:158/§12: whatever the source states, what posts balances — and never as a float.
+    """§8/posting-eligibility-gate + §12: whatever the source states, what posts balances —
+    and never as a float.
 
     An implication only: a refusal is a pass. The amounts are checked for their *strict* type
     because §4 bans `float` in fiscal/accounting code, and a `Decimal` that merely compares equal
     would not prove that.
+
     """
     decision = _decide(income.context)
 
     if decision.posting_state is not PostingState.POSTED:
-        assert decision.review_flags, "a PROPOSED decision always carries a reason (§8:167)"
+        assert decision.review_flags, (
+            "a PROPOSED decision always carries a reason (§8/posting-state-vs-review-state)"
+        )
         return
 
     assert decision.entry is not None
@@ -476,7 +487,8 @@ def test_p1_a_posted_entry_balances_in_positive_finite_decimals(income: _Income)
         assert line.line_key
 
 
-# --- P2: an ineligible fiscal state never silently posts (§8:159/194) ------------------------
+# --- P2: an ineligible fiscal state never silently posts (§8/posting-eligibility-gate +
+# §8/idempotency-fingerprint) ------------------------
 
 
 @given(
@@ -494,12 +506,14 @@ def test_p1_a_posted_entry_balances_in_positive_finite_decimals(income: _Income)
 def test_p2_an_ineligible_fiscal_state_never_produces_the_ordinary_posting(
     income: _Income,
 ) -> None:
-    """§8:159/194: the ordinary fact is reachable only from a resolved *vigente* source.
+    """§8/posting-eligibility-gate + §8/cancellation-temporal: the ordinary fact is reachable only
+    from a resolved *vigente* source.
 
-    A cancelled source answers through §8:194's own rows (4.15a skip, 4.15b reversal) and never
-    by quietly re-booking the shape row; an unresolved one waits for the metadata join. The
-    exhaustive field-by-field immutability of a historical record stays with the 4.15 tests —
-    this property states the state-to-verdict implication and nothing more.
+    A cancelled source answers through §8/cancellation-temporal's own rows (4.15a skip, 4.15b
+    reversal) and never by quietly re-booking the shape row; an unresolved one waits for the
+    metadata join. The exhaustive field-by-field immutability of a historical record stays with
+    the 4.15 tests — this property states the state-to-verdict implication and nothing more.
+
     """
     decision = _decide(income.context)
     status = income.document.status
@@ -519,17 +533,19 @@ def test_p2_an_ineligible_fiscal_state_never_produces_the_ordinary_posting(
         assert decision.review_flags
 
 
-# --- P3: the I family conserves debits, credits, base and IVA (§8:179–182) -------------------
+# --- P3: the I family conserves debits, credits, base and IVA (§8/rules-4-1-to-4-4)
+# -------------------
 
 
 @given(_incomes())
 @_PROPERTY
 def test_p3_a_posted_income_conserves_its_debits_credits_base_and_iva(income: _Income) -> None:
-    """§8:179–182: both sides carry the document's total, the base is net of the discount, and
-    the IVA is the document's own traslados.
+    """§8/rules-4-1-to-4-4: both sides carry the document's total, the base is net of the
+    discount, and the IVA is the document's own traslados.
 
     `Σ Debe == Σ Haber == Total` is the conservation the approved shape guarantees — and it is
     *each* side, not the sum of all legs, which would only be true of a single-entry entry.
+
     """
     decision = _decide(income.context)
 
@@ -543,7 +559,8 @@ def test_p3_a_posted_income_conserves_its_debits_credits_base_and_iva(income: _I
     assert entry.debe_total() == total.amount
     assert entry.haber_total() == total.amount
 
-    # §8:175/191 + §8a:204: `base = SubTotal − Descuento`, on the side the row approves.
+    # §8/base-subtotal-minus-discount + §8/discounts + §8a/discount-policy-net: `base = SubTotal −
+    # Descuento`, on the side the row approves.
     base_side = LineSide.HABER if entry.rule_id in {"4.1", "4.2"} else LineSide.DEBE
     base_role = income.base_role if entry.rule_id in _CLASSIFIED_ROWS else _EMITTED_BASE_ROLE
     base_legs = [line for line in entry.lines if line.account_role is base_role]
@@ -553,7 +570,7 @@ def test_p3_a_posted_income_conserves_its_debits_credits_base_and_iva(income: _I
 
     iva_legs = [line for line in entry.lines if line.account_role is _IVA_ROLE[entry.rule_id]]
     if income.iva == 0:
-        # §8:179/181: an exempt document gets no IVA leg — a zero leg is not a leg.
+        # §8/rule-4-1 + §8/rule-4-3: an exempt document gets no IVA leg — a zero leg is not a leg.
         assert iva_legs == []
     else:
         assert len(iva_legs) == 1
@@ -562,7 +579,7 @@ def test_p3_a_posted_income_conserves_its_debits_credits_base_and_iva(income: _I
 
 
 def test_a_discounted_income_books_the_net_base() -> None:
-    """§8a:204: a non-zero `Descuento` is deducted before the base is booked.
+    """§8a/discount-policy-net: a non-zero `Descuento` is deducted before the base is booked.
 
     Pinned as a worked example as well as generated, because a property whose discount happened
     to shrink to zero would never have exercised the subtraction at all.
@@ -591,13 +608,13 @@ def test_a_discounted_income_books_the_net_base() -> None:
     assert decision.entry.haber_total() == Decimal("870.00")
 
 
-# --- P4: a REP consumes exactly what the payment applied (§8:192) ----------------------------
+# --- P4: a REP consumes exactly what the payment applied (§8/rep-4-5) ----------------------------
 
 
 @given(_reps())
 @_PROPERTY
 def test_p4_a_posted_rep_consumes_exactly_what_the_payment_applied(rep: _Rep) -> None:
-    """§8:192: `Σ ImpPagado == Pago.Monto`, and the ledger books that sum — never more.
+    """§8/rep-4-5: `Σ ImpPagado == Pago.Monto`, and the ledger books that sum — never more.
 
     The payment's own arithmetic is checked from both ends: an incoherent `Monto` is refused whole
     (`REP_INVARIANT_VIOLATION`, so nothing posts), and a coherent one is what the cash legs add up
@@ -625,13 +642,13 @@ def test_p4_a_posted_rep_consumes_exactly_what_the_payment_applied(rep: _Rep) ->
     assert entry.debe_total() == entry.haber_total()
 
 
-# --- P5: a REP's balance equation is the source's own arithmetic (§8:192) --------------------
+# --- P5: a REP's balance equation is the source's own arithmetic (§8/rep-4-5) --------------------
 
 
 @given(_reps())
 @_PROPERTY
 def test_p5_a_posted_rep_respects_the_related_documents_balance_equation(rep: _Rep) -> None:
-    """§8:192: `ImpSaldoAnt − ImpPagado == ImpSaldoInsoluto`, or nothing posts.
+    """§8/rep-4-5: `ImpSaldoAnt − ImpPagado == ImpSaldoInsoluto`, or nothing posts.
 
     A document whose three balances do not reconcile is refused whole — the engine does not
     complete the arithmetic for it. When they do reconcile, every money leg states exactly the
@@ -697,12 +714,14 @@ def test_p6_a_decision_and_its_record_keep_every_monetary_scalar_a_decimal(
     for persisted in record.lines:
         assert type(persisted.amount.amount) is Decimal
         assert persisted.amount.amount == amount_from_text(amount_as_text(persisted.amount)).amount
-    # §8a:231 — the evidence is either wholly absent or wholly present, never half-recorded.
+    # §8a/fx-valuation-evidence — the evidence is either wholly absent or wholly present, never
+    # half-recorded.
     evidence = (record.valuation_date, record.valuation_source, record.valuation_rate)
     assert evidence == (None, None, None) or all(item is not None for item in evidence)
 
 
-# --- P7: the evidence a posting records is the one its currency needs (§8a:226/231) --------
+# --- P7: the evidence a posting records is the one its currency needs (§8a/fx-resolution +
+# §8a/fx-valuation-evidence) --------
 
 
 @given(_incomes(currencies=st.sampled_from([_NATIONAL, "USD", "CAD"])))
@@ -710,7 +729,8 @@ def test_p6_a_decision_and_its_record_keep_every_monetary_scalar_a_decimal(
 def test_p7_a_posted_entry_records_exactly_the_valuation_its_currency_needs(
     income: _Income,
 ) -> None:
-    """§8:193/§8a:231: `MXN` records no valuation; anything else records the one that posted it.
+    """§8/fx-rate-port + §8a/fx-valuation-evidence: `MXN` records no valuation; anything else
+    records the one that posted it.
 
     This is the property that decides whether "an `MXN` posting carrying valuation evidence" is
     reachable through the production sequence: `value_entry` is asked first, exactly as the use
@@ -719,6 +739,7 @@ def test_p7_a_posted_entry_records_exactly_the_valuation_its_currency_needs(
     For a converted posting the pesos are re-derived from the **proposal's own amounts** through
     `MoneyPolicy` — the same policy the conversion used — rather than by repeating the rounding
     rule here, so the assertion cannot drift from the implementation it is checking.
+
     """
     outcome = _run(income.context)
     decision = outcome.decision
@@ -728,7 +749,9 @@ def test_p7_a_posted_entry_records_exactly_the_valuation_its_currency_needs(
 
     document = income.document
     record = decision.to_record(recorded_at=RECORDED_AT)
-    assert document.fecha == FECHA, "the valuation date is the document's own Fecha (§8a:231)"
+    assert document.fecha == FECHA, (
+        "the valuation date is the document's own Fecha (§8a/fx-valuation-evidence)"
+    )
 
     if document.moneda.strip().upper() == _NATIONAL:
         assert decision.valuation is None

@@ -1,9 +1,9 @@
-"""M3 step 4d: rule 4.2 — an issued PPD income comprobante (§8:180).
+"""M3 step 4d: rule 4.2 — an issued PPD income comprobante (§8/rule-4-2).
 
 §8's second row, and the mirror of 4.1 with one difference that matters: nothing is presumed
 paid. The receivable lands on `CLIENTES` (not the clearing account), the IVA is the *not yet
 collected* kind (`IVA_TRASLADADO_NO_COBRADO`), and the entry carries **no** `ASSUMED_PUE`
-(§8:171/§8a:208) — a PPD comprobante is not payment evidence at all.
+(§8/assumed-pue + §8a/assumed-pue-promotion) — a PPD comprobante is not payment evidence at all.
 
 The calculation is 4.1's, so these tests focus where 4.2 differs: which account the money lands
 on, which IVA role it books, that the PUE row cannot claim a PPD document (and vice versa), and
@@ -114,7 +114,7 @@ def _flag_types(review: ReviewRequest) -> list[ReviewFlagType]:
 
 
 def test_rule_4_2_posts_the_issued_ppd_comprobante() -> None:
-    """§8:180: `DR Clientes=Total · CR Ingresos=base · CR IVA Trasl. No Cobrado=IVA`."""
+    """§8/rule-4-2: `DR Clientes=Total · CR Ingresos=base · CR IVA Trasl. No Cobrado=IVA`."""
     document = _document()
     entry = _posted(rule_4_2(_context(document)))
     assert _legs(entry) == [
@@ -129,7 +129,8 @@ def test_rule_4_2_posts_the_issued_ppd_comprobante() -> None:
 
 
 def test_a_ppd_entry_presumes_no_payment() -> None:
-    """§8:171/§8a:208: `ASSUMED_PUE` belongs to a PUE comprobante — a PPD one assumes nothing."""
+    """§8/assumed-pue + §8a/assumed-pue-promotion: `ASSUMED_PUE` belongs to a PUE comprobante —
+    a PPD one assumes nothing."""
     entry = _posted(rule_4_2(_context()))
     assert entry.assumptions == ()
     assert AccountingAssumption.ASSUMED_PUE not in entry.assumptions
@@ -138,7 +139,8 @@ def test_a_ppd_entry_presumes_no_payment() -> None:
 
 
 def test_rule_4_2_shares_the_base_calculation() -> None:
-    """§8:175/191 + §8a:204: the two rows differ in where the money lands, not in the base."""
+    """§8/base-subtotal-minus-discount + §8/discounts + §8a/discount-policy-net: the two rows
+    differ in where the money lands, not in the base."""
     document = _document(
         subtotal="200.00",
         descuento="20.00",
@@ -157,7 +159,8 @@ def test_rule_4_2_shares_the_base_calculation() -> None:
 
 
 def test_the_entry_carries_the_documents_own_provenance() -> None:
-    """§8:169/194 + §8a:209: contributor, source, date — a posting is reproducible, not guessed."""
+    """§8/ledger-fact-invariant + §8/idempotency-fingerprint + §8a/fiscal-document-fecha:
+    contributor, source, date — a posting is reproducible, not guessed."""
     document = _document()
     entry = _posted(rule_4_2(_context(document)))
     assert entry.contributor_rfc == document.emisor_rfc
@@ -170,7 +173,8 @@ def test_the_entry_carries_the_documents_own_provenance() -> None:
 
 
 def test_a_pue_comprobante_is_not_rule_4_2s() -> None:
-    """The other direction of 4.1's guard: neither row may claim the other's method (§8:179/180)."""
+    """The other direction of 4.1's guard: neither row may claim the other's method (§8/rule-4-1
+    + §8/rule-4-2)."""
     refusal = _refused(rule_4_2(_context(_document(metodo_pago="PUE"))))
     assert _flag_types(refusal) == [ReviewFlagType.UNSUPPORTED_RULE]
 
@@ -194,8 +198,9 @@ def test_a_total_that_disagrees_with_the_documents_arithmetic_is_reviewed() -> N
 def test_the_ppd_document_posts_end_to_end() -> None:
     """Fixture-free but full: source facts → fiscal model → rule → validator → `POSTED`.
 
-    §8:159 needs a *resolved* source state, so the document is stamped `VIGENTE` as the
-    metadata join would (§8:194).
+    §8/posting-eligibility-gate needs a *resolved* source state, so the document is stamped
+    `VIGENTE` as the metadata join would (§8/idempotency-fingerprint).
+
     """
     context = _context(replace(_document(), status=FiscalDocumentStatus.VIGENTE))
     decision = PostingEligibilityValidator(
