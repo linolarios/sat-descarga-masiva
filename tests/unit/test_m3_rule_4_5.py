@@ -97,9 +97,14 @@ def _traslado_dr(
     impuesto: str = "002",
     tipo_factor: str = "Tasa",
     base: str = "100.00",
+    tasa: str | None = "0.16",
 ) -> RawTrasladoDR:
     return RawTrasladoDR(
-        base_dr=base, impuesto_dr=impuesto, tipo_factor_dr=tipo_factor, importe_dr=importe
+        base_dr=base,
+        impuesto_dr=impuesto,
+        tipo_factor_dr=tipo_factor,
+        tasa_o_cuota_dr=tasa,
+        importe_dr=importe,
     )
 
 
@@ -435,7 +440,7 @@ def test_the_iva_is_the_sum_of_every_iva_traslado_not_the_first() -> None:
                         _docto(
                             impuestos_dr=_impuestos_dr(
                                 _traslado_dr("16.00", base="100.00"),
-                                _traslado_dr("8.00", base="100.00"),
+                                _traslado_dr("8.00", base="100.00", tasa="0.08"),
                             )
                         ),
                     ),
@@ -463,7 +468,7 @@ def test_an_exempt_traslado_contributes_nothing() -> None:
                     doctos_relacionados=(
                         _docto(
                             impuestos_dr=_impuestos_dr(
-                                _traslado_dr(None, tipo_factor="Exento"),
+                                _traslado_dr(None, tipo_factor="Exento", tasa=None),
                                 _traslado_dr("16.00"),
                             )
                         ),
@@ -490,7 +495,9 @@ def test_zero_iva_proposes_no_reclassification_legs() -> None:
                     monto="116.00",
                     doctos_relacionados=(
                         _docto(
-                            impuestos_dr=_impuestos_dr(_traslado_dr(None, tipo_factor="Exento"))
+                            impuestos_dr=_impuestos_dr(
+                                _traslado_dr(None, tipo_factor="Exento", tasa=None)
+                            )
                         ),
                     ),
                 ),

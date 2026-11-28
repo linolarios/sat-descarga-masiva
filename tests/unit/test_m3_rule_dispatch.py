@@ -72,7 +72,7 @@ def _document(
         receptor_rfc=RECEPTOR,
         conceptos=(),
         impuestos=Impuestos(
-            traslados=(Traslado("002", "Tasa", Decimal("0.16"), _money("16.00")),),
+            traslados=(Traslado("002", "Tasa", Decimal("0.16"), _money("16.00"), "100.00"),),
             total_traslados=_money("16.00"),
         ),
         total=_money("116.00"),

@@ -35,6 +35,10 @@ class Concepto:
     valor_unitario: NormalizedAmount
     importe: NormalizedAmount
     descuento: NormalizedAmount | None = None
+    #: The concept's own tax facts, or `None` when it states none (`ObjetoImp=01`). This is
+    #: the node the SAT `Base × TasaOCuota ↔ Importe` interval is validated on; the header's
+    #: `Impuestos` is the comprobante *summary*, a different node with a different rule.
+    impuestos: Impuestos | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +47,12 @@ class Traslado:
     tipo_factor: str
     tasa_o_cuota: Decimal | None
     importe: NormalizedAmount | None
+    #: `Base`/`Importe` exactly as the XML spelled them. The SAT technical rule bounds
+    #: `Importe` with an interval derived from how many decimals the source wrote for
+    #: `Base`, which a `NormalizedAmount` cannot answer (`100.00` and `100.0000` normalize
+    #: alike). Accounting keeps reading the normalized fields.
+    base_text: str | None = None
+    importe_text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +91,10 @@ class TrasladoDR:
     tipo_factor_dr: str
     tasa_o_cuota_dr: Decimal | None = None
     importe_dr: NormalizedAmount | None = None
+    #: `BaseDR`/`ImporteDR` exactly as the XML spelled them -- the same SAT interval reads
+    #: the REP side, so the source decimal count must survive here too.
+    base_dr_text: str | None = None
+    importe_dr_text: str | None = None
 
 
 @dataclass(frozen=True)

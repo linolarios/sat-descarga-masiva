@@ -119,7 +119,8 @@ def _document(
         receptor_rfc=CONTRIBUTOR.value,
         conceptos=(),
         impuestos=RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),), total_traslados="16.00"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
+            total_traslados="16.00",
         ),
         total="116.00",
         uuid=UUID.value,

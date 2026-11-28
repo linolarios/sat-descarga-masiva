@@ -70,7 +70,7 @@ def _raw(**overrides: object) -> RawCfd:
         receptor_rfc="BBB010101BBB",
         conceptos=(RawConcepto("01010101", "1", "100.00", "100.00", None),),
         impuestos=RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),),
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
             retenciones=(),
             total_traslados="16.00",
             total_retenciones=None,

@@ -150,7 +150,8 @@ def _raw(**overrides: object) -> RawCfd:
         "receptor_rfc": CLIENT.value,
         "conceptos": (RawConcepto(GASTO, "1", "100.00", "100.00", None),),
         "impuestos": RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),), total_traslados="16.00"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
+            total_traslados="16.00",
         ),
         "total": "116.00",
         "uuid": TFD_UUID.value,
@@ -201,6 +202,7 @@ def _rep_raw(**overrides: object) -> RawCfd:
                                         base_dr="100.00",
                                         impuesto_dr="002",
                                         tipo_factor_dr="Tasa",
+                                        tasa_o_cuota_dr="0.16",
                                         importe_dr="16.00",
                                     ),
                                 )

@@ -64,7 +64,8 @@ def _raw(**overrides: object) -> RawCfd:
         "receptor_rfc": RECEPTOR.value,
         "conceptos": (RawConcepto("01010101", "1", "100.00", "100.00", None),),
         "impuestos": RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),), total_traslados="16.00"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
+            total_traslados="16.00",
         ),
         "total": "116.00",
         "uuid": "223E4567-E89B-12D3-A456-426614174000",
@@ -142,7 +143,8 @@ def test_rule_4_2_shares_the_base_calculation() -> None:
         subtotal="200.00",
         descuento="20.00",
         impuestos=RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "28.80"),), total_traslados="28.80"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "28.80", "180.00"),),
+            total_traslados="28.80",
         ),
         total="208.80",
     )

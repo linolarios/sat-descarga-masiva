@@ -99,11 +99,14 @@ RULE_4_3 = "4.3"
 RULE_4_4 = "4.4"
 
 #: Bumped only when the rule's *decision* changes: §8:194 keys the posting by it, so a historical
-#: entry stays explainable against the rule version that produced it.
-RULE_4_1_VERSION = "1"
-RULE_4_2_VERSION = "1"
-RULE_4_3_VERSION = "1"
-RULE_4_4_VERSION = "1"
+#: entry stays explainable against the rule version that produced it. ``2`` is T4c's tax-source
+#: validation: a traslado whose `TipoFactor` is out of vocabulary, whose `Base`/`TasaOCuota`/
+#: `Importe` is missing or corrupt, or whose concept-level arithmetic contradicts its own rate is
+#: now refused, where version ``1`` booked whatever `Importe` stated.
+RULE_4_1_VERSION = "2"
+RULE_4_2_VERSION = "2"
+RULE_4_3_VERSION = "2"
+RULE_4_4_VERSION = "2"
 
 
 #: What a rule (and the selector below) may answer with (§8:173). Declared in `contract.py`,

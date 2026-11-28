@@ -81,7 +81,7 @@ def _raw(*, issued: bool, **overrides: object) -> RawCfd:
         "receptor_rfc": COUNTERPARTY.value if issued else CONTRIBUTOR.value,
         "conceptos": (RawConcepto(_GASTO, "1", "100.00", "100.00", None),),
         "impuestos": RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),),
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
             retenciones=(RETENCION_IVA, RETENCION_ISR),
             total_traslados="16.00",
             total_retenciones="20.67",
@@ -202,7 +202,7 @@ def test_the_flag_is_scoped_to_a_credit_note_that_retenes_iva() -> None:
     assert unbookable_tax(income).flag_type is ReviewFlagType.UNSUPPORTED_RULE
     # ISR alone is not the retained-IVA condition: no ruling exists, so no new word.
     isr_only = RawImpuestos(
-        traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),),
+        traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
         retenciones=(RETENCION_ISR,),
         total_traslados="16.00",
         total_retenciones="10.00",

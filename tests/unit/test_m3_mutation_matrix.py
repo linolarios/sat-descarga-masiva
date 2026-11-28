@@ -29,31 +29,47 @@ where each axis already lives, and pins only the relation axis no module exercis
   what a `04`-only note does to the accounting rows, which is what this module adds.
 - **currency** — COVERED — `test_m3_rule_4_1.py:282`, `test_m3_rule_4_5.py:794/827`,
   `test_m3_valuation.py:192` (an MXN posting is not valued).
-- **tax factor (`TipoFactor`)** — BLOCKED BY CONFIRMED DEFECT, D1 below.
-- **tax rate (`TasaOCuota`)** — BLOCKED BY CONFIRMED DEFECT, D2 below.
+- **tax factor (`TipoFactor`)** — COVERED (T4c) — `test_m3_t4c_tax_validation.py`:
+  the vocabulary is exactly `{Tasa, Cuota, Exento}` and anything else is `UNSUPPORTED_RULE`,
+  on the summary, on a concept and on the REP alike, plus a Hypothesis property that no
+  out-of-vocabulary word ever produces an entry.
+- **tax rate (`TasaOCuota`) — shape** — COVERED (T4c) — a `Tasa`/`Cuota` without its rate,
+  its `Importe` or its `Base` is `MISSING_SOURCE_FIELD`; an `Exento` carrying either is
+  `INVALID_AMOUNT`; a zero rate stays a rate.
+- **tax rate (`TasaOCuota`) — arithmetic** — COVERED (T4c) — the SAT interval
+  (`domain/policy/sat_tax.py`) is applied to the *concept* traslado and to the REP's
+  `TrasladoDR`, so a rate that cannot produce the stated `Importe` is `INVALID_AMOUNT`,
+  including on the boundary values.
+- **tax rate (`TasaOCuota`) — catalog applicability** — DEFERRED — whether
+  `(Impuesto, TipoFactor, TasaOCuota, Traslado/Retención)` is permitted, and from when, needs
+  the versioned `c_TasaOCuota` catalog's applicability and effective-date semantics. The
+  supplied workbook is a catalog, not the validation-rule text, so no test pins `IVA/Cuota` or
+  `IVA/Tasa/0.04` as postable: passing the interval never implies passing the catalog.
+- **`Comprobante/Impuestos` aggregation** — DEFERRED — SAT validates the summary against the
+  rounded sum of the concept-level facts, a rule this repository has no authoritative text
+  for. The summary is therefore held to shape only.
+
 - **payment relation** — COVERED — `test_m3_rule_4_5.py:709/699/731/715` (the stated `Monto`,
   the saldo equation, no related document, the partialidad key).
 
-**D1 — an out-of-vocabulary `TipoFactor` is booked as an ordinary taxable traslado.** §8a:210
-fixes `TipoFactor ∈ {Tasa, Cuota, Exento}`, and §8:161 forbids handling unsupported input
-silently. Confirmed by direct probe: a traslado stating `TipoFactor = "XYZ"` with a stated
-`Importe` produces the *same* entry as `"Tasa"` — `DR clearing 116.00 · CR ingresos 100.00 ·
-CR iva_trasladado_cobrado 16.00` — and raises no flag. Both tax readers are affected:
-`contabilidad/rules/amounts.py:161` (4.1–4.4) and `contabilidad/rules/reposting.py:571` (4.5),
-which special-case only `Exento` and otherwise book whatever `Importe` states. Not encoded
-here on purpose: a test asserting today's entry would pin the defect, and an `xfail` would
-normalise it into expected behaviour. The fix — and the choice between `MISSING_SOURCE_FIELD`,
-`UNSUPPORTED_RULE` or new vocabulary — belongs to T4c's recon, not to this slice.
+**D1 — closed by T4c.** An out-of-vocabulary `TipoFactor` used to be booked as an ordinary
+taxable traslado: a probe showed `TipoFactor = "XYZ"` with a stated `Importe` producing the
+*same* entry as `"Tasa"`, with no flag. Both readers were affected — the document traslados
+and the REP's `impuestos_dr[]` — because each special-cased only `Exento`. T4c routes both
+through one predicate (`amounts.tax_fact_refusal`), so an unrecognised factor is
+`UNSUPPORTED_RULE` and contributes no money.
 
-**D2 — an inconsistent `TasaOCuota` is not validated.** A traslado stating `TasaOCuota = 0.08`
-with `Importe = 16.00` on `Base = 100.00` posts unchanged, because `amount_refusals`
-(`amounts.py:177`) relates only `Total` to `base + IVA`; nothing relates the rate to the amount
-it is supposed to compute. The axis looked covered because a mutation that *does* break the
-total is refused (`test_m3_rule_4_1.py:224`) — but SAT's contract makes `TasaOCuota` a
-constrained tax fact and `Importe` a calculated amount, so a rate disagreeing with it is a
-validation gap, not an approved boundary. No `Base × TasaOCuota` rule is written here either:
-the exact CFDI 4.0 formula, permitted precision and rounding boundaries must first be pinned
-from the technical matrix. Deferred to T4c.
+**D2 — closed by T4c.** An inconsistent `TasaOCuota` used to post unchanged, because
+`amount_refusals` relates only `Total` to `base + IVA` and nothing related the rate to the
+amount it must compute. The SAT interval now closes that at the *concept* fact and on the
+REP's `TrasladoDR`. It is deliberately an interval and not `round(Base × TasaOCuota)`: the
+written `Base` may itself be a rounded statement, so `16.00` at 16 % is admitted anywhere in
+`15.99 .. 16.01`.
+
+Neither closure decides catalog applicability, which stays deferred: recognising a factor and
+satisfying the interval says the fact is coherent, never that the combination is fiscally
+permitted.
+
 
 What this module asserts is therefore only current, *approved* refusal behaviour: a relation
 group that is not `01` claims no credit-note reversal. With no entry computed there is nothing
@@ -108,7 +124,8 @@ def _raw(**overrides: object) -> RawCfd:
         "receptor_rfc": RECEPTOR.value,
         "conceptos": (RawConcepto("01010101", "1", "100.00", "100.00", None),),
         "impuestos": RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),), total_traslados="16.00"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
+            total_traslados="16.00",
         ),
         "total": "116.00",
         "uuid": _NOTE_UUID,

@@ -298,7 +298,13 @@ def _concepto(node: object) -> RawConcepto:
         valor_unitario=_text(m.get("ValorUnitario")) or "0",
         importe=_text(m.get("Importe")) or "0",
         descuento=_text(m.get("Descuento")),
+        impuestos=_impuestos_or_none(m.get("Impuestos")),
     )
+
+
+def _impuestos_or_none(node: object) -> RawImpuestos | None:
+    """The node's taxes, or `None` when it states none — absence is not an empty statement."""
+    return _impuestos(node) if isinstance(node, Mapping) else None
 
 
 def _impuestos(node: object) -> RawImpuestos:
@@ -329,6 +335,7 @@ def _traslado(node: object) -> RawTraslado:
         tipo_factor=_text(m.get("TipoFactor")) or "",
         tasa_o_cuota=_text(m.get("TasaOCuota")),
         importe=_text(m.get("Importe")),
+        base=_text(m.get("Base")),
     )
 
 

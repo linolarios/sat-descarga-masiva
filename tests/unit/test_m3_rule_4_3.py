@@ -80,7 +80,8 @@ def _raw(**overrides: object) -> RawCfd:
         "receptor_rfc": CONTRIBUTOR.value,
         "conceptos": (RawConcepto(_GASTO, "1", "100.00", "100.00", None),),
         "impuestos": RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),), total_traslados="16.00"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
+            total_traslados="16.00",
         ),
         "total": "116.00",
         "uuid": "333E4567-E89B-12D3-A456-426614174000",
@@ -180,7 +181,8 @@ def test_the_base_is_subtotal_minus_descuento() -> None:
         subtotal="100.00",
         descuento="10.00",
         impuestos=RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "14.40"),), total_traslados="14.40"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "14.40", "90.00"),),
+            total_traslados="14.40",
         ),
         total="104.40",
     )
@@ -195,7 +197,7 @@ def test_the_base_is_subtotal_minus_descuento() -> None:
 def test_an_exempt_purchase_posts_without_an_iva_leg() -> None:
     """No IVA to book means no IVA leg — not a zero leg, which is not a leg at all."""
     document = _document(
-        impuestos=RawImpuestos(traslados=(RawTraslado("002", "Exento", None, None),)),
+        impuestos=RawImpuestos(traslados=(RawTraslado("002", "Exento", None, None, "100.00"),)),
         total="100.00",
     )
     entry = _posted(rule_4_3(_context(document)))
@@ -211,8 +213,8 @@ def test_several_iva_traslados_are_summed_into_the_one_leg() -> None:
     document = _document(
         impuestos=RawImpuestos(
             traslados=(
-                RawTraslado("002", "Tasa", "0.16", "16.00"),
-                RawTraslado("002", "Tasa", "0.08", "2.00"),
+                RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),
+                RawTraslado("002", "Tasa", "0.08", "2.00", "25.00"),
             ),
             total_traslados="18.00",
         ),
@@ -310,7 +312,7 @@ def test_retenciones_are_never_silently_dropped() -> None:
     """§8:181's entry books no retenciones, and an entry that ignores them is a wrong entry."""
     document = _document(
         impuestos=RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),),
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
             retenciones=(RawRetencion("002", "0.106667", "10.67"),),
             total_traslados="16.00",
             total_retenciones="10.67",

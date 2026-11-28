@@ -268,6 +268,9 @@ def _build_conceptos(
             valor_unitario=_amount(c.valor_unitario, currency, policy),
             importe=_amount(c.importe, currency, policy),
             descuento=_amount(c.descuento, currency, policy) if c.descuento is not None else None,
+            impuestos=_build_impuestos(c.impuestos, currency, policy)
+            if c.impuestos is not None
+            else None,
         )
         for c in raw
     )
@@ -280,6 +283,8 @@ def _build_impuestos(raw: RawImpuestos, currency: str, policy: MoneyPolicy) -> I
             tipo_factor=t.tipo_factor,
             tasa_o_cuota=_decimal(t.tasa_o_cuota),
             importe=_amount(t.importe, currency, policy) if t.importe is not None else None,
+            base_text=t.base,
+            importe_text=t.importe,
         )
         for t in raw.traslados
     )
@@ -396,6 +401,8 @@ def _build_traslado_dr(
         tipo_factor_dr=raw.tipo_factor_dr,
         tasa_o_cuota_dr=_decimal(raw.tasa_o_cuota_dr),
         importe_dr=_rep_optional_amount(raw.importe_dr, currency, policy, unsupported),
+        base_dr_text=raw.base_dr,
+        importe_dr_text=raw.importe_dr,
     )
 
 

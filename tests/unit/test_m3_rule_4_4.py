@@ -66,7 +66,8 @@ def _raw(**overrides: object) -> RawCfd:
         "receptor_rfc": CONTRIBUTOR.value,
         "conceptos": (RawConcepto(_GASTO, "1", "100.00", "100.00", None),),
         "impuestos": RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),), total_traslados="16.00"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
+            total_traslados="16.00",
         ),
         "total": "116.00",
         "uuid": "443E4567-E89B-12D3-A456-426614174000",
@@ -168,7 +169,8 @@ def test_rule_4_4_shares_the_base_and_discount_calculation() -> None:
         subtotal="200.00",
         descuento="20.00",
         impuestos=RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "28.80"),), total_traslados="28.80"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "28.80", "180.00"),),
+            total_traslados="28.80",
         ),
         total="208.80",
     )
@@ -183,7 +185,7 @@ def test_rule_4_4_shares_the_base_and_discount_calculation() -> None:
 def test_an_exempt_purchase_posts_without_an_iva_leg() -> None:
     """No IVA to book means no IVA leg — not a zero leg, which is not a leg at all."""
     document = _document(
-        impuestos=RawImpuestos(traslados=(RawTraslado("002", "Exento", None, None),)),
+        impuestos=RawImpuestos(traslados=(RawTraslado("002", "Exento", None, None, "100.00"),)),
         total="100.00",
     )
     entry = _posted(rule_4_4(_context(document)))

@@ -187,7 +187,10 @@ def _income_document(
     admissible input: a refusal in a property is the engine's answer, never a fixture defect.
     """
     base = subtotal - descuento
-    traslados = () if iva == 0 else (RawTraslado("002", "Tasa", _text(tasa), _text(iva)),)
+    traslados = (
+        () if iva == 0 else (RawTraslado("002", "Tasa", _text(tasa), _text(iva), _text(base)),)
+    )
+
     emitted = perspective is Perspective.EMITIDO
     raw = RawCfd(
         tipo="I",
@@ -323,7 +326,11 @@ def _flag_types(decision: PostingDecision) -> set[ReviewFlagType]:
 
 def _rep_traslado(base: Decimal, iva: Decimal) -> RawTrasladoDR:
     return RawTrasladoDR(
-        base_dr=_text(base), impuesto_dr="002", tipo_factor_dr="Tasa", importe_dr=_text(iva)
+        base_dr=_text(base),
+        impuesto_dr="002",
+        tipo_factor_dr="Tasa",
+        tasa_o_cuota_dr="0.16",
+        importe_dr=_text(iva),
     )
 
 

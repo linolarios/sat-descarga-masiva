@@ -77,7 +77,8 @@ def _raw(**overrides: object) -> RawCfd:
         "receptor_rfc": CONTRIBUTOR.value,
         "conceptos": (RawConcepto(_GASTO, "1", "100.00", "100.00", None),),
         "impuestos": RawImpuestos(
-            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00"),), total_traslados="16.00"
+            traslados=(RawTraslado("002", "Tasa", "0.16", "16.00", "100.00"),),
+            total_traslados="16.00",
         ),
         "total": "116.00",
         "uuid": NOTE_UUID,
@@ -191,7 +192,7 @@ def test_the_line_keys_stay_structural() -> None:
 def test_an_exempt_note_books_no_iva_leg() -> None:
     """An exempt received note reverses no IVA, so it books no IVA leg."""
     document = _document(
-        impuestos=RawImpuestos(traslados=(RawTraslado("002", "Exento", None, None),)),
+        impuestos=RawImpuestos(traslados=(RawTraslado("002", "Exento", None, None, "100.00"),)),
         total="100.00",
     )
     review = _refused(rule_4_9(_context(document)))

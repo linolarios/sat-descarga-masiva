@@ -82,11 +82,12 @@ RULE_4_8 = "4.8"
 RULE_4_9 = "4.9"
 
 #: Bumped only when the rule's *decision* changes: §8:194 keys the posting by it, so a historical
-#: entry stays explainable against the rule version that produced it.
-RULE_4_6_VERSION = "1"
-RULE_4_7_VERSION = "1"
-RULE_4_8_VERSION = "1"
-RULE_4_9_VERSION = "1"
+#: entry stays explainable against the rule version that produced it. ``2`` is T4c's tax-source
+#: validation, inherited through the shared `base_amounts` gate rather than re-implemented here.
+RULE_4_6_VERSION = "2"
+RULE_4_7_VERSION = "2"
+RULE_4_8_VERSION = "2"
+RULE_4_9_VERSION = "2"
 
 
 @dataclass(frozen=True)

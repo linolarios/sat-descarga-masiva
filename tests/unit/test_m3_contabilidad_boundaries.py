@@ -419,6 +419,7 @@ def test_the_reposting_rule_module_reads_the_engine_and_the_domain_only() -> Non
     assert sorted(module for module in modules if module.startswith("sat_descarga_masiva")) == [
         "sat_descarga_masiva.contabilidad.journal",
         "sat_descarga_masiva.contabilidad.roles",
+        "sat_descarga_masiva.contabilidad.rules.amounts",
         "sat_descarga_masiva.contabilidad.rules.contract",
         "sat_descarga_masiva.domain.enums.comprobante",
         "sat_descarga_masiva.domain.model.fiscal_document",

@@ -359,6 +359,8 @@ def test_all_dr_traslados_are_preserved() -> None:
             tipo_factor_dr="Tasa",
             tasa_o_cuota_dr=Decimal("0.160000"),
             importe_dr=_amount("16.00"),
+            base_dr_text="100.00",
+            importe_dr_text="16.00",
         ),
     )
 
@@ -783,12 +785,16 @@ def test_no_fx_conversion_is_applied_to_rep_amounts() -> None:
 
 def test_new_types_carry_no_derived_accounting_fields() -> None:
     """Every field is a source fact: no accounting base, IVA transfer or tax total."""
+    # The two `_text` fields are the source spelling kept beside the normalized amount, not a
+    # derived accounting value: the SAT interval reads them, no accounting rule does.
     assert [f.name for f in fields(TrasladoDR)] == [
         "base_dr",
         "impuesto_dr",
         "tipo_factor_dr",
         "tasa_o_cuota_dr",
         "importe_dr",
+        "base_dr_text",
+        "importe_dr_text",
     ]
     assert [f.name for f in fields(RetencionDR)] == [
         "base_dr",

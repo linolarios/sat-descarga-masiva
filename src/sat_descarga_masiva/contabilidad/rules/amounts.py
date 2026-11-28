@@ -22,9 +22,9 @@ and a re-keyed leg cannot silently pass for a new fact.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from sat_descarga_masiva.contabilidad.classification import ClassificationRefusalKind
 from sat_descarga_masiva.contabilidad.rules.contract import (
@@ -37,10 +37,12 @@ from sat_descarga_masiva.contabilidad.rules.contract import (
     _review,
 )
 from sat_descarga_masiva.domain.enums.comprobante import TipoComprobante
-from sat_descarga_masiva.domain.model.fiscal_document import FiscalDocument
+from sat_descarga_masiva.domain.enums.tax_factor import TipoFactor
+from sat_descarga_masiva.domain.model.fiscal_document import FiscalDocument, Traslado
 from sat_descarga_masiva.domain.model.review import ReviewFlag, ReviewFlagType
 from sat_descarga_masiva.domain.model.value_objects import Uuid
 from sat_descarga_masiva.domain.policy.money import NormalizedAmount
+from sat_descarga_masiva.domain.policy.sat_tax import importe_in_interval, source_decimals
 
 #: One of §8's payment methods, as the CFDI writes it (`MetodoPago`). Never normalized: §8:179
 #: and §8:180 are chosen by this exact word, so a document that does not carry one is reviewed.
@@ -49,9 +51,6 @@ METODO_PPD = "PPD"
 
 #: `c_Impuesto` for IVA — the only traslado these rules book (§8:179–182).
 IVA_IMPUESTO = "002"
-
-#: `c_TipoFactor`'s exempt value: an exempt traslado moves no amount, so it books no leg.
-EXENTO = "Exento"
 
 #: The legs' structural keys: §8:179/180/181/182 name one money leg (the clearing account, a
 #: receivable or a payable), one base and one IVA line, whatever the rates. §8:194 keys each leg
@@ -89,7 +88,9 @@ class BaseAmounts:
     total: NormalizedAmount
 
 
-def base_amounts(request: PostingContext, row: EntryKey) -> BaseAmounts | ReviewRequest:
+def base_amounts(  # noqa: PLR0911 (each gate is a distinct §8:173 precondition)
+    request: PostingContext, row: EntryKey
+) -> BaseAmounts | ReviewRequest:
     """§8:173's preconditions: what `base`, `IVA` and `Total` come from, or why they cannot.
 
     ``row`` is only carried so a refusal can be keyed by the rule that made it.
@@ -107,6 +108,10 @@ def base_amounts(request: PostingContext, row: EntryKey) -> BaseAmounts | Review
     unbookable = unbookable_tax(document)
     if unbookable is not None:
         return _review(request, row, flags=(unbookable,), detail=_PRECONDITION_DETAIL)
+
+    concept_refusals = concept_tax_refusals(document)
+    if concept_refusals:
+        return _review(request, row, flags=concept_refusals, detail=_PRECONDITION_DETAIL)
 
     base = net_base(document)
     total = document.total
@@ -153,25 +158,185 @@ def net_base(document: FiscalDocument) -> NormalizedAmount | None:
 def iva_traslado(document: FiscalDocument, flags: list[ReviewFlag]) -> NormalizedAmount:
     """The document's own IVA traslados, summed into the one leg §8:179/180/181/182 names.
 
-    An exempt traslado moves nothing and contributes nothing. A traslado that carries a rate but
-    no `Importe` is a source the rule cannot compute from, so it appends its reason to ``flags``
-    and the caller refuses — the returned total is then meaningless by construction.
+    Every traslado is validated *before* it contributes money: a fact whose factor or shape
+    cannot be believed appends its reason to ``flags`` and contributes nothing, and the caller
+    refuses. An exempt traslado is a valid fact that moves no amount.
+
+    This is the **summary** node (`Comprobante/Impuestos`), where SAT's rule relates the totals
+    to the sum of the concept-level facts — a rule this repository has no authoritative text
+    for. So the summary is held to shape only (``arithmetic=False``); the
+    `Base × TasaOCuota ↔ Importe` interval is applied on the concept node, where it belongs
+    (:func:`concept_tax_refusals`), and on the REP's `TrasladoDR`.
     """
     total = Decimal("0")
     for traslado in document.impuestos.traslados:
-        if traslado.importe is None:
-            if traslado.tipo_factor == EXENTO:
-                continue
-            flags.append(
-                _flag(
-                    ReviewFlagType.MISSING_SOURCE_FIELD,
-                    f"IVA traslado ({traslado.tipo_factor}) carries no Importe: the tax leg"
-                    " cannot be computed from it",
-                )
-            )
+        refusal = tax_fact_refusal(_summary_fact(traslado), arithmetic=False)
+        if refusal is not None:
+            flags.append(refusal)
             continue
-        total += traslado.importe.amount
+        if traslado.importe is not None:
+            total += traslado.importe.amount
     return NormalizedAmount(total)
+
+
+@dataclass(frozen=True)
+class TaxFact:
+    """One source tax fact as validation reads it — the fields, not the accounting.
+
+    ``label`` names the fact in a reason, so both readers (the comprobante's traslados and the
+    REP's `TrasladoDR`) share one predicate without either inventing its own sentence. The two
+    source *texts* travel because the SAT interval is derived from how many decimals the source
+    wrote, which no `NormalizedAmount` can answer.
+    """
+
+    label: str
+    tipo_factor: str
+    tasa_o_cuota: Decimal | None
+    importe: NormalizedAmount | None
+    base_text: str | None
+    importe_text: str | None
+
+
+def _summary_fact(traslado: Traslado) -> TaxFact:
+    return TaxFact(
+        label=f"IVA traslado ({traslado.tipo_factor})",
+        tipo_factor=traslado.tipo_factor,
+        tasa_o_cuota=traslado.tasa_o_cuota,
+        importe=traslado.importe,
+        base_text=traslado.base_text,
+        importe_text=traslado.importe_text,
+    )
+
+
+def _concept_fact(traslado: Traslado) -> TaxFact:
+    return replace(
+        _summary_fact(traslado), label=f"IVA traslado of a concept ({traslado.tipo_factor})"
+    )
+
+
+def _decimal_text(text: str | None) -> Decimal | None:
+    """The source text as a `Decimal`, or `None` when it is not a number at all."""
+    if text is None:
+        return None
+    try:
+        return Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def tax_fact_refusal(  # noqa: PLR0911 (each gate is a distinct source-fact precondition)
+    fact: TaxFact, *, arithmetic: bool
+) -> ReviewFlag | None:
+    """Why a source tax fact cannot be believed, or `None` when it can (§8:161, §12).
+
+    Two gates stay separate because they answer different questions: **shape** is whether the
+    fact is formed like the factor it claims to be, and **arithmetic** is whether its three
+    numbers satisfy the SAT interval. ``arithmetic`` is off for the comprobante summary, whose
+    own SAT rule is an aggregation this repository cannot yet state.
+
+    Catalog applicability — whether a combination of impuesto, factor and rate is fiscally
+    permitted, and from when — is *not* decided here. It needs the versioned `c_TasaOCuota`
+    catalog's applicability and effective-date semantics, which remain unresolved, so
+    recognising a factor never by itself makes a rate bookable.
+    """
+    factor = TipoFactor.of(fact.tipo_factor)
+    if factor is None:
+        return _flag(
+            ReviewFlagType.UNSUPPORTED_RULE,
+            f"{fact.label} states TipoFactor {fact.tipo_factor!r}, which is not one of"
+            " §8a:210's {Tasa, Cuota, Exento}: an unrecognised factor is never booked as though"
+            " it were an ordinary taxable transfer",
+        )
+    if fact.base_text is None:
+        return _flag(
+            ReviewFlagType.MISSING_SOURCE_FIELD,
+            f"{fact.label} states no Base: without it neither the fact's shape nor its"
+            " arithmetic can be validated",
+        )
+    base = _decimal_text(fact.base_text)
+    if base is None or not base.is_finite() or base <= 0:
+        return _flag(
+            ReviewFlagType.INVALID_AMOUNT,
+            f"{fact.label} states Base {fact.base_text!r}, which is not a positive finite"
+            " amount: no comparison is made against a corrupt operand (§12)",
+        )
+    if factor is TipoFactor.EXENTO:
+        if fact.tasa_o_cuota is not None or fact.importe is not None:
+            return _flag(
+                ReviewFlagType.INVALID_AMOUNT,
+                f"{fact.label} is Exento yet states a TasaOCuota or an Importe: nothing was"
+                " charged on that base, so a rate or an amount contradicts the factor",
+            )
+        return None
+    if fact.tasa_o_cuota is None:
+        return _flag(
+            ReviewFlagType.MISSING_SOURCE_FIELD,
+            f"{fact.label} ({factor.value}) states no TasaOCuota: the tax amount cannot follow"
+            " from a rate the document does not give",
+        )
+    if fact.importe is None:
+        return _flag(
+            ReviewFlagType.MISSING_SOURCE_FIELD,
+            f"{fact.label} ({factor.value}) carries no Importe: the tax leg cannot be computed"
+            " from it",
+        )
+    if not fact.tasa_o_cuota.is_finite() or fact.tasa_o_cuota < 0:
+        return _flag(
+            ReviewFlagType.INVALID_AMOUNT,
+            f"{fact.label} states TasaOCuota {fact.tasa_o_cuota}, which is not a non-negative"
+            " finite rate (§12)",
+        )
+    if not fact.importe.amount.is_finite() or fact.importe.amount < 0:
+        return _flag(
+            ReviewFlagType.INVALID_AMOUNT,
+            f"{fact.label} states Importe {fact.importe.amount}, which is not a non-negative"
+            " finite amount (§12)",
+        )
+    if not arithmetic:
+        return None
+    if fact.importe_text is None:
+        return _flag(
+            ReviewFlagType.MISSING_SOURCE_FIELD,
+            f"{fact.label} states no Importe text: the SAT interval closes on the scale the"
+            " source wrote, so the amount cannot be validated without it",
+        )
+    if not importe_in_interval(
+        fact.importe.amount,
+        base=base,
+        tasa_o_cuota=fact.tasa_o_cuota,
+        base_decimals=source_decimals(fact.base_text),
+        importe_decimals=source_decimals(fact.importe_text),
+    ):
+        return _flag(
+            ReviewFlagType.INVALID_AMOUNT,
+            f"{fact.label} states Importe {fact.importe.amount} on Base {fact.base_text} at"
+            f" TasaOCuota {fact.tasa_o_cuota}: outside the interval the SAT technical rule"
+            " admits, so the fact's own arithmetic is inconsistent",
+        )
+    return None
+
+
+def concept_tax_refusals(document: FiscalDocument) -> tuple[ReviewFlag, ...]:
+    """Why a concept-level tax fact cannot be believed (§12, §8a:210).
+
+    `Comprobante/Conceptos/Concepto/Impuestos` is the node SAT validates `Base`, `TasaOCuota`
+    and `Importe` against each other, so the interval applies here — and only here, never to
+    the header summary. A concept stating no taxes (`ObjetoImp=01`) is not validated against
+    nothing: there is no fact, so there is no reason.
+
+    These are *reasons*, not contributions: the IVA leg still comes from the summary, where the
+    document states the tax it charges. Validating the concept is how a document whose concepts
+    contradict the rate they claim is refused before any of it is booked.
+    """
+    refusals: list[ReviewFlag] = []
+    for concepto in document.conceptos:
+        if concepto.impuestos is None:
+            continue
+        for traslado in concepto.impuestos.traslados:
+            refusal = tax_fact_refusal(_concept_fact(traslado), arithmetic=True)
+            if refusal is not None:
+                refusals.append(refusal)
+    return tuple(refusals)
 
 
 def amount_refusals(

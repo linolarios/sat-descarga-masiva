@@ -90,6 +90,7 @@ from sat_descarga_masiva.contabilidad.journal import (
     ProposedJournalEntry,
 )
 from sat_descarga_masiva.contabilidad.roles import AccountRole
+from sat_descarga_masiva.contabilidad.rules.amounts import TaxFact, tax_fact_refusal
 from sat_descarga_masiva.contabilidad.rules.contract import (
     _PRECONDITION_DETAIL,
     PostingContext,
@@ -110,17 +111,16 @@ RULE_4_5A = "4.5a"
 RULE_4_5B = "4.5b"
 
 #: Bumped only when the rule's *decision* changes: §8:194 keys the posting by it, so a historical
-#: entry stays explainable against the rule version that produced it.
-RULE_4_5A_VERSION = "1"
-RULE_4_5B_VERSION = "1"
+#: entry stays explainable against the rule version that produced it. ``2`` is T4c's tax-source
+#: validation of `impuestos_dr[]`: the same shape and SAT-interval gates the document traslados get.
+RULE_4_5A_VERSION = "2"
+RULE_4_5B_VERSION = "2"
+
 
 #: `c_Impuesto` for IVA — the only traslado `impuestos_dr[]` reclassifies (§8:192). Declared here
 #: rather than imported from `posting.py`, which imports this module for its rows: a shared catalog
 #: home belongs in `domain/enums`, and a cycle between two rule modules does not.
 IVA_IMPUESTO = "002"
-
-#: `c_TipoFactor`'s exempt value: an exempt traslado moves no amount, so it contributes nothing.
-EXENTO = "Exento"
 
 #: The one currency a REP is valued in today: §8:193's rate chain (the source document's rate → the
 #: REP's own exchange relationship → a configured rate → Banxico) is a *resolution* this rule must
@@ -571,29 +571,22 @@ def _docto_iva(docto: DoctoRelacionado, findings: _Findings) -> NormalizedAmount
     for traslado in impuestos.traslados_dr:
         if traslado.impuesto_dr != IVA_IMPUESTO:
             continue
-        if traslado.importe_dr is None:
-            if traslado.tipo_factor_dr == EXENTO:
-                continue
-            findings.refusals.append(
-                _flag(
-                    ReviewFlagType.MISSING_SOURCE_FIELD,
-                    f"IVA traslado ({traslado.tipo_factor_dr}) of related document"
-                    f" {docto.uuid.value} carries no ImporteDR: the reclassified tax cannot be"
-                    " computed from it",
-                )
-            )
+        refusal = tax_fact_refusal(
+            TaxFact(
+                label=f"IVA TrasladoDR of related document {docto.uuid.value}",
+                tipo_factor=traslado.tipo_factor_dr,
+                tasa_o_cuota=traslado.tasa_o_cuota_dr,
+                importe=traslado.importe_dr,
+                base_text=traslado.base_dr_text,
+                importe_text=traslado.importe_dr_text,
+            ),
+            arithmetic=True,
+        )
+        if refusal is not None:
+            findings.refusals.append(refusal)
             continue
-        if not traslado.importe_dr.amount.is_finite():
-            findings.refusals.append(
-                _flag(
-                    ReviewFlagType.INVALID_AMOUNT,
-                    f"IVA traslado of related document {docto.uuid.value} carries a non-finite"
-                    f" ImporteDR {traslado.importe_dr.amount}: a corrupt source amount is never"
-                    " posted (§12)",
-                )
-            )
-            continue
-        total += traslado.importe_dr.amount
+        if traslado.importe_dr is not None:
+            total += traslado.importe_dr.amount
     return NormalizedAmount(total)
 
 

@@ -23,6 +23,9 @@ class RawConcepto:
     valor_unitario: str
     importe: str
     descuento: str | None = None
+    #: `Concepto/Impuestos`, kept because it is the node SAT validates a tax fact on: the
+    #: `Base × TasaOCuota ↔ Importe` interval belongs to the concept, not to the summary.
+    impuestos: RawImpuestos | None = None
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,9 @@ class RawTraslado:
     tipo_factor: str
     tasa_o_cuota: str | None
     importe: str | None
+    #: `Base` as the XML wrote it -- CFDI 4.0 states it on every Traslado, and the SAT
+    #: interval depends on the written decimal count, which normalization would erase.
+    base: str | None = None
 
 
 @dataclass(frozen=True)
