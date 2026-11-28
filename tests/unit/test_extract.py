@@ -57,7 +57,9 @@ def test_skips_non_xml_members(tmp_path) -> None:
 def test_rejects_too_many_entries(tmp_path) -> None:
     policy = ExtractionPolicy(max_total_bytes=1024 * 1024, max_entries=2)
     with pytest.raises(ExtractionError):
-        SafeZipExtractor(tmp_path, policy).extract(_pid(), _zip([(f"{UUID1}.xml", INGRESO)] * 3))
+        SafeZipExtractor(tmp_path, policy).extract(
+            _pid(), _zip([(f"{uuid4()}.xml", INGRESO) for _ in range(3)])
+        )
 
 
 def test_rejects_zip_bomb_total_size(tmp_path) -> None:
