@@ -1,11 +1,18 @@
-"""M6-CLI-1: `rich` may live only in the CLI adapter (§7b).
+"""M6-CLI-1/CLI-2: `rich` stays in `cli/`, and `cli/` stays presentation.
 
 §7b puts every animation/rendering concern in the `cli/` adapter and states that
 application/domain/`contabilidad` carry no `rich` dependency. Nothing imports
 `rich` today — the dependency is declared for the CLI that M6 builds — so this
 guard is currently absolute: no module may import it. It is written against the
 allow-listed `cli/` prefix rather than "nothing at all", so the day the adapter
-lands the guard keeps meaning exactly the same thing.
+lands the guard keeps meaning exactly the same thing. CLI-2 added the second
+assertion in the other direction: `cli/` itself draws nothing yet, because the
+static path is built first.
+
+The M6-CLI-2 half guards what the adapter may depend on: the presentation modules
+consume canonical types only (no use case, no policy, no adapter), every line goes
+through an injected stream rather than a global, and nothing under `cli/` wires
+infrastructure or the facade while no composition root exists.
 
 The AST checker of the M3 boundary suite is reused *in shape* (relative imports
 resolved against the module's own package) but copied rather than imported: a
@@ -85,6 +92,11 @@ def test_the_scan_reaches_the_modules_it_claims_to_guard() -> None:
         "application/ports/progress.py",
         "application/progress.py",
         "application/use_cases/execute_download.py",
+        "cli/__init__.py",
+        "cli/animation.py",
+        "cli/labels.py",
+        "cli/render.py",
+        "cli/reporter.py",
         "domain/model/results.py",
     ):
         assert expected in sources, expected
@@ -127,3 +139,68 @@ def test_the_progress_port_imports_only_the_standard_library() -> None:
     modules = _imported_modules(_sources()[path], filename=path, prefix=_package_of(path))
     external = [module for module in modules if _root(module) not in sys.stdlib_module_names]
     assert external == []
+
+
+# --- M6-CLI-2: the presentation layer, before any animation ----------------
+
+
+_PURE_CLI = ("cli/labels.py", "cli/render.py")
+
+#: Packages a presentation module may name. Canonical types only: the renderer
+#: consumes engine values, it never reaches for a use case, a policy or an adapter.
+_CANONICAL_PREFIXES = (
+    f"{_PACKAGE}.domain",
+    f"{_PACKAGE}.application.ports",
+    f"{_PACKAGE}.cli",
+)
+
+
+def test_no_cli_module_draws_anything_yet() -> None:
+    """Presentation lands before animation; CLI-3 deletes this test when it animates."""
+    offenders = [
+        path
+        for path, modules in _imports().items()
+        if path.startswith(_CLI_PREFIX) and any(_root(module) == "rich" for module in modules)
+    ]
+    assert offenders == []
+
+
+def test_the_pure_presentation_modules_depend_only_on_canonical_types() -> None:
+    imports = _imports()
+    for path in _PURE_CLI:
+        external = [
+            module
+            for module in imports[path]
+            if not module.startswith(_CANONICAL_PREFIXES)
+            and _root(module) not in sys.stdlib_module_names
+        ]
+        assert external == [], (path, external)
+
+
+def test_the_static_reporter_depends_on_the_port_it_implements() -> None:
+    modules = _imports()["cli/reporter.py"]
+    assert f"{_PACKAGE}.application.ports.progress" in modules
+
+
+def test_no_cli_module_reaches_the_adapters_yet() -> None:
+    """No composition root exists, so nothing here may wire infrastructure or facade."""
+    forbidden = (f"{_PACKAGE}.infrastructure", f"{_PACKAGE}.facade")
+    offenders = [
+        (path, module)
+        for path, modules in _imports().items()
+        if path.startswith(_CLI_PREFIX)
+        for module in modules
+        if module.startswith(forbidden)
+    ]
+    assert offenders == []
+
+
+def test_the_cli_never_writes_through_the_builtin_print() -> None:
+    # Every line goes through the injected stream, so the CLI stays testable and
+    # redirection keeps working without a global.
+    offenders = [
+        path
+        for path, source in _sources().items()
+        if path.startswith(_CLI_PREFIX) and "print(" in source
+    ]
+    assert offenders == []
