@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from sat_descarga_masiva.application.policies.backoff import ExponentialBackoff, PollingPolicy
+from sat_descarga_masiva.application.progress import NullProgressReporter
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
 from sat_descarga_masiva.domain.enums.catalog import (
     Direction,
@@ -98,6 +99,7 @@ def build_uc(sat: SequenceSat, sleeper: Sleeper) -> ExecuteDownloadUseCase:
         backoff=ExponentialBackoff(policy),
         polling=policy,
         sleeper=sleeper,
+        progress=NullProgressReporter(),
     )
 
 

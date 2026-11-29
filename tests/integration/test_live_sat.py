@@ -32,6 +32,7 @@ from satcfdi.pacs.sat import SAT, Environment
 
 from sat_descarga_masiva.application.policies.backoff import ExponentialBackoff, PollingPolicy
 from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
+from sat_descarga_masiva.application.progress import NullProgressReporter
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
 from sat_descarga_masiva.application.use_cases.ingest_downloaded_package import (
     IngestDownloadedPackageUseCase,
@@ -142,6 +143,7 @@ def _wire(root: Path) -> tuple[SatDownloadClient, RecordingExecutor, RecordingIn
         backoff=ExponentialBackoff(polling),
         polling=polling,
         sleeper=_Sleeper(),
+        progress=NullProgressReporter(),
     )
     executor = RecordingExecutor(executor_uc)
 

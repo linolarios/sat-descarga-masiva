@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from sat_descarga_masiva.application.policies.backoff import ImmediateBackoff, PollingPolicy
 from sat_descarga_masiva.application.policies.download import split_date_range
+from sat_descarga_masiva.application.progress import NullProgressReporter
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
 from sat_descarga_masiva.domain.enums.catalog import (
     Direction,
@@ -111,6 +112,7 @@ def build_uc(sat: SeqSat) -> ExecuteDownloadUseCase:
         backoff=ImmediateBackoff(),
         polling=PollingPolicy(timedelta(seconds=1), timedelta(seconds=1)),
         sleeper=Sleeper(),
+        progress=NullProgressReporter(),
     )
 
 

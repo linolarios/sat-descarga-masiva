@@ -10,6 +10,7 @@ import pytest
 from sat_descarga_masiva.application.policies import sat_status as policy
 from sat_descarga_masiva.application.policies.backoff import ImmediateBackoff, PollingPolicy
 from sat_descarga_masiva.application.policies.sat_status import classify
+from sat_descarga_masiva.application.progress import NullProgressReporter
 from sat_descarga_masiva.application.use_cases import execute_download as flow
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
 from sat_descarga_masiva.domain.enums.catalog import (
@@ -128,6 +129,7 @@ def build_uc(
         backoff=ImmediateBackoff(),
         polling=PollingPolicy(timedelta(seconds=1), timedelta(seconds=1)),
         sleeper=sleeper if sleeper is not None else FakeSleeper(),
+        progress=NullProgressReporter(),
     )
 
 

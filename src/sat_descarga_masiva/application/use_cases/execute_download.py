@@ -14,6 +14,11 @@ from sat_descarga_masiva.application.ports.gateways import (
     VerificationGateway,
 )
 from sat_descarga_masiva.application.ports.persistence import RequestRepository
+from sat_descarga_masiva.application.ports.progress import (
+    Activity,
+    ProgressReporter,
+    UnitProgress,
+)
 from sat_descarga_masiva.application.ports.services import (
     BackoffStrategy,
     Clock,
@@ -30,6 +35,7 @@ from sat_descarga_masiva.domain.model.credentials import SigningIdentity
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
     DownloadOutcome,
+    Package,
     RequestPackages,
     VerificationResult,
 )
@@ -53,6 +59,13 @@ _CLEAN_RESULTS = frozenset({ErrorClassification.OK, ErrorClassification.NOT_FOUN
 
 
 class ExecuteDownloadUseCase:
+    """One download run over SAT ports.
+
+    ``progress`` is a passive observer (§7b): the run never branches on what was
+    reported, so no reporting implementation — including a broken one — can change
+    the outcome, the amounts, or the order of the work.
+    """
+
     def __init__(  # noqa: PLR0913 (each collaborator is a real boundary)
         self,
         *,
@@ -66,6 +79,7 @@ class ExecuteDownloadUseCase:
         backoff: BackoffStrategy,
         polling: PollingPolicy,
         sleeper: Sleeper,
+        progress: ProgressReporter,
     ) -> None:
         self._identity = identity
         self._auth = auth
@@ -77,6 +91,7 @@ class ExecuteDownloadUseCase:
         self._backoff = backoff
         self._polling = polling
         self._sleeper = sleeper
+        self._progress = progress
 
     def execute(self, query: DownloadQuery) -> DownloadOutcome:
         """Run the workflow, partitioning the range whenever SAT demands it (5003)."""
@@ -119,7 +134,9 @@ class ExecuteDownloadUseCase:
 
     def _run_once(self, query: DownloadQuery) -> DownloadOutcome:
         """One SAT request: auth -> submit -> verify -> download its packages."""
+        self._progress.waiting(Activity.CHECKING_CREDENTIALS)
         token = self._auth.authenticate(self._identity)
+        self._progress.waiting(Activity.SUBMITTING_REQUEST)
         submitted = self._requests.request(query, token)
 
         request_id = submitted.request_id
@@ -145,15 +162,18 @@ class ExecuteDownloadUseCase:
                 classification=classification,
                 batches=(),
             )
-        packages = tuple(
-            self._downloader.download(package_id, query.rfc_solicitante, token)
-            for package_id in verification.ids_paquetes
-        )
+        packages: list[Package] = []
+        total = len(verification.ids_paquetes)
+        if total:
+            self._progress.units_completed(UnitProgress(completed=0, total=total))
+        for package_id in verification.ids_paquetes:
+            packages.append(self._downloader.download(package_id, query.rfc_solicitante, token))
+            self._progress.units_completed(UnitProgress(completed=len(packages), total=total))
         return DownloadOutcome(
             request_id=request_id,
             state=verification.state,
             classification=classification,
-            batches=(RequestPackages(request_id, packages),) if packages else (),
+            batches=(RequestPackages(request_id, tuple(packages)),) if packages else (),
         )
 
     def _wait_for_resolution(
@@ -163,6 +183,7 @@ class ExecuteDownloadUseCase:
         attempt = 0
         deadline = self._clock.now() + self._polling.timeout
         while True:
+            self._progress.waiting(Activity.POLLING)
             result = self._verifier.verify(request_id, rfc, token)
             action = classify_verification(result)
             if action is ErrorClassification.RETRY:
