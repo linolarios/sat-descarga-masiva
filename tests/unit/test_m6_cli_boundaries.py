@@ -135,6 +135,7 @@ def test_the_scan_reaches_the_modules_it_claims_to_guard() -> None:
     for expected in (
         "application/ports/progress.py",
         "application/progress.py",
+        "application/setup.py",
         "application/use_cases/execute_download.py",
         "cli/__init__.py",
         "cli/animation.py",
