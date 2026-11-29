@@ -39,7 +39,13 @@ class FielLoader(Protocol):
 
 
 class CredentialVault(Protocol):
-    """Resolves the FIEL password for a client (§6/§7a). Never leaks in repr/logs."""
+    """Resolves the FIEL password for a client (§6/§7a). Never leaks in repr/logs.
+
+    ``None`` means the vault answered and holds no password for that RFC. A vault
+    that cannot be *queried* raises ``SetupError`` instead: absence and
+    unavailability are different facts with different fixes, and conflating them
+    would re-prompt for a password that is already stored.
+    """
 
     def get(self, client_rfc: Rfc) -> str | None: ...
     def save(self, client_rfc: Rfc, password: str) -> None: ...

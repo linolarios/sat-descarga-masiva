@@ -73,7 +73,7 @@ _CANONICAL_PREFIXES = (
 _ENGINE_CLOCK = f"{_PACKAGE}.application.ports.services"
 """The engine's time source. The header stamp must never be it."""
 
-_FORBIDDEN_LIBRARIES = ("satcfdi", "requests", "sqlite3", "openpyxl")
+_FORBIDDEN_LIBRARIES = ("satcfdi", "requests", "sqlite3", "openpyxl", "keyring")
 """Adapter dependencies: valid for CLI-4's composition, never for presentation."""
 
 _ANSI_ESCAPE = re.compile(r"\\x1b")

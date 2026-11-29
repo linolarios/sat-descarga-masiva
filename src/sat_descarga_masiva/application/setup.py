@@ -28,6 +28,7 @@ class SetupProblem(StrEnum):
     MISSING_PRIVATE_KEY = "missing_private_key"
     MISSING_PASSWORD = "missing_password"
     INVALID_PASSWORD = "invalid_password"
+    VAULT_UNAVAILABLE = "vault_unavailable"
     CERTIFICATE_EXPIRED = "certificate_expired"
     CERTIFICATE_NOT_YET_VALID = "certificate_not_yet_valid"
     RFC_MISMATCH = "rfc_mismatch"
