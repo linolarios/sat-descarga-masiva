@@ -1,31 +1,34 @@
-"""M6-CLI-1/CLI-2: `rich` stays in `cli/`, and `cli/` stays presentation.
+"""M6-CLI-3: `rich` stays in the presentation modules, and `cli/` stays presentation.
 
 §7b puts every animation/rendering concern in the `cli/` adapter and states that
-application/domain/`contabilidad` carry no `rich` dependency. Nothing imports
-`rich` today — the dependency is declared for the CLI that M6 builds — so this
-guard is currently absolute: no module may import it. It is written against the
-allow-listed `cli/` prefix rather than "nothing at all", so the day the adapter
-lands the guard keeps meaning exactly the same thing. CLI-2 added the second
-assertion in the other direction: `cli/` itself draws nothing yet, because the
-static path is built first.
+application/domain/`contabilidad` carry no `rich` dependency. CLI-3 therefore
+replaces CLI-2's absolute "nothing imports `rich`" with a *classification*: every
+module under `cli/` is either **pure** (standard library plus canonical types, no
+`rich`) or **presentation** (may add `rich`, still no adapters). The union must
+cover the package, so a new module has to be classified before it can pass.
 
-The M6-CLI-2 half guards what the adapter may depend on: the presentation modules
-consume canonical types only (no use case, no policy, no adapter), every line goes
-through an injected stream rather than a global, and nothing under `cli/` wires
-infrastructure or the facade while no composition root exists.
+Six further guards keep the adapter honest as it grows:
 
-The AST checker of the M3 boundary suite is reused *in shape* (relative imports
-resolved against the module's own package) but copied rather than imported: a
-boundary guard that can be disabled by editing its neighbour is not a guard.
+- colour and control-sequence literals live in the theme alone;
+- no module writes through the builtin ``print`` — everything goes through the
+  console the composition root owns;
+- no infrastructure library is imported before CLI-4 wires the real use case;
+- the header clock is *not* the engine's clock, so presentation time can never
+  reach a retry, a quota wait or a persisted timestamp;
+- nothing under `cli/` sleeps, because the CLI never waits on behalf of the engine;
+- ``__main__.py`` calls the composition root and nothing else.
 
-A guard that silently scans nothing must fail, not pass, so the first test proves
-the scan reached the modules it claims to protect and that the checker itself
-notices a real import.
+The AST checker of the M3 boundary suite is reused *in shape* but copied rather
+than imported: a boundary guard that can be disabled by editing its neighbour is
+not a guard. A guard that silently scans nothing must fail, so a test proves the
+classification covers every module and another proves the checker notices a real
+import.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -34,6 +37,47 @@ import sat_descarga_masiva
 _SRC_ROOT = Path(sat_descarga_masiva.__file__ or "").parent
 _CLI_PREFIX = "cli/"
 _PACKAGE = "sat_descarga_masiva"
+
+_PURE_CLI = (
+    "cli/__init__.py",
+    "cli/animation.py",
+    "cli/clock.py",
+    "cli/input.py",
+    "cli/labels.py",
+    "cli/menu.py",
+    "cli/options.py",
+    "cli/render.py",
+    "cli/reporter.py",
+    "cli/version.py",
+)
+"""Modules allowed `rich` nowhere: copy, decisions, argv and the static reporter."""
+
+_PRESENTATION_CLI = (
+    "cli/__main__.py",
+    "cli/main.py",
+    "cli/rich_reporter.py",
+    "cli/screen.py",
+    "cli/shell.py",
+    "cli/theme.py",
+)
+"""Modules that may render: the only places `rich` (and colour) may appear."""
+
+#: Packages a presentation module may name. Canonical types only: the renderer
+#: consumes engine values, it never reaches for a use case, a policy or an adapter.
+_CANONICAL_PREFIXES = (
+    f"{_PACKAGE}.domain",
+    f"{_PACKAGE}.application.ports",
+    f"{_PACKAGE}.cli",
+)
+
+_ENGINE_CLOCK = f"{_PACKAGE}.application.ports.services"
+"""The engine's time source. The header stamp must never be it."""
+
+_FORBIDDEN_LIBRARIES = ("satcfdi", "requests", "sqlite3", "openpyxl")
+"""Adapter dependencies: valid for CLI-4's composition, never for presentation."""
+
+_ANSI_ESCAPE = re.compile(r"\\x1b")
+_HEX_COLOUR = re.compile(r"#[0-9a-fA-F]{6}")
 
 
 def _sources() -> dict[str, str]:
@@ -141,31 +185,39 @@ def test_the_progress_port_imports_only_the_standard_library() -> None:
     assert external == []
 
 
-# --- M6-CLI-2: the presentation layer, before any animation ----------------
+# --- CLI-3: the classification ----------------------------------------------
 
 
-_PURE_CLI = ("cli/labels.py", "cli/render.py")
+def test_the_classification_covers_every_cli_module() -> None:
+    classified = set(_PURE_CLI) | set(_PRESENTATION_CLI)
 
-#: Packages a presentation module may name. Canonical types only: the renderer
-#: consumes engine values, it never reaches for a use case, a policy or an adapter.
-_CANONICAL_PREFIXES = (
-    f"{_PACKAGE}.domain",
-    f"{_PACKAGE}.application.ports",
-    f"{_PACKAGE}.cli",
-)
+    assert classified == {path for path in _sources() if path.startswith(_CLI_PREFIX)}
 
 
-def test_no_cli_module_draws_anything_yet() -> None:
-    """Presentation lands before animation; CLI-3 deletes this test when it animates."""
+def test_rich_is_imported_only_by_the_presentation_modules() -> None:
+    imports = _imports()
     offenders = [
-        path
-        for path, modules in _imports().items()
-        if path.startswith(_CLI_PREFIX) and any(_root(module) == "rich" for module in modules)
+        (path, module)
+        for path, modules in imports.items()
+        if path.startswith(_CLI_PREFIX)
+        for module in modules
+        if _root(module) == "rich" and path not in _PRESENTATION_CLI
     ]
     assert offenders == []
 
 
-def test_the_pure_presentation_modules_depend_only_on_canonical_types() -> None:
+def test_the_presentation_modules_actually_render_through_rich() -> None:
+    # The mirror image of the previous guard: the classification is not vacuous.
+    imports = _imports()
+
+    assert all(
+        any(_root(module) == "rich" for module in imports[path])
+        for path in _PRESENTATION_CLI
+        if path != "cli/__main__.py"
+    )
+
+
+def test_the_pure_modules_depend_only_on_canonical_types() -> None:
     imports = _imports()
     for path in _PURE_CLI:
         external = [
@@ -177,13 +229,31 @@ def test_the_pure_presentation_modules_depend_only_on_canonical_types() -> None:
         assert external == [], (path, external)
 
 
+def test_every_cli_module_stays_inside_canonical_and_presentation_dependencies() -> None:
+    imports = _imports()
+    for path in _PRESENTATION_CLI:
+        external = [
+            module
+            for module in imports[path]
+            if not module.startswith(_CANONICAL_PREFIXES)
+            and _root(module) not in sys.stdlib_module_names
+            and _root(module) != "rich"
+        ]
+        assert external == [], (path, external)
+
+
 def test_the_static_reporter_depends_on_the_port_it_implements() -> None:
     modules = _imports()["cli/reporter.py"]
     assert f"{_PACKAGE}.application.ports.progress" in modules
 
 
+def test_the_rich_reporter_depends_on_the_port_it_implements() -> None:
+    modules = _imports()["cli/rich_reporter.py"]
+    assert f"{_PACKAGE}.application.ports.progress" in modules
+
+
 def test_no_cli_module_reaches_the_adapters_yet() -> None:
-    """No composition root exists, so nothing here may wire infrastructure or facade."""
+    """CLI-3 composes presentation only; CLI-4 adds the real use case."""
     forbidden = (f"{_PACKAGE}.infrastructure", f"{_PACKAGE}.facade")
     offenders = [
         (path, module)
@@ -195,12 +265,84 @@ def test_no_cli_module_reaches_the_adapters_yet() -> None:
     assert offenders == []
 
 
+def test_the_cli_imports_no_infrastructure_libraries() -> None:
+    offenders = [
+        (path, module)
+        for path, modules in _imports().items()
+        if path.startswith(_CLI_PREFIX)
+        for module in modules
+        if _root(module) in _FORBIDDEN_LIBRARIES
+    ]
+    assert offenders == []
+
+
+# --- literals, surfaces and time --------------------------------------------
+
+
 def test_the_cli_never_writes_through_the_builtin_print() -> None:
-    # Every line goes through the injected stream, so the CLI stays testable and
-    # redirection keeps working without a global.
+    # Every line goes through the console the composition root owns, so the CLI
+    # stays testable and a redirect keeps working without a global.
     offenders = [
         path
         for path, source in _sources().items()
-        if path.startswith(_CLI_PREFIX) and "print(" in source
+        if path.startswith(_CLI_PREFIX)
+        and any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "print"
+            for node in ast.walk(ast.parse(source, filename=path))
+        )
     ]
     assert offenders == []
+
+
+def test_colour_and_control_sequences_live_only_in_the_theme() -> None:
+    offenders = [
+        path
+        for path, source in _sources().items()
+        if path.startswith(_CLI_PREFIX)
+        and path not in {"cli/theme.py", "cli/__init__.py"}
+        and (_ANSI_ESCAPE.search(source) is not None or _HEX_COLOUR.search(source) is not None)
+    ]
+    assert offenders == []
+
+
+def test_the_header_clock_is_not_the_engine_clock() -> None:
+    """Presentation time and domain time are different collaborators (§7b)."""
+    offenders = [
+        path
+        for path, modules in _imports().items()
+        if path.startswith(_CLI_PREFIX)
+        and any(module.startswith(_ENGINE_CLOCK) for module in modules)
+    ]
+    assert offenders == []
+
+
+def test_the_cli_never_sleeps() -> None:
+    offenders = [
+        path
+        for path, source in _sources().items()
+        if path.startswith(_CLI_PREFIX)
+        and any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "sleep"
+            for node in ast.walk(ast.parse(source, filename=path))
+        )
+    ]
+    assert offenders == []
+
+
+def test_the_dunder_main_only_delegates() -> None:
+    source = _sources()["cli/__main__.py"]
+    tree = ast.parse(source, filename="cli/__main__.py")
+
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    ]
+    # The module builds a ``SystemExit`` around one call to the composition root,
+    # and calls nothing else.
+    assert [node.func.id for node in calls] == ["SystemExit", "main"]
+    assert _imports()["cli/__main__.py"] == ["__future__", f"{_PACKAGE}.cli.main"]
