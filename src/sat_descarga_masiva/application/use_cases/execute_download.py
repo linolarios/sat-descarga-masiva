@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from sat_descarga_masiva.application.policies.backoff import PollingPolicy
+from sat_descarga_masiva.application.policies.download import split_date_range
 from sat_descarga_masiva.application.policies.sat_status import classify_verification
 from sat_descarga_masiva.application.ports.gateways import (
     AuthenticationGateway,
@@ -25,7 +28,11 @@ from sat_descarga_masiva.domain.errors import (
 )
 from sat_descarga_masiva.domain.model.credentials import SigningIdentity
 from sat_descarga_masiva.domain.model.query import DownloadQuery
-from sat_descarga_masiva.domain.model.results import DownloadOutcome, VerificationResult
+from sat_descarga_masiva.domain.model.results import (
+    DownloadOutcome,
+    RequestPackages,
+    VerificationResult,
+)
 from sat_descarga_masiva.domain.model.token import AccessToken
 from sat_descarga_masiva.domain.model.value_objects import RequestId, Rfc
 
@@ -39,6 +46,10 @@ _CLEAN_TERMINALS = frozenset(
         ErrorClassification.QUOTA_WAIT,
     }
 )
+
+# Answers that end a logical range successfully. PARTITION is deliberately absent:
+# it is an unresolved action that the range resolver must subdivide, not a result.
+_CLEAN_RESULTS = frozenset({ErrorClassification.OK, ErrorClassification.NOT_FOUND})
 
 
 class ExecuteDownloadUseCase:
@@ -68,7 +79,46 @@ class ExecuteDownloadUseCase:
         self._sleeper = sleeper
 
     def execute(self, query: DownloadQuery) -> DownloadOutcome:
-        """Run the full auth -> submit -> verify -> download workflow."""
+        """Run the workflow, partitioning the range whenever SAT demands it (5003)."""
+        return self._resolve_range(query)
+
+    def _resolve_range(self, query: DownloadQuery) -> DownloadOutcome:
+        """Resolve one logical range, subdividing it while SAT answers PARTITION.
+
+        A clean answer ends this range. PARTITION is an unresolved *action*, not
+        provenance: once every child resolves, the parent reports OK (if any
+        child had packages) or NOT_FOUND — never PARTITION. At the one-calendar-day
+        floor the range cannot be split any further, so PARTITION is returned
+        untouched and the caller must treat the range as non-clean.
+        """
+        outcome = self._run_once(query)
+        if outcome.classification is not ErrorClassification.PARTITION:
+            return outcome
+        halves = split_date_range(query.date_range)
+        if halves is None:
+            return outcome
+        left = self._resolve_range(replace(query, date_range=halves[0]))
+        if left.classification not in _CLEAN_RESULTS:
+            # Fail fast and discard whatever the resolved sibling had produced:
+            # the range will be retried as a whole (§7).
+            return left
+        right = self._resolve_range(replace(query, date_range=halves[1]))
+        if right.classification not in _CLEAN_RESULTS:
+            return right
+        merged = (
+            ErrorClassification.OK
+            if ErrorClassification.OK in (left.classification, right.classification)
+            else ErrorClassification.NOT_FOUND
+        )
+        return DownloadOutcome(
+            request_id=right.request_id,
+            state=right.state,
+            classification=merged,
+            batches=left.batches + right.batches,
+        )
+
+    def _run_once(self, query: DownloadQuery) -> DownloadOutcome:
+        """One SAT request: auth -> submit -> verify -> download its packages."""
         token = self._auth.authenticate(self._identity)
         submitted = self._requests.request(query, token)
 
@@ -84,17 +134,26 @@ class ExecuteDownloadUseCase:
         self._repository.save(request_id)
 
         verification = self._wait_for_resolution(request_id, query.rfc_solicitante, token)
-        if classify_verification(verification) is not ErrorClassification.OK:
-            # Clean terminal (no results / limit reached): nothing to download.
-            # The request_id is still surfaced for correlation/tracking.
-            return DownloadOutcome(request_id=request_id, state=verification.state, packages=())
+        classification = classify_verification(verification)
+        if classification is not ErrorClassification.OK:
+            # A real SAT answer with no packages to fetch. WHICH answer it is
+            # (nothing found / partition the range / quota exhausted) lives on
+            # the classification; package count must never encode it.
+            return DownloadOutcome(
+                request_id=request_id,
+                state=verification.state,
+                classification=classification,
+                batches=(),
+            )
+        packages = tuple(
+            self._downloader.download(package_id, query.rfc_solicitante, token)
+            for package_id in verification.ids_paquetes
+        )
         return DownloadOutcome(
             request_id=request_id,
             state=verification.state,
-            packages=tuple(
-                self._downloader.download(package_id, query.rfc_solicitante, token)
-                for package_id in verification.ids_paquetes
-            ),
+            classification=classification,
+            batches=(RequestPackages(request_id, packages),) if packages else (),
         )
 
     def _wait_for_resolution(

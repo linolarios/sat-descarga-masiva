@@ -55,19 +55,23 @@ class SatDownloadClient:
     def download_and_ingest(self, query: DownloadQuery) -> tuple[ExtractedXml, ...]:
         outcome = self._executor.execute(query)
         results: list[ExtractedXml] = []
-        for package in outcome.packages:
-            manifest = build_manifest(
-                sha256=sha256_hex(package.content),
-                client_rfc=query.rfc_solicitante,
-                service=query.service,
-                direction=query.direction,
-                request_id=outcome.request_id,
-                package_id=package.package_id,
-                downloaded_at=self._clock.now(),
-                satcfdi_version=self._versions.satcfdi_version,
-                application_version=self._versions.application_version,
-                query=query,
-                policy_version=self._policy_version,
-            )
-            results.extend(self._ingester.ingest(package, manifest))
+        # One manifest per package, stamped with the request that produced it —
+        # a partitioned run issues several requests, so the aggregate
+        # outcome.request_id is not valid package-level provenance (§6).
+        for batch in outcome.batches:
+            for package in batch.packages:
+                manifest = build_manifest(
+                    sha256=sha256_hex(package.content),
+                    client_rfc=query.rfc_solicitante,
+                    service=query.service,
+                    direction=query.direction,
+                    request_id=batch.request_id,
+                    package_id=package.package_id,
+                    downloaded_at=self._clock.now(),
+                    satcfdi_version=self._versions.satcfdi_version,
+                    application_version=self._versions.application_version,
+                    query=query,
+                    policy_version=self._policy_version,
+                )
+                results.extend(self._ingester.ingest(package, manifest))
         return tuple(results)
