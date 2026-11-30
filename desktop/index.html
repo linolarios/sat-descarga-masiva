@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SAT-CFDI CONTABILIDAD</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="stage">
+    <div id="design-surface" aria-label="SAT-CFDI Contabilidad menu">
+
+      <!-- outer phosphor frame -->
+      <div class="frame"></div>
+
+      <!-- header -->
+      <div class="hdr-icon" aria-hidden="true">
+        <svg viewBox="0 0 64 56" width="64" height="56">
+          <rect x="6" y="4" width="52" height="38" rx="5" fill="none" stroke="currentColor" stroke-width="3"/>
+          <rect x="14" y="11" width="36" height="24" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+          <rect x="2" y="44" width="60" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="3"/>
+          <line x1="10" y1="49" x2="30" y2="49" stroke="currentColor" stroke-width="2" stroke-dasharray="2 3"/>
+          <rect x="46" y="47" width="10" height="4" fill="none" stroke="currentColor" stroke-width="2"/>
+        </svg>
+      </div>
+      <div class="hdr-title">SAT-CFDI CONTABILIDAD</div>
+      <div class="hdr-sep"></div>
+      <div class="hdr-version">v1.0.0</div>
+      <div class="hdr-date">SÁB 28 NOV 2026</div>
+      <div class="hdr-time">10:24</div>
+
+      <!-- system status -->
+      <div class="rule rule-header"></div>
+      <div class="status-square"></div>
+      <div class="status-label">SISTEMA LISTO</div>
+
+      <!-- body -->
+      <div class="rule rule-status"></div>
+      <div class="body-divider"></div>
+
+      <!-- left: SAT computer artwork -->
+      <div class="artwork">
+        <svg class="art-svg" viewBox="0 0 267 253" width="267" height="253" aria-hidden="true">
+          <!-- extruded left depth face (dashed) -->
+          <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+            <path d="M28 10 L14 4 L14 148 L28 154" stroke-dasharray="5 5"/>
+            <path d="M28 36 L15 30" stroke-dasharray="4 6"/>
+            <path d="M28 120 L15 116" stroke-dasharray="4 6"/>
+          </g>
+          <!-- monitor (slight CCW perspective) -->
+          <g transform="rotate(-3 136 77)">
+            <rect x="28" y="2" width="216" height="150" rx="16" fill="none" stroke="currentColor" stroke-width="3.4"/>
+            <rect x="48" y="20" width="176" height="120" rx="6" fill="none" stroke="currentColor" stroke-width="2.8"/>
+            <!-- 2x2 dots -->
+            <g fill="currentColor" stroke="none">
+              <circle cx="124" cy="50" r="11"/>
+              <circle cx="158" cy="50" r="11"/>
+              <circle cx="124" cy="82" r="11"/>
+              <circle cx="158" cy="82" r="11"/>
+            </g>
+            <text x="84" y="137" font-family="PxVGA, monospace" font-size="34" font-weight="700"
+                  letter-spacing="4" fill="currentColor" stroke="none">SAT</text>
+          </g>
+          <!-- neck -->
+          <path d="M104 150 L182 150 L170 186 L116 186 Z" fill="none" stroke="currentColor" stroke-width="2.6"/>
+          <path d="M104 150 L182 150" stroke="currentColor" stroke-width="3.2"/>
+          <!-- base chassis (full width, reaches bottom) -->
+          <rect x="2" y="186" width="262" height="67" rx="10" fill="none" stroke="currentColor" stroke-width="3"/>
+          <!-- left paddle reaching left edge -->
+          <path d="M2 196 q-8 8 -8 20 q0 14 10 24 L18 240 L18 190 Z" fill="none" stroke="currentColor" stroke-width="2.4"/>
+          <path d="M0 196 q-6 8 -6 20 q0 14 9 24" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 4"/>
+          <!-- panel key rows (dashed) -->
+          <g stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <line x1="44" y1="206" x2="150" y2="206" stroke-dasharray="5 4"/>
+            <line x1="44" y1="222" x2="196" y2="222" stroke-dasharray="5 4"/>
+            <line x1="44" y1="238" x2="150" y2="238" stroke-dasharray="4 4"/>
+          </g>
+          <!-- small block -->
+          <rect x="158" y="216" width="16" height="10" fill="none" stroke="currentColor" stroke-width="2.2"/>
+          <!-- floppy slot -->
+          <rect x="204" y="212" width="52" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2.6"/>
+        </svg>
+      </div>
+
+
+      <!-- right: content -->
+      <h1 class="welcome">¡BIENVENIDO, CONTA!</h1>
+      <p class="desc">Tu asistente para la descarga, procesamiento y<br/>contabilidad de CFDI del SAT.</p>
+      <div class="content-rule"></div>
+      <div class="question">¿Qué quieres hacer hoy?</div>
+
+      <!-- menu -->
+      <ul class="menu" id="menu">
+        <li class="row selected" data-key="D"><span class="ptr">▶</span><span class="key">[D]</span><span class="label">Descargar del SAT</span></li>
+        <li class="row" data-key="P"><span class="ptr"></span><span class="key">[P]</span><span class="label">Procesar periodo</span></li>
+        <li class="row" data-key="H"><span class="ptr"></span><span class="key">[H]</span><span class="label">Historial y estado</span></li>
+        <li class="row" data-key="V"><span class="ptr"></span><span class="key">[V]</span><span class="label">Verificar sistema</span></li>
+        <li class="row" data-key="C"><span class="ptr"></span><span class="key">[C]</span><span class="label">Configuración</span></li>
+        <li class="row" data-key="S"><span class="ptr"></span><span class="key">[S]</span><span class="label">Salir</span></li>
+      </ul>
+
+      <!-- client / FIEL strip -->
+      <div class="rule rule-client"></div>
+      <div class="client-label">Cliente:</div>
+      <div class="client-value">ACME SA DE CV</div>
+      <div class="client-sep"></div>
+      <div class="fiel-label">FIEL:</div>
+      <div class="fiel-value" id="fiel-value">LISTA</div>
+      <div class="fiel-check" id="fiel-check">✓</div>
+
+      <!-- footer keycaps -->
+      <div class="rule rule-footer"></div>
+      <div class="keycap kc1">↑↓</div>
+      <div class="cap-label l1">Mover</div>
+      <div class="keycap kc2">Enter</div>
+      <div class="cap-label l2">Seleccionar</div>
+      <div class="keycap kc3">Esc</div>
+      <div class="cap-label l3">Salir</div>
+
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

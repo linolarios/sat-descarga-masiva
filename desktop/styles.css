@@ -1,0 +1,404 @@
+/* M6-DESKTOP-P0 — faithful reconstruction of reference-1536x1024.png
+   Canonical design surface: 1536 x 1024. All geometry in px on that surface. */
+
+@font-face {
+  font-family: "PxVGA";
+  src: url("assets/fonts/PerfectDOSVGA437Win.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "PxVGA";
+  src: url("assets/fonts/PerfectDOSVGA437Win.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  --bg: #000703;
+  --fg: #9dfb7b;
+  --fg-soft: #b0f690;
+  --dark: #000703;
+  --glow: 0 0 7px rgba(157, 251, 123, 0.55), 0 0 2px rgba(157, 251, 123, 0.85);
+  --glow-soft: 0 0 6px rgba(157, 251, 123, 0.35);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: #000703;
+  overflow: hidden;
+  font-family: "PxVGA", "Perfect DOS VGA 437", "DejaVu Sans Mono", monospace;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000703;
+}
+
+#design-surface {
+  position: relative;
+  width: 1536px;
+  height: 1024px;
+  flex: 0 0 auto;
+  background: var(--bg);
+  transform-origin: center center;
+  color: var(--fg);
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+}
+
+/* ---------- outer frame ---------- */
+.frame {
+  position: absolute;
+  left: 16px;
+  top: 19px;
+  width: 1503px;
+  height: 980px;
+  border: 3px solid var(--fg);
+  border-radius: 16px;
+  box-shadow: 0 0 10px rgba(157, 251, 123, 0.45), inset 0 0 10px rgba(157, 251, 123, 0.18);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ---------- header ---------- */
+.hdr-icon {
+  position: absolute;
+  left: 59px;
+  top: 34px;
+  width: 64px;
+  height: 56px;
+  color: var(--fg);
+  filter: drop-shadow(0 0 4px rgba(157, 251, 123, 0.6));
+  z-index: 2;
+}
+.hdr-title {
+  position: absolute;
+  left: 177px;
+  top: 42px;
+  font-size: 44px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  line-height: 1;
+  text-shadow: var(--glow);
+  z-index: 2;
+}
+.hdr-sep {
+  position: absolute;
+  left: 749px;
+  top: 46px;
+  width: 2px;
+  height: 40px;
+  background: var(--fg);
+  box-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.hdr-version {
+  position: absolute;
+  left: 796px;
+  top: 49px;
+  font-size: 30px;
+  letter-spacing: 2.2px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.hdr-date {
+  position: absolute;
+  left: 1074px;
+  top: 52px;
+  font-size: 30px;
+  letter-spacing: 1.9px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.hdr-time {
+  position: absolute;
+  left: 1392px;
+  top: 50px;
+  font-size: 30px;
+  letter-spacing: 2.2px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+
+/* ---------- horizontal rules ---------- */
+.rule {
+  position: absolute;
+  left: 21px;
+  width: 1494px;
+  height: 2px;
+  background: var(--fg);
+  box-shadow: var(--glow-soft);
+  z-index: 1;
+}
+.rule-header { top: 104px; }
+.rule-status { top: 170px; }
+.rule-client { top: 824px; }
+.rule-footer { top: 905px; }
+
+/* ---------- system status ---------- */
+.status-square {
+  position: absolute;
+  left: 54px;
+  top: 124px;
+  width: 26px;
+  height: 26px;
+  background: var(--fg);
+  box-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.status-label {
+  position: absolute;
+  left: 106px;
+  top: 122px;
+  font-size: 34px;
+  letter-spacing: -0.6px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+
+/* ---------- body ---------- */
+.body-divider {
+  position: absolute;
+  left: 407px;
+  top: 210px;
+  width: 3px;
+  height: 556px;
+  background: var(--fg);
+  box-shadow: var(--glow-soft);
+  z-index: 1;
+}
+
+/* ---------- artwork ---------- */
+.artwork {
+  position: absolute;
+  left: 86px;
+  top: 327px;
+  width: 267px;
+  height: 253px;
+  color: var(--fg);
+  filter: drop-shadow(0 0 5px rgba(157, 251, 123, 0.55));
+  z-index: 2;
+}
+.art-svg { display: block; }
+.art-sat {
+  position: absolute;
+  left: 118px;
+  top: 138px;
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  line-height: 1;
+  text-shadow: 0 0 6px rgba(157, 251, 123, 0.7);
+}
+
+/* ---------- content ---------- */
+.welcome {
+  position: absolute;
+  left: 470px;
+  top: 201px;
+  margin: 0;
+  font-size: 65px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  line-height: 1;
+  white-space: nowrap;
+  text-shadow: var(--glow);
+  z-index: 2;
+}
+.desc {
+  position: absolute;
+  left: 470px;
+  top: 268px;
+  margin: 0;
+  font-size: 31px;
+  letter-spacing: 1.7px;
+  line-height: 38px;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.content-rule {
+  position: absolute;
+  left: 466px;
+  top: 364px;
+  width: 1005px;
+  height: 2px;
+  background: var(--fg);
+  box-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.question {
+  position: absolute;
+  left: 470px;
+  top: 388px;
+  font-size: 34px;
+  letter-spacing: 1.8px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+
+/* ---------- menu ---------- */
+.menu {
+  position: absolute;
+  left: 466px;
+  top: 451px;
+  width: 985px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  z-index: 2;
+}
+.menu .row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 46px;
+  margin-bottom: 4px;
+  padding-left: 30px;
+  font-size: 34px;
+  letter-spacing: 1px;
+  line-height: 1;
+  white-space: nowrap;
+  border-radius: 6px;
+}
+.menu .row .ptr { width: 40px; text-align: left; }
+.menu .row .key { width: 150px; }
+.menu .row .label { flex: 1 1 auto; }
+.menu .row.selected {
+  background: var(--fg);
+  color: var(--dark);
+  text-shadow: none;
+  box-shadow: var(--glow-soft);
+}
+.menu .row.selected .label { font-weight: 700; }
+
+/* ---------- client strip ---------- */
+.client-label {
+  position: absolute;
+  left: 65px;
+  top: 845px;
+  font-size: 32px;
+  letter-spacing: 1px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.client-value {
+  position: absolute;
+  left: 239px;
+  top: 845px;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.client-sep {
+  position: absolute;
+  left: 1035px;
+  top: 844px;
+  width: 2px;
+  height: 42px;
+  background: var(--fg);
+  box-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.fiel-label {
+  position: absolute;
+  left: 1097px;
+  top: 847px;
+  font-size: 32px;
+  letter-spacing: 1px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.fiel-value {
+  position: absolute;
+  left: 1215px;
+  top: 847px;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: 2.6px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.fiel-check {
+  position: absolute;
+  left: 1343px;
+  top: 847px;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+
+/* ---------- footer keycaps ---------- */
+.rule-footer { top: 905px; }
+.keycap {
+  position: absolute;
+  top: 931px;
+  height: 37px;
+  line-height: 37px;
+  font-size: 28px;
+  color: var(--dark);
+  background: var(--fg);
+  border-radius: 6px;
+  box-shadow: var(--glow-soft);
+  z-index: 2;
+  text-align: center;
+}
+.kc1 { left: 63px; width: 63px; }
+.kc2 { left: 299px; width: 102px; }
+.kc3 { left: 696px; width: 71px; }
+.cap-label {
+  position: absolute;
+  top: 935px;
+  font-size: 30px;
+  letter-spacing: -0.6px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+  z-index: 2;
+}
+.l1 { left: 153px; }
+.l2 { left: 428px; }
+.l3 { left: 798px; }
+
+/* The reference typeface is taller-per-width than Perfect DOS VGA; a gentle
+   vertical stretch closes most of the residual cap-height gap without
+   widening glyphs. transform-origin:top keeps each element's measured top. */
+.hdr-title,
+.hdr-version,
+.hdr-date,
+.hdr-time,
+.status-label,
+.welcome,
+.desc,
+.question,
+.client-label,
+.client-value,
+.fiel-label,
+.fiel-value,
+.cap-label {
+  transform-origin: top left;
+  transform: scaleY(1.1);
+}
+
