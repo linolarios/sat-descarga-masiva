@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 import sat_descarga_masiva
+from sat_descarga_masiva.application.ports import services
 from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 from sat_descarga_masiva.domain.model.value_objects import Rfc
 from sat_descarga_masiva.infrastructure.credentials.client_fiel import ClientFielResolver
@@ -326,6 +327,62 @@ def test_a_key_that_will_not_open_is_not_reported_as_a_missing_file(tmp_path: Pa
 
     assert caught.value.problem is SetupProblem.INVALID_PASSWORD
     assert caught.value.problem is not SetupProblem.MISSING_PRIVATE_KEY
+
+
+# --- the resolved material (infrastructure-only) -----------------------------
+
+
+def test_resolve_material_returns_the_bytes_it_validated(tmp_path: Path) -> None:
+    cer, key = _cer(), _key()
+
+    material = _resolver(tmp_path, cer=cer, key=key).resolve_material(RFC)
+
+    assert material.identity.rfc == RFC
+    assert material.certificate == cer
+    assert material.private_key == key
+    assert material.password == PASSWORD
+    assert material.identity.sign(b"datos")  # the same identity `resolve` hands out
+
+
+def test_resolve_material_reads_the_vault_once(tmp_path: Path) -> None:
+    # The whole point of the seam: a session needs the raw material *and* the
+    # identity, and must not ask the user's keyring twice to get both.
+    vault = _Vault()
+
+    _resolver(tmp_path, vault=vault).resolve_material(RFC)
+
+    assert vault.asked == [RFC]
+
+
+def test_resolve_is_the_material_path_without_the_material(tmp_path: Path) -> None:
+    vault = _Vault()
+
+    identity = _resolver(tmp_path, vault=vault).resolve(RFC)
+
+    assert identity.rfc == RFC
+    assert vault.asked == [RFC]  # one resolution, one read
+
+
+def test_the_material_repr_reveals_no_secret(tmp_path: Path) -> None:
+    # `repr=False` gives the object its default repr, so a stray log line or an
+    # assertion that prints the object cannot surface the password or the key.
+    material = _resolver(
+        tmp_path, key=_key(SECRET), vault=_Vault(password=SECRET)
+    ).resolve_material(RFC)
+
+    text = repr(material)
+
+    assert SECRET not in text
+    assert material.certificate.hex()[:32] not in text
+    assert material.private_key.hex()[:32] not in text
+    assert "object at" in text  # the dataclass default, not a field printer
+
+
+def test_the_application_contract_does_not_expose_the_material() -> None:
+    # `resolve_material` is an infrastructure seam: the port the application sees
+    # still returns exactly one opaque identity.
+    assert not hasattr(services.ClientFielResolver, "resolve_material")
+    assert hasattr(services.ClientFielResolver, "resolve")
 
 
 # --- boundaries --------------------------------------------------------------

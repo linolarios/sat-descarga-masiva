@@ -19,6 +19,7 @@ Nothing here decides what to do with the identity; it hands back a
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,6 +29,28 @@ from sat_descarga_masiva.domain.model.credentials import SigningIdentity
 from sat_descarga_masiva.domain.model.value_objects import Rfc
 from sat_descarga_masiva.infrastructure.client_layout import resolve_client, resolve_fiel_pair
 from sat_descarga_masiva.infrastructure.credentials.fiel import CertificateFacts, read_certificate
+
+
+@dataclass(frozen=True, repr=False)
+class ResolvedFiel:
+    """Validated FIEL material plus the identity, for one run's composition (§6, §7).
+
+    A SAT session needs two representations of the same FIEL: our opaque
+    ``SigningIdentity`` and satcfdi's own ``Signer``, which must be built from the
+    certificate, the key and the password. Handing those bytes back from the
+    resolver is what keeps the *second* consumer from reading the files and asking
+    the keyring again — one resolution, one vault read, two signing objects.
+
+    It is **infrastructure-only**, lives for the length of one composition, and is
+    never stored, logged or serialised. ``repr=False`` gives it the default
+    ``object`` repr, so no field printer can put the password or the key bytes into
+    a traceback, a log line or a failing assertion.
+    """
+
+    identity: SigningIdentity
+    certificate: bytes
+    private_key: bytes
+    password: str
 
 
 class ClientFielResolver:
@@ -47,6 +70,15 @@ class ClientFielResolver:
         self._clock = clock
 
     def resolve(self, client: str) -> SigningIdentity:
+        return self.resolve_material(client).identity
+
+    def resolve_material(self, client: str) -> ResolvedFiel:
+        """Resolve once and hand back everything a SAT session needs (§7).
+
+        The preflight order is preserved: the client folder, the pair, the
+        certificate's own RFC and window, then the vault, then the key. An expired
+        or foreign certificate is refused before a password is ever requested.
+        """
         paths = resolve_client(self._data_root, client)
         cer_path, key_path = resolve_fiel_pair(paths)
 
@@ -70,7 +102,7 @@ class ClientFielResolver:
                 problem=SetupProblem.RFC_MISMATCH,
                 detail=f"carpeta: {rfc.value} · identidad: {identity.rfc}",
             )
-        return identity
+        return ResolvedFiel(identity=identity, certificate=cer, private_key=key, password=password)
 
     def _ensure_in_force(self, facts: CertificateFacts, rfc: Rfc) -> None:
         """Both bounds are inclusive (RFC 5280), so the last instant still counts."""
