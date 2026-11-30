@@ -38,6 +38,18 @@ class FielLoader(Protocol):
     def load(self, cer: bytes, key: bytes, password: str) -> SigningIdentity: ...
 
 
+class ClientFielResolver(Protocol):
+    """A client **name** → its usable signing identity, or a ``SetupError`` (§7).
+
+    The application asks by name and never learns the ``identidad/`` layout, so no
+    filesystem type crosses the boundary. ``SetupError`` is raised (rather than a
+    sentinel returned) because every refusal has a different fix and the copy that
+    names it belongs to the presentation layer.
+    """
+
+    def resolve(self, client: str) -> SigningIdentity: ...
+
+
 class CredentialVault(Protocol):
     """Resolves the FIEL password for a client (§6/§7a). Never leaks in repr/logs.
 

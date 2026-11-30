@@ -26,6 +26,11 @@ class SetupProblem(StrEnum):
     CLIENT_NOT_FOUND = "client_not_found"
     MISSING_CERTIFICATE = "missing_certificate"
     MISSING_PRIVATE_KEY = "missing_private_key"
+    # The file is *there* and still useless — a PEM `.cer`, a truncated download, a
+    # key from another client. A different fix from "copy the file you forgot", so
+    # a different code.
+    CERTIFICATE_UNREADABLE = "certificate_unreadable"
+    PRIVATE_KEY_UNREADABLE = "private_key_unreadable"
     MISSING_PASSWORD = "missing_password"
     INVALID_PASSWORD = "invalid_password"
     VAULT_UNAVAILABLE = "vault_unavailable"

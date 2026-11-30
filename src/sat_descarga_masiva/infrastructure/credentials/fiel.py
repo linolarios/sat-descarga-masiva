@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
+from datetime import datetime
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -10,7 +12,67 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_der_private_key
 
+from sat_descarga_masiva.application.setup import SetupError, SetupProblem
+from sat_descarga_masiva.domain.model.value_objects import Rfc
+
 _OID_RFC = x509.ObjectIdentifier("2.5.4.45")
+
+
+@dataclass(frozen=True)
+class CertificateFacts:
+    """What the certificate **itself** says, parsed once (§7).
+
+    The RFC comes from the subject attribute, not from the filename: §7 makes
+    download-ready require "the cert RFC matches the folder RFC", which is only a
+    meaningful test if the two are read from different places. The window is the
+    certificate's own, in aware UTC, so it can be compared against an injected
+    clock rather than against the process's idea of today.
+    """
+
+    rfc: Rfc
+    not_valid_before: datetime
+    not_valid_after: datetime
+
+
+def read_certificate(cer: bytes) -> CertificateFacts:
+    """Parse a DER ``.cer`` into its RFC and validity window.
+
+    A `.cer` that is not DER (a PEM file, an HTML error page, a truncated
+    download) is a *present but useless* file: it raises
+    ``SetupProblem.CERTIFICATE_UNREADABLE`` so the message can ask for the right
+    bytes instead of claiming the file is missing.
+    """
+    try:
+        certificate = x509.load_der_x509_certificate(cer)
+    except ValueError as error:
+        raise SetupError(
+            "no se pudo leer el certificado .cer",
+            problem=SetupProblem.CERTIFICATE_UNREADABLE,
+            detail="se esperaba un certificado DER",
+        ) from error
+    return CertificateFacts(
+        rfc=_rfc_of(certificate),
+        not_valid_before=certificate.not_valid_before_utc,
+        not_valid_after=certificate.not_valid_after_utc,
+    )
+
+
+def _rfc_of(certificate: x509.Certificate) -> Rfc:
+    """The RFC the certificate declares, or a refusal — never a guess and never ``None``."""
+    for attribute in certificate.subject.get_attributes_for_oid(_OID_RFC):
+        try:
+            return Rfc(str(attribute.value).split("/")[0])
+        except ValueError as error:
+            raise SetupError(
+                "el certificado declara un RFC ilegible",
+                problem=SetupProblem.RFC_MISMATCH,
+                detail="atributo 2.5.4.45 ilegible",
+            ) from error
+    raise SetupError(
+        "el certificado no declara RFC",
+        problem=SetupProblem.RFC_MISMATCH,
+        detail="atributo 2.5.4.45 ausente",
+    )
 
 
 class FielIdentity:
