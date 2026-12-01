@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · render</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>render.js: the state, drawn — never flattered</h1>
+  <!-- The strip carries the P0 literals, exactly as index.html ships them: a renderer
+       that repaints them with byte-identical strings is what lets the pixel gate stay
+       at zero. The page loads the shipped render.js and nothing else — no bridge, no
+       transport, because a projection must not need one. -->
+  <div class="status-label">SISTEMA LISTO</div>
+  <div class="client-value">ACME SA DE CV</div>
+  <div class="fiel-value" id="fiel-value">LISTA</div>
+  <div class="fiel-check" id="fiel-check">✓</div>
+  <ul class="menu" id="menu">
+    <li class="row" data-key="D"><span class="ptr"></span></li>
+    <li class="row" data-key="P"><span class="ptr"></span></li>
+    <li class="row" data-key="H"><span class="ptr"></span></li>
+    <li class="row" data-key="V"><span class="ptr"></span></li>
+    <li class="row" data-key="C"><span class="ptr"></span></li>
+    <li class="row" data-key="S"><span class="ptr"></span></li>
+  </ul>
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script src="../render.js"></script>
+  <script src="spec.js"></script>
+
+  <script>
+    var ALL = [
+      "download_from_sat",
+      "process_period",
+      "history_and_status",
+      "verify_system",
+      "configure"
+    ];
+
+    function happy(overrides) {
+      var state = {
+        ready: true,
+        detail: null,
+        client: { name: "ACME SA DE CV", rfc: null },
+        credentials: { readiness: "ready", detail: null },
+        commands: ALL
+      };
+      return Object.assign(state, overrides || {});
+    }
+
+    function everything() {
+      return true;
+    }
+
+    function label() {
+      return document.querySelector(".status-label").textContent;
+    }
+
+    function client() {
+      return document.querySelector(".client-value").textContent;
+    }
+
+    function fiel() {
+      return document.querySelector("#fiel-value").textContent;
+    }
+
+    function check() {
+      return document.querySelector("#fiel-check").textContent;
+    }
+
+    function row(key) {
+      return document.querySelector('#menu .row[data-key="' + key + '"]');
+    }
+
+    function dimmed() {
+      return Array.prototype.map
+        .call(document.querySelectorAll("#menu .row"), function (node) {
+          var key = node.getAttribute("data-key");
+          return key + (node.classList.contains("is-unavailable") ? "-" : "+");
+        })
+        .join(",");
+    }
+
+    function dimCount() {
+      return document.querySelectorAll("#menu .row.is-unavailable").length;
+    }
+
+    window.SpecTests = [
+      function () {
+        window.SatRender.render(happy(), everything);
+        window.Spec.record("a ready state paints the P0 status line", label() === "SISTEMA LISTO");
+        window.Spec.record("the client is drawn", client() === "ACME SA DE CV");
+        window.Spec.record("a ready credential is LISTA", fiel() === "LISTA");
+        window.Spec.record("a ready credential is a check mark", check() === "\u2713");
+        window.Spec.record("every offered command stays legible", dimCount() === 0);
+        return Promise.resolve();
+      },
+      function () {
+        // `detail` is presentation-safe, and it explains a refusal — it never turns one
+        // into a success.
+        window.SatRender.render(happy({ ready: false, detail: "falta la FIEL" }), everything);
+        window.Spec.record("a refusal shows its reason", label() === "falta la FIEL");
+        return Promise.resolve();
+      },
+      function () {
+        window.SatRender.render(happy({ ready: false, detail: null }), everything);
+        window.Spec.record(
+          "a refusal without a reason says NO LISTO",
+          label() === "SISTEMA NO LISTO"
+        );
+        window.SatRender.render(happy({ ready: false, detail: "   " }), everything);
+        window.Spec.record("whitespace is not a reason", label() === "SISTEMA NO LISTO");
+        window.SatRender.render(happy({ ready: true, detail: "modo demostracion" }), everything);
+        window.Spec.record("a ready state may explain itself", label() === "modo demostracion");
+        return Promise.resolve();
+      },
+      function () {
+        window.SatRender.render(
+          happy({ credentials: { readiness: "unknown", detail: null } }),
+          everything
+        );
+        window.Spec.record("an unlooked credential is a dash", fiel() === "\u2014");
+        window.Spec.record("an unlooked credential is no check mark", check() === "\u2014");
+        return Promise.resolve();
+      },
+      function () {
+        window.SatRender.render(
+          happy({ credentials: { readiness: "not_ready", detail: null } }),
+          everything
+        );
+        window.Spec.record("a missing credential is NO LISTA", fiel() === "NO LISTA");
+        window.Spec.record("a missing credential is a cross", check() === "\u2717");
+        window.Spec.record(
+          "a missing credential is styled as one",
+          document.querySelector("#fiel-value").classList.contains("is-not-ready")
+        );
+        window.SatRender.render(happy(), everything);
+        window.Spec.record(
+          "a ready credential drops the style",
+          !document.querySelector("#fiel-value").classList.contains("is-not-ready")
+        );
+        return Promise.resolve();
+      },
+      function () {
+        // A readiness this build does not know is not a readiness it may claim.
+        window.SatRender.render(
+          happy({ credentials: { readiness: "ready-ish", detail: null } }),
+          everything
+        );
+        window.Spec.record("an unknown readiness is a dash", fiel() === "\u2014");
+        window.Spec.record("an unknown readiness is no check mark", check() === "\u2014");
+        return Promise.resolve();
+      },
+      function () {
+        window.SatRender.render(happy({ client: null }), everything);
+        window.Spec.record("no client is SIN CLIENTE", client() === "SIN CLIENTE");
+        window.SatRender.render(happy({ client: { name: "  ", rfc: null } }), everything);
+        window.Spec.record("a nameless client is SIN CLIENTE", client() === "SIN CLIENTE");
+        return Promise.resolve();
+      },
+      function () {
+        // A state that is not a state is not evidence of anything.
+        window.SatRender.render(null, everything);
+        window.Spec.record("a missing state is SIN CONEXION", label() === "SIN CONEXI\u00d3N");
+        window.SatRender.render("ready", everything);
+        window.Spec.record("a string is not a state", label() === "SIN CONEXI\u00d3N");
+        window.SatRender.render({}, everything);
+        window.Spec.record("an empty state is not a ready one", label() === "SISTEMA NO LISTO");
+        window.Spec.record("an empty state is no credential", check() === "\u2014");
+        window.Spec.record("an empty state is no client", client() === "SIN CLIENTE");
+        return Promise.resolve();
+      },
+      function () {
+        // Availability is the caller's answer; the renderer only reflects it. `S` is
+        // lifecycle, so a state never has to offer it.
+        var offered = ["D", "C", "S"];
+        window.SatRender.render(happy(), function (key) {
+          return offered.indexOf(key) >= 0;
+        });
+        window.Spec.record("an unoffered key is dimmed", dimmed() === "D+,P-,H-,V-,C+,S+");
+        window.Spec.record(
+          "a dimmed row is announced as disabled",
+          row("P").getAttribute("aria-disabled") === "true"
+        );
+        window.Spec.record(
+          "an offered row is announced as enabled",
+          row("D").getAttribute("aria-disabled") === "false"
+        );
+        return Promise.resolve();
+      },
+      function () {
+        window.SatRender.checking(everything);
+        window.Spec.record("a checking surface says so", label() === "VERIFICANDO SISTEMA");
+        window.Spec.record("a checking surface claims no client", client() === "\u2014");
+        window.Spec.record("a checking surface claims no credential", check() === "\u2014");
+        return Promise.resolve();
+      },
+      function () {
+        window.SatRender.disconnected(everything);
+        window.Spec.record("a dead bridge is SIN CONEXION", label() === "SIN CONEXI\u00d3N");
+        window.Spec.record("a dead bridge has no client", client() === "SIN CLIENTE");
+        window.Spec.record("a dead bridge has no credential", check() === "\u2014");
+        return Promise.resolve();
+      },
+      function () {
+        // The transient notice borrows the line; `restore` gives it back to the last
+        // *state-derived* label, not to whatever the markup happened to carry.
+        window.SatRender.render(happy({ ready: false, detail: "falta la FIEL" }), everything);
+        window.SatRender.notice("EN DESARROLLO");
+        window.Spec.record("a notice takes the line", label() === "EN DESARROLLO");
+        window.Spec.record(
+          "the resting label is remembered",
+          window.SatRender.restingText() === "falta la FIEL"
+        );
+        window.SatRender.restore();
+        window.Spec.record("restore returns the state's own words", label() === "falta la FIEL");
+        return Promise.resolve();
+      }
+    ];
+  </script>
+</body>
+</html>

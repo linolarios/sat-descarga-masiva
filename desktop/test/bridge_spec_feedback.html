@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · feedback</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>the status line: one owner, one reuse, and no command the surface cannot offer</h1>
+  <!-- menu-actions.js against a stub transport with a pinned 120 ms feedback delay, so
+       "the line goes back to the state's own words" is a fact this page can check on a
+       schedule instead of a race it has to dodge. The state offers every command except
+       `process_period`: that row is exactly what an unavailable command looks like. -->
+  <div class="status-label">SISTEMA LISTO</div>
+  <div class="client-value">ACME SA DE CV</div>
+  <div class="fiel-value" id="fiel-value">LISTA</div>
+  <div class="fiel-check" id="fiel-check">✓</div>
+  <ul class="menu" id="menu">
+    <li class="row" data-key="D"><span class="ptr"></span></li>
+    <li class="row" data-key="P"><span class="ptr"></span></li>
+    <li class="row" data-key="H"><span class="ptr"></span></li>
+    <li class="row" data-key="V"><span class="ptr"></span></li>
+    <li class="row" data-key="C"><span class="ptr"></span></li>
+    <li class="row" data-key="S"><span class="ptr"></span></li>
+  </ul>
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.__SAT_TRANSPORT__ = { mode: "stub" };
+    // The only test seam in the product: a plain global a launch never sets.
+    window.__SAT_FEEDBACK__ = { revertMs: 120 };
+    window.__SAT_CALLS__ = [];
+    window.__SAT_STATE__ = {
+      ready: true,
+      detail: null,
+      client: { name: "ACME SA DE CV", rfc: null },
+      credentials: { readiness: "ready", detail: null },
+      commands: ["download_from_sat", "history_and_status", "verify_system", "configure"]
+    };
+    window.__SAT_REPLY__ = function (method, id, params) {
+      window.__SAT_CALLS__.push(method + ":" + (params && params.key ? params.key : ""));
+      if (method === "get_app_state") {
+        return { id: id, ok: true, result: window.__SAT_STATE__ };
+      }
+      if (method === "activate_menu") {
+        var key = String((params && params.key) || "").toUpperCase();
+        if (key === "S") return { id: id, ok: true, result: { action: "exit" } };
+        if (key === "H") {
+          return { id: id, ok: true, result: { action: "rejected", message: "no hay CFDI del periodo" } };
+        }
+        return { id: id, ok: true, result: { action: "deferred", message: null } };
+      }
+      if (method === "shutdown") return { id: id, ok: true, result: { closing: true } };
+      return { id: id, ok: true, result: {} };
+    };
+    window.__SAT_STUB__ = window.__SAT_REPLY__;
+  </script>
+  <script src="../bridge.js"></script>
+  <script src="../render.js"></script>
+  <script src="../menu-actions.js"></script>
+  <script src="spec.js"></script>
+
+  <script>
+    function status() {
+      return document.querySelector(".status-label").textContent;
+    }
+    function menuCalls() {
+      return window.__SAT_CALLS__.filter(function (call) {
+        return call.indexOf("get_app_state") !== 0;
+      });
+    }
+    function reset() {
+      window.__SAT_CALLS__ = [];
+    }
+    function sleep(ms) {
+      return new Promise(function (resolve) {
+        setTimeout(resolve, ms);
+      });
+    }
+    function settled() {
+      return new Promise(function (resolve) {
+        (function wait() {
+          var state = document.documentElement.getAttribute("data-sat-bridge");
+          if (state === "ready" || state === "unavailable") return resolve(state);
+          setTimeout(wait, 5);
+        })();
+      });
+    }
+    function row(key) {
+      return document.querySelector('#menu .row[data-key="' + key + '"]');
+    }
+
+    window.SpecTests = [
+      function () {
+        return settled().then(function (state) {
+          window.Spec.record("the surface settled on an answer", state === "ready");
+          window.Spec.record("a ready demo reads SISTEMA LISTO", status() === "SISTEMA LISTO");
+          window.Spec.record(
+            "the commands the state offers are recorded",
+            document.documentElement.getAttribute("data-sat-commands") ===
+              "download_from_sat,history_and_status,verify_system,configure"
+          );
+          window.Spec.record(
+            "an unoffered command is dimmed",
+            row("P").classList.contains("is-unavailable")
+          );
+          window.Spec.record(
+            "an offered command is not dimmed",
+            !row("D").classList.contains("is-unavailable")
+          );
+          window.Spec.record(
+            "exit is never dimmed: closing must work when nothing else does",
+            !row("S").classList.contains("is-unavailable")
+          );
+        });
+      },
+      function () {
+        reset();
+        var notice = null;
+        return window.__satMenu
+          .activate("D")
+          .then(function () {
+            notice = status();
+            return sleep(20);
+          })
+          .then(function () {
+            window.Spec.record("a deferred command says EN DESARROLLO", notice === "EN DESARROLLO");
+            window.Spec.record("the notice holds the line", status() === "EN DESARROLLO");
+            return sleep(140);
+          })
+          .then(function () {
+            window.Spec.record(
+              "the line returns to the state's own words",
+              status() === "SISTEMA LISTO"
+            );
+            window.Spec.record("a deferred command never shuts down", menuCalls().length === 1);
+          });
+      },
+      function () {
+        reset();
+        return window.__satMenu.activate("P").then(function (result) {
+          window.Spec.record("an unavailable command is answered locally", result === null);
+          window.Spec.record(
+            "an unavailable command never reaches the bridge",
+            menuCalls().length === 0
+          );
+          window.Spec.record("an unavailable command says NO DISPONIBLE", status() === "NO DISPONIBLE");
+        });
+      },
+      function () {
+        // A newer message owns the line until its own timer expires. The numbers are
+        // chosen so a stale timer would be visible: if `D`'s revert at 120 ms were still
+        // armed, it would have blanked `H`'s message long before the 140 ms reading.
+        reset();
+        return window.__satMenu
+          .activate("D")
+          .then(function () {
+            return sleep(60);
+          })
+          .then(function () {
+            return window.__satMenu.activate("H");
+          })
+          .then(function () {
+            return sleep(80);
+          })
+          .then(function () {
+            window.Spec.record(
+              "a newer message survives the older one's timer",
+              status() === "no hay CFDI del periodo"
+            );
+            return sleep(80);
+          })
+          .then(function () {
+            window.Spec.record(
+              "the newer message reverts on its own timer",
+              status() === "SISTEMA LISTO"
+            );
+          });
+      },
+      function () {
+        reset();
+        return window.__satMenu.activate("S").then(function () {
+          window.Spec.record(
+            "exit works even when the state offers nothing",
+            menuCalls().join(",") === "activate_menu:S,shutdown:"
+          );
+        });
+      }
+    ];
+  </script>
+</body>
+</html>

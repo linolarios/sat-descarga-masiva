@@ -36,7 +36,8 @@ PYTHONPATH=/usr/lib/python3/dist-packages \
 # loopback dev server: the same staged page over http://127.0.0.1:<port>/
 .venv/bin/python -m sat_descarga_masiva.composition.desktop --dev-server
 
-# the browser specs (readiness races, transport isolation, the exit chain)
+# the browser specs (readiness races, transport isolation, rendering,
+# state feedback, the exit chain)
 bash desktop/test/run_browser_tests.sh
 
 # the native smoke tier (needs a display; excluded from `make check`)
@@ -45,6 +46,12 @@ PYTHONPATH=/usr/lib/python3/dist-packages make desktop-smoke
 
 Structure: `desktop/` is the *design* directory (`design/` reference + evidence,
 `tools/` capture scripts, `test/` browser specs). The runtime is an **allowlist** of
-seven files staged into a temporary root (`desktop.runtime_assets`), so no design
+eight files staged into a temporary root (`desktop.runtime_assets`), so no design
 artifact is ever reachable from a window. `make check` runs the desktop tests with no
 GUI: the adapter is stdlib-only and the toolkit is imported where it is used.
+
+P1.1 also pins the states that are *not* the happy path — `candidate_notready.png`,
+`candidate_noclient.png` and `candidate_deferred.png` in `desktop/design/evidence/` — and
+gates them with the same thresholds as `candidate.png`
+(`tests/integration_offline/test_desktop_browser_states.py`). They are only rewritten on
+purpose, with `SAT_UPDATE_REFERENCES=1`, so an ordinary run cannot accept a drift.

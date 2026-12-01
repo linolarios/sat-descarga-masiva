@@ -160,6 +160,7 @@ def test_nothing_from_the_design_directory_is_staged() -> None:
         "styles.css",
         "app.js",
         "bridge.js",
+        "render.js",
         "menu-actions.js",
         "transport-config.js",
         "assets/fonts/PerfectDOSVGA437Win.ttf",

@@ -9,20 +9,58 @@
   <h1>the exit chain: only an exit answer closes the window</h1>
   <!-- This page loads the shipped menu-actions.js against a stub transport, so the
        rule "only action == exit calls shutdown" is proven where it is implemented —
-       in the module app.js dispatches into, with app.js unchanged. -->
+       in the module app.js dispatches into, with app.js unchanged.
+
+       P1.1 note: menu-actions.js now speaks through render.js, so the strip it paints
+       has to be here too — the same nodes index.html ships, in the same order. The
+       feedback delay is injected (20 ms) so the revert is a fact this page can check
+       instead of a race it has to avoid. -->
   <div class="status-label">SISTEMA LISTO</div>
+  <div class="client-value">ACME SA DE CV</div>
+  <div class="fiel-value" id="fiel-value">LISTA</div>
+  <div class="fiel-check" id="fiel-check">✓</div>
+  <ul class="menu" id="menu">
+    <li class="row" data-key="D"><span class="ptr"></span></li>
+    <li class="row" data-key="P"><span class="ptr"></span></li>
+    <li class="row" data-key="H"><span class="ptr"></span></li>
+    <li class="row" data-key="V"><span class="ptr"></span></li>
+    <li class="row" data-key="C"><span class="ptr"></span></li>
+    <li class="row" data-key="S"><span class="ptr"></span></li>
+  </ul>
   <div id="results"></div>
   <div id="summary"></div>
 
   <script>
     window.__SAT_TRANSPORT__ = { mode: "stub" };
+    // The only test seam in the product: a plain global that a launch never sets.
+    window.__SAT_FEEDBACK__ = { revertMs: 20 };
     window.__SAT_CALLS__ = [];
+    window.__SAT_STATE__ = {
+      ready: true,
+      detail: null,
+      client: { name: "ACME SA DE CV", rfc: null },
+      credentials: { readiness: "ready", detail: null },
+      commands: [
+        "download_from_sat",
+        "process_period",
+        "history_and_status",
+        "verify_system",
+        "configure"
+      ]
+    };
     window.__SAT_REPLY__ = function (method, id, params) {
       window.__SAT_CALLS__.push(method + ":" + (params && params.key ? params.key : ""));
+      if (method === "get_app_state") {
+        return { id: id, ok: true, result: window.__SAT_STATE__ };
+      }
       if (method === "activate_menu") {
         var key = String((params && params.key) || "").toUpperCase();
         if (key === "S") return { id: id, ok: true, result: { action: "exit" } };
-        if (key === "P") return { id: id, ok: true, result: { action: "rejected", message: "x" } };
+        if (key === "P") {
+          return { id: id, ok: true, result: { action: "rejected", message: "el periodo no tiene CFDI" } };
+        }
+        if (key === "H") return { id: id, ok: true, result: { action: "rejected", message: null } };
+        if (key === "C") return { id: id, ok: true, result: { action: "surprise" } };
         if (key === "V") return { id: id, ok: false, error: { code: "OPERATION_FAILED" } };
         return { id: id, ok: true, result: { action: "deferred", message: null } };
       }
@@ -32,6 +70,7 @@
     window.__SAT_STUB__ = window.__SAT_REPLY__;
   </script>
   <script src="../bridge.js"></script>
+  <script src="../render.js"></script>
   <script src="../menu-actions.js"></script>
   <script src="spec.js"></script>
 
@@ -51,22 +90,52 @@
     function reset() {
       window.__SAT_CALLS__ = [];
     }
+    function sleep(ms) {
+      return new Promise(function (resolve) {
+        setTimeout(resolve, ms);
+      });
+    }
+    // Boot is a read over the transport, so it settles after this file has parsed.
+    function settled() {
+      return new Promise(function (resolve) {
+        (function wait() {
+          var state = document.documentElement.getAttribute("data-sat-bridge");
+          if (state === "ready" || state === "unavailable") return resolve(state);
+          setTimeout(wait, 5);
+        })();
+      });
+    }
 
     window.SpecTests = [
       function () {
-        window.Spec.record(
-          "the surface read the application state at boot",
-          document.documentElement.getAttribute("data-sat-bridge") === "ready"
-        );
-        // The wiring app.js relies on: a dispatched menu:activate must reach the bridge.
-        document.dispatchEvent(new CustomEvent("menu:activate", { detail: { key: "D" } }));
-        return new Promise(function (r) { setTimeout(r, 30); }).then(function () {
+        return settled().then(function (state) {
+          window.Spec.record("the surface read the application state at boot", state === "ready");
+          window.Spec.record("the surface paints the state it read", status() === "SISTEMA LISTO");
           window.Spec.record(
-            "menu:activate from app.js reaches the bridge",
-            menuCalls()[0] === "activate_menu:D"
+            "the surface reports which transport answered",
+            document.documentElement.getAttribute("data-sat-mode") === "stub"
           );
-          window.Spec.record("a deferred command never shuts down", menuCalls().length === 1);
-          window.Spec.record("the status line is untouched", status() === "SISTEMA LISTO");
+          reset();
+          var early = null;
+          // The wiring app.js relies on: a dispatched menu:activate must reach the bridge.
+          document.dispatchEvent(new CustomEvent("menu:activate", { detail: { key: "D" } }));
+          return sleep(5)
+            .then(function () {
+              early = status();
+              return sleep(40);
+            })
+            .then(function () {
+              window.Spec.record(
+                "menu:activate from app.js reaches the bridge",
+                menuCalls()[0] === "activate_menu:D"
+              );
+              window.Spec.record("a deferred command never shuts down", menuCalls().length === 1);
+              window.Spec.record("a deferred command says EN DESARROLLO", early === "EN DESARROLLO");
+              window.Spec.record(
+                "the line goes back to the state's own words",
+                status() === "SISTEMA LISTO"
+              );
+            });
         });
       },
       function () {
@@ -76,6 +145,7 @@
             "exit invokes shutdown",
             menuCalls().join(",") === "activate_menu:S,shutdown:"
           );
+          window.Spec.record("exit leaves a live status line", status() === "SISTEMA LISTO");
         });
       },
       function () {
@@ -83,9 +153,25 @@
         return window.__satMenu.activate("P").then(function () {
           window.Spec.record("a refusal never shuts down", menuCalls().length === 1);
           window.Spec.record(
-            "a refusal is shown on the status line",
-            status() === "ERROR: NO DISPONIBLE"
+            "a refusal shows the reason the application gave",
+            status() === "el periodo no tiene CFDI"
           );
+        });
+      },
+      function () {
+        reset();
+        return window.__satMenu.activate("H").then(function () {
+          window.Spec.record(
+            "a refusal without a reason is NO DISPONIBLE",
+            status() === "NO DISPONIBLE"
+          );
+        });
+      },
+      function () {
+        reset();
+        return window.__satMenu.activate("C").then(function () {
+          window.Spec.record("an unknown action is not a success", status() === "NO DISPONIBLE");
+          window.Spec.record("an unknown action never shuts down", menuCalls().length === 1);
         });
       },
       function () {
@@ -93,17 +179,6 @@
         return window.__satMenu.activate("V").then(function () {
           window.Spec.record("an error never shuts down", menuCalls().length === 1);
           window.Spec.record("the error code is shown", status() === "ERROR: OPERATION_FAILED");
-        });
-      },
-      function () {
-        reset();
-        return window.__satMenu.activate("D").then(function () {
-          window.Spec.record("a good command restores the status line", status() === "SISTEMA LISTO");
-          window.Spec.record(
-            "the surface reports which transport answered",
-            document.documentElement.getAttribute("data-sat-bridge") === "ready" &&
-              document.documentElement.getAttribute("data-sat-mode") === "stub"
-          );
         });
       }
     ];

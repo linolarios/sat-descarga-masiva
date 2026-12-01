@@ -51,7 +51,7 @@ _FORBIDDEN_PREFIXES = (
 _FORBIDDEN_LIBRARIES = ("satcfdi", "requests", "keyring", "lxml", "webview", "gi", "PyQt5")
 
 #: The shipped scripts the surface actually runs.
-_SHIPPED_SCRIPTS = ("app.js", "bridge.js", "menu-actions.js", "transport-config.js")
+_SHIPPED_SCRIPTS = ("app.js", "bridge.js", "menu-actions.js", "render.js", "transport-config.js")
 
 
 def _modules(root: Path) -> dict[str, str]:
@@ -275,7 +275,13 @@ def test_the_markup_loads_the_scripts_in_order() -> None:
     markup = (_FRONTEND / "index.html").read_text(encoding="utf-8")
     order = [
         markup.index(name)
-        for name in ("transport-config.js", "bridge.js", "menu-actions.js", "app.js")
+        for name in (
+            "transport-config.js",
+            "bridge.js",
+            "render.js",
+            "menu-actions.js",
+            "app.js",
+        )
     ]
 
     assert order == sorted(order), "the transport must exist before anything asks for it"
@@ -287,3 +293,19 @@ def test_the_surface_never_reads_the_clock_from_the_page() -> None:
 
     assert "Date" not in app_js
     assert "setTimeout" not in app_js
+
+
+def test_the_renderer_carries_no_clock_and_no_timer() -> None:
+    """The state painter is a pure projection: it may not schedule anything either."""
+    source = (_FRONTEND / "render.js").read_text(encoding="utf-8")
+
+    for token in ("Date", "setTimeout", "setInterval"):
+        assert token not in source, token
+
+
+def test_the_renderer_names_no_bridge_and_no_command() -> None:
+    """Presentation only: the painter must not know what a command or a transport is."""
+    source = (_FRONTEND / "render.js").read_text(encoding="utf-8")
+
+    for token in ("SatBridge", "activate_menu", "download_from_sat", "shutdown"):
+        assert token not in source, token

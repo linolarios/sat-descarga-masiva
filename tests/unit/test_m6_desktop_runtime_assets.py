@@ -62,6 +62,7 @@ def test_the_allowlist_is_the_agreed_manifest() -> None:
         "styles.css",
         "app.js",
         "bridge.js",
+        "render.js",
         "menu-actions.js",
         "transport-config.js",
         "assets/fonts/PerfectDOSVGA437Win.ttf",

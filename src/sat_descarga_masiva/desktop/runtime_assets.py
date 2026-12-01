@@ -49,6 +49,7 @@ RUNTIME_ASSETS: Final[tuple[str, ...]] = (
     "styles.css",
     "app.js",
     "bridge.js",
+    "render.js",
     "menu-actions.js",
     "transport-config.js",
     "assets/fonts/PerfectDOSVGA437Win.ttf",

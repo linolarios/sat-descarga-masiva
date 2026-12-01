@@ -402,3 +402,50 @@ html, body {
   transform: scaleY(1.1);
 }
 
+
+/* ---------- M6-DESKTOP-P1.1 — interaction and state feedback ----------
+   Everything below is additive: no P0 selector, geometry or colour is redefined, so the
+   happy path repaints byte-for-byte what candidate.png already pins. */
+
+/* The surface takes the focus on boot so the window is live under the keyboard. The ring
+   is suppressed because the phosphor frame *is* the focus indicator, and because a focus
+   ring on a 1536x1024 surface would be a P0 pixel change with no meaning. */
+#design-surface:focus,
+#design-surface:focus-visible {
+  outline: none;
+}
+
+/* Hover is a hint, never a selection: the pointer stays where the person put it. */
+.menu .row:hover {
+  cursor: pointer;
+  background: rgba(157, 251, 123, 0.14);
+}
+.menu .row:hover .label { font-weight: 700; }
+.menu .row:hover.selected { background: var(--fg); }
+
+/* An unavailable command is dimmed, not hidden: the menu a person sees is the menu the
+   application describes. The dimming is colour only — no box, no icon, no shift — so an
+   unsupported command never changes the layout it shares with a supported one. */
+.menu .row.is-unavailable {
+  color: #4f8c46;
+  text-shadow: none;
+}
+.menu .row.is-unavailable:hover {
+  cursor: not-allowed;
+  background: transparent;
+}
+.menu .row.is-unavailable .label { font-weight: 400; }
+.menu .row.is-unavailable.selected {
+  background: #4f8c46;
+  color: var(--dark);
+  text-shadow: none;
+  box-shadow: none;
+}
+
+/* `NO LISTA` is three characters wider than `LISTA`, and the check mark sits at x=1343.
+   The strip is fixed geometry, so the value tightens instead of colliding with it. */
+.fiel-value.is-not-ready {
+  font-size: 24px;
+  letter-spacing: 0;
+}
+

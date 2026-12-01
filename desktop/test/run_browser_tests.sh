@@ -17,6 +17,8 @@ PAGES=(
   bridge_spec_modes.html
   bridge_spec_static.html
   bridge_spec_exit.html
+  bridge_spec_render.html
+  bridge_spec_feedback.html
 )
 status=0
 for page in "${PAGES[@]}"; do
