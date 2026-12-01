@@ -21,6 +21,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-cov>=5.0", "pytest-mock>=3.12", "reportlab>=4.0", "responses>=0.25",
        "freezegun>=1.4", "hypothesis>=6.100", "ruff>=0.5", "mypy>=1.10", "pre-commit>=3.7"]
+# The desktop surface (M6-DESKTOP-P1). pywebview only: the GTK/WebKit bindings it
+# drives are system libraries, deliberately not a wheel dependency of this project.
+desktop = ["pywebview>=5.0"]
 
 [build-system]
 requires = ["hatchling"]
@@ -32,6 +35,9 @@ packages = ["src/sat_descarga_masiva"]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# `desktop/` is the M6 design/reference directory plus its ad-hoc measurement tools:
+# not package code (it is not type-checked either — `mypy files = ["src"]`).
+extend-exclude = ["desktop"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "PL"]
 [tool.ruff.lint.per-file-ignores]
@@ -45,6 +51,9 @@ files = ["src"]   # tests intentionally import not-yet-built symbols (TDD)
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]
-markers = ["integration: hits the live SAT (needs FIEL de pruebas); off by default"]
+markers = [
+    "integration: hits the live SAT (needs FIEL de pruebas); off by default",
+    "desktop_native: drives a real GTK/WebKit window; excluded from `make check`, run via `make desktop-smoke`",
+]
 [tool.coverage.run]
 source = ["sat_descarga_masiva"]

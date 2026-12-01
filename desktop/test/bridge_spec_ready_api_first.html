@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · readiness · api first</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>readiness: the API is already there</h1>
+  <!-- Case A: pywebview injected its API before bridge.js ran. A surface must not
+       wait for an event that has already happened. -->
+  <script src="fake-bridge.js"></script>
+  <script>
+    window.__SAT_CALLS__ = [];
+    window.__SAT_TRANSPORT__ = { mode: "pywebview", readyTimeout: 400 };
+    window.FakeBridge.installPyWebview(window.__SAT_CALLS__);
+  </script>
+  <script src="../bridge.js"></script>
+  <script src="spec.js"></script>
+
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.SpecTests = [
+      function () {
+        return window.SatBridge.ready.then(
+          function () {
+            window.Spec.record("ready resolves without an event", true);
+          },
+          function (error) {
+            window.Spec.record("ready resolves without an event", false, error && error.code);
+          }
+        );
+      },
+      function () {
+        return window.SatBridge.invoke("ping", {}).then(function (result) {
+          window.Spec.record("invoke reaches the injected api", result && result.pong === true);
+          window.Spec.record("the request id comes back", typeof result.id === "string");
+        });
+      }
+    ];
+  </script>
+</body>
+</html>

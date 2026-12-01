@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · readiness · event after</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>readiness: the API arrives after the listener</h1>
+  <!-- Case B: the listener is registered first, then pywebview injects its API and
+       fires pywebviewready. The promise must not reject in the gap. -->
+  <script>
+    window.__SAT_CALLS__ = [];
+    window.__SAT_TRANSPORT__ = { mode: "pywebview", readyTimeout: 2000 };
+  </script>
+  <script src="fake-bridge.js"></script>
+  <script src="../bridge.js"></script>
+  <script src="spec.js"></script>
+
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    var settled = false;
+    window.SatBridge.ready.then(
+      function () {
+        settled = true;
+      },
+      function () {
+        settled = false;
+      }
+    );
+
+    window.SpecTests = [
+      function () {
+        return new Promise(function (resolve) {
+          setTimeout(resolve, 20);
+        }).then(function () {
+          window.Spec.record("ready is still pending before the api exists", !settled);
+          window.FakeBridge.installPyWebview(window.__SAT_CALLS__);
+          window.dispatchEvent(new Event("pywebviewready"));
+        });
+      },
+      function () {
+        return window.SatBridge.ready.then(function () {
+          window.Spec.record("ready resolves after the event", true);
+        });
+      },
+      function () {
+        return window.SatBridge.invoke("get_app_state", {}).then(function (result) {
+          window.Spec.record("invoke works once ready", result && result.ready === true);
+        });
+      }
+    ];
+  </script>
+</body>
+</html>

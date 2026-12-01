@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · transport modes</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>http mode: the configured transport, and only it</h1>
+  <!-- A transport is selected, never sniffed. In http mode the page must never look at
+       window.pywebview; the getter below throws if anything does. -->
+  <script>
+    window.__SAT_TRANSPORT__ = { mode: "http", base: "/api", token: "tok-1" };
+    window.__SAT_REQUESTS__ = [];
+    window.__SAT_RESPONSE__ = { id: "r-1", ok: true, result: { ready: true } };
+  </script>
+  <script src="fake-bridge.js"></script>
+  <script>
+    window.FakeBridge.forbidPyWebview();
+    window.__SAT_REAL_FETCH__ = window.fetch;
+    // Two orthogonal facts, kept apart on purpose: `status` is the HTTP answer
+    // (transport validity) and `ok` is the envelope (the application's answer).
+    window.fetch = function (url, init) {
+      window.__SAT_REQUESTS__.push({ url: url, init: init });
+      var body = JSON.parse(init.body);
+      var response = window.__SAT_RESPONSE__;
+      var httpOk = response.status === undefined || response.status < 400;
+      return Promise.resolve({
+        ok: httpOk,
+        json: function () {
+          return Promise.resolve({
+            id: response.id === undefined ? body.id : response.id,
+            ok: response.ok === undefined ? true : response.ok,
+            result: response.result,
+            error: response.error
+          });
+        }
+      });
+    };
+  </script>
+  <script src="../bridge.js"></script>
+  <script src="spec.js"></script>
+
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.SpecTests = [
+      function () {
+        return window.SatBridge.invoke("get_app_state", {}).then(function (result) {
+          window.Spec.record("http mode resolves the envelope result", result.ready === true);
+          window.Spec.record("the request id is echoed", typeof result.id === "string");
+        });
+      },
+      function () {
+        var request = window.__SAT_REQUESTS__[0];
+        window.Spec.record("the call posts to the configured base", request.url === "/api/get_app_state");
+        window.Spec.record("the method is POST", request.init.method === "POST");
+        window.Spec.record(
+          "the launch token is sent",
+          request.init.headers["X-Sat-Token"] === "tok-1"
+        );
+        return Promise.resolve();
+      },
+      function () {
+        // A refusal is a transport error, not an application answer.
+        window.__SAT_RESPONSE__ = { status: 403 };
+        return window.Spec.expectRejection(
+          "a non-2xx answer is BACKEND_UNAVAILABLE",
+          window.SatBridge.invoke("ping", {}),
+          "BACKEND_UNAVAILABLE"
+        );
+      },
+      function () {
+        // An answer for another request must never be accepted as this one's.
+        window.__SAT_RESPONSE__ = { id: "r-999", ok: true, result: {} };
+        return window.Spec.expectRejection(
+          "a mismatched request id is refused",
+          window.SatBridge.invoke("ping", {}),
+          "OPERATION_FAILED"
+        );
+      },
+      function () {
+        // An error envelope surfaces its own code rather than a generic failure.
+        window.__SAT_RESPONSE__ = { ok: false, error: { code: "OPERATION_FAILED" } };
+        return window.Spec.expectRejection(
+          "an error envelope surfaces its code",
+          window.SatBridge.invoke("ping", {}),
+          "OPERATION_FAILED"
+        );
+      }
+    ];
+  </script>
+</body>
+</html>

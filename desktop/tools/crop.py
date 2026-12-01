@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Crop reference regions for visual inspection (evidence only)."""
+
 from __future__ import annotations
 
 import pathlib

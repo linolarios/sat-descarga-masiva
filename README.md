@@ -17,3 +17,34 @@ make check     # ruff + mypy(strict) + unit tests -> green
 
 Layers: `domain ← application (ports/policies/use_cases) ← infrastructure`, thin `facade`.
 Dependency rule: no SAT/SOAP/XML/HTTP/crypto outside `infrastructure`.
+
+## Desktop surface (M6-DESKTOP-P1)
+
+A second presentation surface over the same ports: a retro terminal-style window
+(`desktop/index.html`) driven by `application/ports/desktop.py`. It is **demo-only** in
+this milestone — the provider returns the P0 mock's own facts, so nothing is
+downloaded, processed or posted, and both launch modes say so on stderr.
+
+```bash
+# one-time: the desktop extra (pywebview); GTK/WebKit come from the system
+.venv/bin/uv sync --extra desktop
+
+# native window (Linux/GTK; Windows gets WebView2 via platform_backend.select_backend)
+PYTHONPATH=/usr/lib/python3/dist-packages \
+  .venv/bin/python -m sat_descarga_masiva.composition.desktop
+
+# loopback dev server: the same staged page over http://127.0.0.1:<port>/
+.venv/bin/python -m sat_descarga_masiva.composition.desktop --dev-server
+
+# the browser specs (readiness races, transport isolation, the exit chain)
+bash desktop/test/run_browser_tests.sh
+
+# the native smoke tier (needs a display; excluded from `make check`)
+PYTHONPATH=/usr/lib/python3/dist-packages make desktop-smoke
+```
+
+Structure: `desktop/` is the *design* directory (`design/` reference + evidence,
+`tools/` capture scripts, `test/` browser specs). The runtime is an **allowlist** of
+seven files staged into a temporary root (`desktop.runtime_assets`), so no design
+artifact is ever reachable from a window. `make check` runs the desktop tests with no
+GUI: the adapter is stdlib-only and the toolkit is imported where it is used.

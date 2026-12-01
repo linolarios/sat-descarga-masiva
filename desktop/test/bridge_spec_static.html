@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · static mode</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>none mode: a static snapshot has no backend</h1>
+  <!-- The repo copy of transport-config.js declares {mode:"none"} so the page can be
+       opened from disk for design work. Every call must fail honestly, not silently
+       pretend a command happened. -->
+  <script>
+    window.__SAT_TRANSPORT__ = { mode: "none" };
+  </script>
+  <script src="fake-bridge.js"></script>
+  <script>
+    window.FakeBridge.forbidPyWebview();
+    window.fetch = function () {
+      throw new Error("none mode must not reach the network");
+    };
+  </script>
+  <script src="../bridge.js"></script>
+  <script src="spec.js"></script>
+
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.SpecTests = [
+      function () {
+        window.Spec.record("the mode is none", window.SatBridge.mode === "none");
+        return Promise.resolve();
+      },
+      function () {
+        return window.Spec.expectRejection(
+          "reading the state fails with BACKEND_UNAVAILABLE",
+          window.SatBridge.invoke("get_app_state", {}),
+          "BACKEND_UNAVAILABLE"
+        );
+      },
+      function () {
+        return window.Spec.expectRejection(
+          "activation fails rather than pretending",
+          window.SatBridge.invoke("activate_menu", { key: "D" }),
+          "BACKEND_UNAVAILABLE"
+        );
+      }
+    ];
+  </script>
+</body>
+</html>

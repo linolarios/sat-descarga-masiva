@@ -5,6 +5,7 @@ Pure offline analysis with Pillow: no network, no rendering. Emits a
 machine-readable regions.json and a human-readable report. Every value in
 regions.json is measured from the pinned reference PNG; nothing is eyeballed.
 """
+
 from __future__ import annotations
 
 import collections
@@ -73,7 +74,7 @@ def row_bands(px, W, H, x0, x1, y0, y1, thr, min_gap=4, min_ink=1):
         flags.append(c >= min_ink)
     raw = runs(flags)
     merged = []
-    for (a, b) in raw:
+    for a, b in raw:
         a2, b2 = a + y0, b + y0
         if merged and a2 - merged[-1][1] <= min_gap:
             merged[-1] = (merged[-1][0], b2)
@@ -92,7 +93,7 @@ def col_bands(px, W, H, x0, x1, y0, y1, thr, min_gap=8, min_ink=1):
         flags.append(c >= min_ink)
     raw = runs(flags)
     merged = []
-    for (a, b) in raw:
+    for a, b in raw:
         a2, b2 = a + x0, b + x0
         if merged and a2 - merged[-1][1] <= min_gap:
             merged[-1] = (merged[-1][0], b2)
@@ -150,6 +151,7 @@ def main():
     # ---- horizontal rules: rows with a large ink fraction ---------------
     h_rule_flags = [ink_rows[y] > 0.80 * W for y in range(H)]
     h_rule_runs = runs(h_rule_flags)
+
     # expand each run to its actual x extent
     def x_extent_on_rows(y0, y1):
         xs0, xs1 = W, -1
@@ -163,7 +165,7 @@ def main():
         return xs0, xs1
 
     horizontal_rules = []
-    for (y0, y1) in h_rule_runs:
+    for y0, y1 in h_rule_runs:
         xs0, xs1 = x_extent_on_rows(y0, y1)
         horizontal_rules.append(
             {
@@ -173,7 +175,7 @@ def main():
                 "x0": xs0,
                 "x1": xs1,
                 "span_px": xs1 - xs0,
-                "ink_pct_of_width": round(100.0 * min(ink_rows[y0:y1 + 1]) / W, 2),
+                "ink_pct_of_width": round(100.0 * min(ink_rows[y0 : y1 + 1]) / W, 2),
             }
         )
 
@@ -186,7 +188,7 @@ def main():
         v_flags.append(c > 0.60 * (body_bottom - body_top))
     v_runs = runs(v_flags)
     vertical_rules = []
-    for (x0, x1) in v_runs:
+    for x0, x1 in v_runs:
         # vertical extent of ink in that column band
         ys0, ys1 = H, -1
         for x in range(x0, x1 + 1):
@@ -224,7 +226,7 @@ def main():
     flags = [content_counts[y] >= 1 for y in range(body_top, body_bot)]
     raw_content = runs(flags)
     content_elements = []
-    for (a, b) in raw_content:
+    for a, b in raw_content:
         y0, y1 = a + body_top, b + body_top
         covs = [content_counts[y] / content_w for y in range(y0, y1 + 1)]
         avg_cov = sum(covs) / len(covs)
@@ -352,7 +354,6 @@ def main():
 
     OUT_JSON.write_text(json.dumps(result, indent=2))
     print(json.dumps(result, indent=2))
-
 
 
 if __name__ == "__main__":

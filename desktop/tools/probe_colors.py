@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Sample colour tokens from specific reference regions (median of ink pixels)."""
+
 from __future__ import annotations
 
 import collections
@@ -33,7 +34,11 @@ def main():
         if not rs:
             return None
         return {
-            "median": [int(statistics.median(rs)), int(statistics.median(gs)), int(statistics.median(bs))],
+            "median": [
+                int(statistics.median(rs)),
+                int(statistics.median(gs)),
+                int(statistics.median(bs)),
+            ],
             "mode": list(collections.Counter(zip(rs, gs, bs)).most_common(1)[0][0]),
             "n": len(rs),
         }
@@ -49,7 +54,13 @@ def main():
                     bs.append(c[2])
         if not rs:
             return None
-        return {"median": [int(statistics.median(rs)), int(statistics.median(gs)), int(statistics.median(bs))]}
+        return {
+            "median": [
+                int(statistics.median(rs)),
+                int(statistics.median(gs)),
+                int(statistics.median(bs)),
+            ]
+        }
 
     out = {
         "frame_stroke": median_ink(200, 1300, 20, 24),

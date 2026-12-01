@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compare candidate render against the pinned reference. Emits evidence + metrics."""
+
 from __future__ import annotations
 
 import json
@@ -42,10 +43,14 @@ def geometry(im):
     for y in range(H):
         for x in range(W):
             if lum(px[x, y]) > thr:
-                if x < minx: minx = x
-                if x > maxx: maxx = x
-                if y < miny: miny = y
-                if y > maxy: maxy = y
+                if x < minx:
+                    minx = x
+                if x > maxx:
+                    maxx = x
+                if y < miny:
+                    miny = y
+                if y > maxy:
+                    maxy = y
     # horizontal rules (full width)
     rowc = [0] * H
     for y in range(H):
@@ -63,7 +68,7 @@ def geometry(im):
     for y in body:
         c = sum(1 for x in range(cx0, cx1) if lum(px[x, y]) > thr)
         flags.append(c / (cx1 - cx0) >= 0.75)
-    for (a, b) in runs(flags):
+    for a, b in runs(flags):
         y0, y1 = a + 173, b + 173
         if y1 - y0 + 1 >= 15:
             xs = [x for yy in range(y0, y1 + 1) for x in range(cx0, cx1) if lum(px[x, yy]) > thr]
@@ -83,7 +88,9 @@ def geometry(im):
 
 
 def main():
-    render_path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path("/tmp/render.png")
+    render_path = (
+        pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path("/tmp/render.png")
+    )
     ref = Image.open(REF).convert("RGB")
     ren = Image.open(render_path).convert("RGB")
     if ren.size != ref.size:
@@ -93,6 +100,7 @@ def main():
     diff = ImageChops.difference(ref, ren)
     # metrics
     import math
+
     dp = diff.load()
     rp = ref.load()
     np_ = ren.load()
@@ -104,14 +112,17 @@ def main():
     ren_ink = 0
     for y in range(H):
         for x in range(W):
-            a = rp[x, y]; b = np_[x, y]
-            d = abs(a[0]-b[0]) + abs(a[1]-b[1]) + abs(a[2]-b[2])
+            a = rp[x, y]
+            b = np_[x, y]
+            d = abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])
             s_abs += d
-            s_sq += (a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2
+            s_sq += (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
             if d > 60:
                 changed += 1
-            if lum(a) > 70: ref_ink += 1
-            if lum(b) > 70: ren_ink += 1
+            if lum(a) > 70:
+                ref_ink += 1
+            if lum(b) > 70:
+                ren_ink += 1
     mae = s_abs / (total * 3)
     rmse = math.sqrt(s_sq / (total * 3))
     pct_changed = 100.0 * changed / total

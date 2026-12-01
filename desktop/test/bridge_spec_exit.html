@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · exit chain</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>the exit chain: only an exit answer closes the window</h1>
+  <!-- This page loads the shipped menu-actions.js against a stub transport, so the
+       rule "only action == exit calls shutdown" is proven where it is implemented —
+       in the module app.js dispatches into, with app.js unchanged. -->
+  <div class="status-label">SISTEMA LISTO</div>
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.__SAT_TRANSPORT__ = { mode: "stub" };
+    window.__SAT_CALLS__ = [];
+    window.__SAT_REPLY__ = function (method, id, params) {
+      window.__SAT_CALLS__.push(method + ":" + (params && params.key ? params.key : ""));
+      if (method === "activate_menu") {
+        var key = String((params && params.key) || "").toUpperCase();
+        if (key === "S") return { id: id, ok: true, result: { action: "exit" } };
+        if (key === "P") return { id: id, ok: true, result: { action: "rejected", message: "x" } };
+        if (key === "V") return { id: id, ok: false, error: { code: "OPERATION_FAILED" } };
+        return { id: id, ok: true, result: { action: "deferred", message: null } };
+      }
+      if (method === "shutdown") return { id: id, ok: true, result: { closing: true } };
+      return { id: id, ok: true, result: {} };
+    };
+    window.__SAT_STUB__ = window.__SAT_REPLY__;
+  </script>
+  <script src="../bridge.js"></script>
+  <script src="../menu-actions.js"></script>
+  <script src="spec.js"></script>
+
+  <script>
+    function status() {
+      return document.querySelector(".status-label").textContent;
+    }
+    function calls() {
+      return window.__SAT_CALLS__.slice();
+    }
+    function menuCalls() {
+      // The boot read of the application state is not a menu activation.
+      return window.__SAT_CALLS__.filter(function (call) {
+        return call.indexOf("get_app_state") !== 0;
+      });
+    }
+    function reset() {
+      window.__SAT_CALLS__ = [];
+    }
+
+    window.SpecTests = [
+      function () {
+        window.Spec.record(
+          "the surface read the application state at boot",
+          document.documentElement.getAttribute("data-sat-bridge") === "ready"
+        );
+        // The wiring app.js relies on: a dispatched menu:activate must reach the bridge.
+        document.dispatchEvent(new CustomEvent("menu:activate", { detail: { key: "D" } }));
+        return new Promise(function (r) { setTimeout(r, 30); }).then(function () {
+          window.Spec.record(
+            "menu:activate from app.js reaches the bridge",
+            menuCalls()[0] === "activate_menu:D"
+          );
+          window.Spec.record("a deferred command never shuts down", menuCalls().length === 1);
+          window.Spec.record("the status line is untouched", status() === "SISTEMA LISTO");
+        });
+      },
+      function () {
+        reset();
+        return window.__satMenu.activate("S").then(function () {
+          window.Spec.record(
+            "exit invokes shutdown",
+            menuCalls().join(",") === "activate_menu:S,shutdown:"
+          );
+        });
+      },
+      function () {
+        reset();
+        return window.__satMenu.activate("P").then(function () {
+          window.Spec.record("a refusal never shuts down", menuCalls().length === 1);
+          window.Spec.record(
+            "a refusal is shown on the status line",
+            status() === "ERROR: NO DISPONIBLE"
+          );
+        });
+      },
+      function () {
+        reset();
+        return window.__satMenu.activate("V").then(function () {
+          window.Spec.record("an error never shuts down", menuCalls().length === 1);
+          window.Spec.record("the error code is shown", status() === "ERROR: OPERATION_FAILED");
+        });
+      },
+      function () {
+        reset();
+        return window.__satMenu.activate("D").then(function () {
+          window.Spec.record("a good command restores the status line", status() === "SISTEMA LISTO");
+          window.Spec.record(
+            "the surface reports which transport answered",
+            document.documentElement.getAttribute("data-sat-bridge") === "ready" &&
+              document.documentElement.getAttribute("data-sat-mode") === "stub"
+          );
+        });
+      }
+    ];
+  </script>
+</body>
+</html>
