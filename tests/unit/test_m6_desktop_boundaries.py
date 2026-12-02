@@ -50,8 +50,20 @@ _FORBIDDEN_PREFIXES = (
 #: Third-party libraries that only an adapter below this layer may import.
 _FORBIDDEN_LIBRARIES = ("satcfdi", "requests", "keyring", "lxml", "webview", "gi", "PyQt5")
 
-#: The shipped scripts the surface actually runs.
-_SHIPPED_SCRIPTS = ("app.js", "bridge.js", "menu-actions.js", "render.js", "transport-config.js")
+#: The shipped scripts the surface actually runs. `clock.js` is the one module allowed
+#: to read the time (M6-DESKTOP-UI, B8); every other script in this list may not.
+_SHIPPED_SCRIPTS = (
+    "app.js",
+    "bridge.js",
+    "clock.js",
+    "menu-actions.js",
+    "render.js",
+    "screens.js",
+    "transport-config.js",
+)
+
+#: The one shipped module that may name the system clock.
+_CLOCK_SCRIPT = "clock.js"
 
 
 def _modules(root: Path) -> dict[str, str]:
@@ -249,9 +261,11 @@ def test_the_application_layer_never_imports_the_adapter() -> None:
 # --- the frontend -----------------------------------------------------------
 
 
-def test_the_shipped_scripts_carry_no_clock() -> None:
-    """The header time is static text; a live clock would be a provider concern (P2)."""
+def test_the_clock_is_the_only_shipped_script_that_reads_the_time() -> None:
+    """B8: one module owns the clock; the rule is localized, not lifted."""
     for name in _SHIPPED_SCRIPTS:
+        if name == _CLOCK_SCRIPT:
+            continue
         source = (_FRONTEND / name).read_text(encoding="utf-8")
         for token in (
             "new Date",
@@ -261,6 +275,10 @@ def test_the_shipped_scripts_carry_no_clock() -> None:
             "toLocaleDateString",
         ):
             assert token not in source, (name, token)
+
+    clock = (_FRONTEND / _CLOCK_SCRIPT).read_text(encoding="utf-8")
+    assert "new Date" in clock, "the clock module must actually read the clock"
+    assert "setInterval" not in clock, "the clock re-arms with a chained setTimeout"
 
 
 def test_the_markup_loads_no_external_image_or_resource() -> None:
@@ -277,8 +295,10 @@ def test_the_markup_loads_the_scripts_in_order() -> None:
         markup.index(name)
         for name in (
             "transport-config.js",
+            "clock.js",
             "bridge.js",
             "render.js",
+            "screens.js",
             "menu-actions.js",
             "app.js",
         )

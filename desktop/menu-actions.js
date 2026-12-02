@@ -135,6 +135,21 @@
           render.restore();
           return bridge.invoke("shutdown", {});
         }
+        var screens = window.SatScreens;
+        if (result && result.action === "deferred" && screens && screens.screenOf(key)) {
+          // "Handed over" is not "done": the screen is where a handed-over command lands,
+          // and it reads the application itself. If this launch has no screens behind it
+          // the panel closes again and the deferred notice stays, which is the truth.
+          return screens.open(key).then(function (view) {
+            if (view === null) {
+              show(outcome(result));
+            } else {
+              clearTransient();
+              render.restore();
+            }
+            return result;
+          });
+        }
         show(outcome(result));
         return result;
       })

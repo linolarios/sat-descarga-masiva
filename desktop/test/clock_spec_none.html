@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · clock · none</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>clock.js in `none` mode: a static snapshot repaints nothing</h1>
+  <!-- The P0 literals, exactly as index.html ships them. `none` is the file:// snapshot:
+       it must neither rewrite the stamp nor arm a timer, which is what keeps the design
+       frame byte-identical even with the clock module loaded. -->
+  <div class="hdr-date">SÁB 28 NOV 2026</div>
+  <div class="hdr-time">10:24</div>
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.__SAT_CLOCK__ = { mode: "none" };
+    // No timer may exist in this mode, so the stub records and never fires.
+    window.__timers = [];
+    var realSetTimeout = window.setTimeout;
+    window.setTimeout = function (callback, delay) {
+      window.__timers.push(delay);
+      return 0;
+    };
+  </script>
+  <script src="../clock.js"></script>
+  <script src="spec.js"></script>
+
+  <script>
+    function text(selector) {
+      return document.querySelector(selector).textContent;
+    }
+
+    window.SpecTests = [
+      function () {
+        window.Spec.record(
+          "the date is still the design's own text",
+          text(".hdr-date") === "SÁB 28 NOV 2026"
+        );
+        window.Spec.record("the time is still the design's own text", text(".hdr-time") === "10:24");
+        return Promise.resolve();
+      },
+      function () {
+        window.Spec.record("no timer is armed", window.__timers.length === 0);
+        window.Spec.record("the mode is reported as none", window.SatClock.mode === "none");
+        return Promise.resolve();
+      },
+      function () {
+        // `show` is the module's own projection and stays usable in this mode: a caller
+        // that hands it an instant gets that instant, but nothing schedules a repaint.
+        window.SatClock.show(new Date(2027, 0, 5, 9, 7));
+        window.Spec.record("an explicit instant is drawn", text(".hdr-date") === "MAR 05 ENE 2027");
+        window.Spec.record("the time follows the instant", text(".hdr-time") === "09:07");
+        window.Spec.record("drawing an instant arms nothing", window.__timers.length === 0);
+        return Promise.resolve();
+      }
+    ];
+  </script>
+</body>
+</html>

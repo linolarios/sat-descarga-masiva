@@ -60,6 +60,18 @@
 
   document.addEventListener("keydown", function (e) {
     var k = e.key;
+    // A screen owns the keyboard while it is open: it may use the key (moving a
+    // selection, running, typing) or swallow it, but the menu behind a panel never acts
+    // on a keypress the panel did not receive.
+    if (window.SatScreens && window.SatScreens.isOpen()) {
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) {
+        // The field's own handler answers; a bare `Esc` still has to leave the screen.
+        return;
+      }
+      window.SatScreens.key(k);
+      e.preventDefault();
+      return;
+    }
     if (k === "ArrowDown") { select(current + 1); e.preventDefault(); return; }
     if (k === "ArrowUp") { select(current - 1); e.preventDefault(); return; }
     if (k === "Enter") {

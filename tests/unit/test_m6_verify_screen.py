@@ -1,0 +1,183 @@
+"""M6-DESKTOP-UI step 5: Verificar's seven probes, none of them a secret or a socket.
+
+A readiness screen is only useful if it is *true*: a probe that asks the network reports
+someone else's uptime, a probe that reads the FIEL leaks it, and a probe that guesses is
+worse than no probe. So the seven checks here are all local, all real, and each one names
+the thing it actually verified:
+
+``credentials`` — the source can resolve an identity for this client (never the key);
+``settings``    — the required configuration fields hold something;
+``storage``     — a save could land (asked, not performed);
+``assets``      — the committed demo inputs are present;
+``package``     — the package still hashes to what its manifest claims (§6a.2);
+``mapping``     — the chart resolves every role a rule can name;
+``fiscal``      — the production parser reads the committed CFDI into the document it names.
+
+The level is not a score: the credential gates it, because an installation that cannot
+sign cannot do anything whatever else passes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from sat_descarga_masiva.application.ports.desktop_screens import (
+    ScreenAction,
+    ScreenName,
+    ScreenProvider,
+    VerificationLevel,
+    VerificationView,
+)
+from sat_descarga_masiva.composition import demo_assets
+from sat_descarga_masiva.composition.providers.desktop import (
+    DesktopScreenProvider,
+    ScriptedCredentialSource,
+    build_screen_provider,
+)
+
+CHECKS = ["credentials", "settings", "storage", "assets", "package", "mapping", "fiscal"]
+
+
+class _NoCredentialSource(ScriptedCredentialSource):
+    """A source with nothing to sign with: the one failure nothing else can work around.
+
+    Composition still resolves one identity to build the Download use case (that is what an
+    executor needs), so only the *readiness* answer differs — which is exactly the fact the
+    probe is asking about.
+    """
+
+    def can_resolve(self, client: str) -> bool:
+        return False
+
+
+def _provider(**kwargs: object) -> DesktopScreenProvider:
+    provider = build_screen_provider(**kwargs)  # type: ignore[arg-type]
+    assert isinstance(provider, ScreenProvider)
+    assert isinstance(provider, DesktopScreenProvider)
+    return provider
+
+
+def _checks(provider: DesktopScreenProvider) -> dict[str, bool]:
+    return {check.check: check.ok for check in provider.query(ScreenName.VERIFY).checks}
+
+
+# --- the seven checks --------------------------------------------------------
+
+
+def test_the_seven_checks_are_asked_in_order() -> None:
+    provider = _provider()
+
+    view = provider.query(ScreenName.VERIFY)
+
+    assert [check.check for check in view.checks] == CHECKS
+
+
+def test_a_healthy_installation_reads_ready() -> None:
+    provider = _provider()
+
+    view = provider.query(ScreenName.VERIFY)
+
+    assert view.level is VerificationLevel.READY
+    assert view.detail is None
+    assert _checks(provider) == dict.fromkeys(CHECKS, True)
+
+
+def test_running_the_screen_asks_all_seven_again() -> None:
+    """`V` is a *run*: the action re-reads the probes rather than replaying a cached view."""
+    provider = _provider()
+
+    outcome = provider.perform(ScreenName.VERIFY, ScreenAction.RUN)
+
+    assert outcome.accepted is True
+    assert outcome.view is not None
+    view = cast(VerificationView, outcome.view)
+    assert [check.check for check in view.checks] == CHECKS
+
+
+# --- a probe that fails is reported as itself --------------------------------
+
+
+def test_missing_assets_degrade_the_screen_without_hiding_the_reason() -> None:
+    """No inputs is not a broken parser: `fiscal` still proves the parser reads the asset."""
+    provider = _provider(assets=None)
+
+    view = provider.query(ScreenName.VERIFY)
+
+    assert view.level is VerificationLevel.DEGRADED
+    assert view.detail == "one_check_failed"
+    failing = {check.check for check in view.checks if not check.ok}
+    assert failing == {"assets", "package"}
+    for check in view.checks:
+        assert check.detail == (None if check.ok else f"{check.check}_unavailable")
+
+
+def test_a_package_that_does_not_match_its_manifest_fails_the_integrity_probe() -> None:
+    assets = demo_assets.resolve()
+    assert assets is not None
+    provider = _provider(assets=replace(assets, manifest=replace(assets.manifest, sha256="0" * 64)))
+
+    checks = _checks(provider)
+
+    assert checks["assets"] is True, "the files are there; the bytes are wrong"
+    assert checks["package"] is False
+    assert provider.query(ScreenName.VERIFY).level is VerificationLevel.DEGRADED
+
+
+def test_without_a_credential_the_screen_is_failed_whatever_else_passes() -> None:
+    provider = _provider(credentials=_NoCredentialSource())
+
+    view = provider.query(ScreenName.VERIFY)
+
+    assert view.level is VerificationLevel.FAILED
+    assert view.detail == "credentials_unavailable"
+    assert _checks(provider)["credentials"] is False
+
+
+def test_an_unwritable_store_fails_the_storage_probe(tmp_path: Path) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    provider = _provider(settings_path=blocker / "config" / "desktop.conf")
+
+    checks = _checks(provider)
+
+    assert checks["storage"] is False
+    assert checks["settings"] is True, "the values are complete; the destination is not usable"
+
+
+# --- no secret, no host path, no socket -------------------------------------
+
+
+def test_the_probes_touch_no_network_and_no_key() -> None:
+    """The credential source is asked *whether* it could resolve; nothing is resolved."""
+    source = ScriptedCredentialSource()
+    provider = _provider(credentials=source)
+    resolved = source.resolved
+
+    provider.query(ScreenName.VERIFY)
+
+    assert source.resolved == resolved, "asking must not load or build a second identity"
+
+
+def test_no_check_detail_carries_a_path_or_a_secret() -> None:
+    provider = _provider(assets=None)
+
+    for check in provider.query(ScreenName.VERIFY).checks:
+        detail = (check.detail or "").lower()
+        for forbidden in ("/", "\\", "password", "token", ".key", ".cer"):
+            assert forbidden not in detail, (check.check, detail)
+
+
+@pytest.mark.parametrize("level", list(VerificationLevel))
+def test_every_level_the_port_defines_is_reachable(level: VerificationLevel) -> None:
+    """READY, DEGRADED and FAILED are all answers this screen can give, so none is dead."""
+    provider = {
+        VerificationLevel.READY: _provider,
+        VerificationLevel.DEGRADED: lambda: _provider(assets=None),
+        VerificationLevel.FAILED: lambda: _provider(credentials=_NoCredentialSource()),
+    }[level]()
+
+    assert provider.query(ScreenName.VERIFY).level is level

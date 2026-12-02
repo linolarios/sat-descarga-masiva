@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · clock · live</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>clock.js in `live` mode: the real minute, re-armed by one chained timeout</h1>
+  <!-- Only a real window launches this mode. The assertions are about *shape* and about
+       the scheduling contract: the exact minute is the machine's, so pinning it would be
+       pinning the test runner's clock. The timer is stubbed, so the chain is observed
+       rather than raced. -->
+  <div class="hdr-date">SÁB 28 NOV 2026</div>
+  <div class="hdr-time">10:24</div>
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.__SAT_CLOCK__ = { mode: "live" };
+    window.__timers = [];
+    window.setTimeout = function (callback, delay) {
+      window.__timers.push(delay);
+      return 0;
+    };
+  </script>
+  <script src="../clock.js"></script>
+  <script src="spec.js"></script>
+
+  <script>
+    var DATE_SHAPE = /^(DOM|LUN|MAR|MIÉ|JUE|VIE|SÁB) \d\d (ENE|FEB|MAR|ABR|MAY|JUN|JUL|AGO|SEP|OCT|NOV|DIC) \d{4}$/;
+    var TIME_SHAPE = /^\d\d:\d\d$/;
+
+    function text(selector) {
+      return document.querySelector(selector).textContent;
+    }
+
+    function pad(value) {
+      return value < 10 ? "0" + value : String(value);
+    }
+
+    window.SpecTests = [
+      function () {
+        window.Spec.record("the live date has the design's shape", DATE_SHAPE.test(text(".hdr-date")));
+        window.Spec.record("the live time has the design's shape", TIME_SHAPE.test(text(".hdr-time")));
+        window.Spec.record("the mode is reported as live", window.SatClock.mode === "live");
+        return Promise.resolve();
+      },
+      function () {
+        // One timer, and it is the wait to the next minute boundary.
+        window.Spec.record("exactly one timer is armed", window.__timers.length === 1);
+        var delay = window.__timers[0];
+        window.Spec.record(
+          "the wait is inside one minute",
+          typeof delay === "number" && delay > 0 && delay <= 60000,
+          "delay=" + delay
+        );
+        return Promise.resolve();
+      },
+      function () {
+        // The stamp is the machine's own minute, drawn in the same words the frozen mode
+        // uses: the two modes cannot disagree about the format.
+        var now = new Date();
+        var expectedTime = pad(now.getHours()) + ":" + pad(now.getMinutes());
+        window.Spec.record("the time is the current local minute", text(".hdr-time") === expectedTime);
+        return Promise.resolve();
+      },
+      function () {
+        // A second draw is a no-op: the node is only written when the text would change.
+        var node = document.querySelector(".hdr-time");
+        var before = node.textContent;
+        window.SatClock.show(new Date());
+        window.Spec.record("redrawing the same minute writes nothing", node.textContent === before);
+        return Promise.resolve();
+      }
+    ];
+  </script>
+</body>
+</html>

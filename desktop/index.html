@@ -108,6 +108,18 @@
       <div class="fiel-value" id="fiel-value">LISTA</div>
       <div class="fiel-check" id="fiel-check">✓</div>
 
+      <!-- the screen panel: hidden until a key opens one (M6-DESKTOP-UI).
+           It is inert markup here on purpose — the P0 frame is the menu, and a panel
+           that painted at load would be a second design. -->
+      <div id="screen" data-screen="" aria-hidden="true" role="dialog" aria-modal="false">
+        <div class="screen-head">
+          <span class="screen-title" id="screen-title"></span>
+          <span class="screen-hint" id="screen-hint"></span>
+        </div>
+        <div class="screen-body" id="screen-body"></div>
+        <div class="screen-foot" id="screen-foot"></div>
+      </div>
+
       <!-- footer keycaps -->
       <div class="rule rule-footer"></div>
       <div class="keycap kc1">↑↓</div>
@@ -120,8 +132,10 @@
     </div>
   </div>
   <script src="transport-config.js"></script>
+  <script src="clock.js"></script>
   <script src="bridge.js"></script>
   <script src="render.js"></script>
+  <script src="screens.js"></script>
   <script src="menu-actions.js"></script>
   <script src="app.js"></script>
 </body>

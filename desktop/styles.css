@@ -287,7 +287,77 @@ html, body {
 }
 .menu .row.selected .label { font-weight: 700; }
 
+/* ---------- screens (M6-DESKTOP-UI) ----------
+   One panel, drawn only while a screen is open. `display:none` until `is-open` is the
+   whole reason the P0 gate can stay at zero pixels: no rule below applies to the menu
+   frame, so the design the reference pins is untouched by this section. */
+#screen { display: none; }
+#screen.is-open {
+  display: block;
+  position: absolute;
+  left: 466px;
+  top: 196px;
+  width: 985px;
+  height: 604px;
+  z-index: 3;
+  padding: 16px 22px 14px;
+  background: var(--bg);
+  border: 2px solid var(--fg);
+  border-radius: 6px;
+  box-shadow: var(--glow-soft);
+  font-size: 26px;
+  letter-spacing: 1px;
+  line-height: 1;
+  text-shadow: var(--glow-soft);
+}
+.screen-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  height: 34px;
+  border-bottom: 2px solid var(--fg);
+}
+.screen-title { font-size: 30px; font-weight: 700; }
+.screen-hint { font-size: 20px; }
+.screen-body { height: 500px; padding-top: 12px; overflow: hidden; }
+.screen-foot { font-size: 20px; }
+.screen-line {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  white-space: nowrap;
+}
+.screen-line .tag { width: 44px; }
+.screen-line .name { width: 360px; }
+.screen-line .value { flex: 1 1 auto; }
+.screen-line.is-selected { background: var(--fg); color: var(--dark); text-shadow: none; }
+.screen-line.is-selected .name { font-weight: 700; }
+.screen-line.is-quiet .value { opacity: 0.75; }
+.screen-note { height: 32px; font-size: 22px; }
+.screen-form-row {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  white-space: nowrap;
+}
+.screen-form-row .name { width: 360px; }
+.screen-input {
+  flex: 1 1 auto;
+  height: 32px;
+  padding: 0 8px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--fg);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 24px;
+  letter-spacing: 1px;
+}
+.screen-input.is-focused { background: var(--fg); color: var(--dark); }
+.screen-rule { height: 2px; margin: 8px 0; background: var(--fg); opacity: 0.6; }
+
 /* ---------- client strip ---------- */
+
 .client-label {
   position: absolute;
   left: 65px;

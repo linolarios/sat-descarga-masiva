@@ -19,6 +19,10 @@ PAGES=(
   bridge_spec_exit.html
   bridge_spec_render.html
   bridge_spec_feedback.html
+  clock_spec_none.html
+  clock_spec_frozen.html
+  clock_spec_live.html
+  screen_spec.html
 )
 status=0
 for page in "${PAGES[@]}"; do

@@ -46,9 +46,15 @@ PYTHONPATH=/usr/lib/python3/dist-packages make desktop-smoke
 
 Structure: `desktop/` is the *design* directory (`design/` reference + evidence,
 `tools/` capture scripts, `test/` browser specs). The runtime is an **allowlist** of
-eight files staged into a temporary root (`desktop.runtime_assets`), so no design
+ten files staged into a temporary root (`desktop.runtime_assets`), so no design
 artifact is ever reachable from a window. `make check` runs the desktop tests with no
 GUI: the adapter is stdlib-only and the toolkit is imported where it is used.
+
+M6-DESKTOP-UI adds the five screens (`desktop/screens.js`) and the one clock
+(`desktop/clock.js`, the only shipped script that may read the time). A screen opens on
+the menu's `deferred` answer, reads itself through `screen_query`, runs its one action
+through `screen_action` and polls `get_progress` while the operation is live — so what a
+panel shows is what the use case reported, never a value the page composed.
 
 P1.1 also pins the states that are *not* the happy path — `candidate_notready.png`,
 `candidate_noclient.png` and `candidate_deferred.png` in `desktop/design/evidence/` — and

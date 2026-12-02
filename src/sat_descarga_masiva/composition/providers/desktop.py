@@ -39,13 +39,14 @@ this module invented would be the one thing this milestone forbids.
 from __future__ import annotations
 
 import calendar
+import os
 import tempfile
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 from sat_descarga_masiva.application.policies.backoff import ExponentialBackoff, PollingPolicy
 from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
@@ -61,7 +62,6 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     FieldError,
     HistoryRecord,
     HistoryView,
-    OperationResult,
     OperationStatus,
     Period,
     ProcessView,
@@ -87,6 +87,7 @@ from sat_descarga_masiva.application.use_cases.ingest_downloaded_package import 
 )
 from sat_descarga_masiva.application.use_cases.onboard_contributor import OnboardContributorUseCase
 from sat_descarga_masiva.application.use_cases.process_client import (
+    INGESTION_STAGE,
     PARSED_COUNT,
     ExecuteProcessUseCase,
 )
@@ -97,6 +98,7 @@ from sat_descarga_masiva.application.use_cases.process_documents import ProcessD
 from sat_descarga_masiva.composition import demo_assets
 from sat_descarga_masiva.composition.demo_assets import DemoAssets
 from sat_descarga_masiva.composition.demo_mapping import DemoMappingProvider
+from sat_descarga_masiva.contabilidad.roles import AccountRole
 from sat_descarga_masiva.contabilidad.rules.posting import SUPPORTED_RULES
 from sat_descarga_masiva.contabilidad.validator import PostingEligibilityValidator
 from sat_descarga_masiva.domain.enums.catalog import (
@@ -106,7 +108,7 @@ from sat_descarga_masiva.domain.enums.catalog import (
     ServiceType,
 )
 from sat_descarga_masiva.domain.enums.request_state import RequestState
-from sat_descarga_masiva.domain.enums.sat_status import ErrorClassification, SatStatusCode
+from sat_descarga_masiva.domain.enums.sat_status import SatStatusCode
 from sat_descarga_masiva.domain.errors import (
     AuthenticationError,
     SatRequestFailedError,
@@ -114,7 +116,8 @@ from sat_descarga_masiva.domain.errors import (
     UnexpectedSatResponseError,
 )
 from sat_descarga_masiva.domain.model.credentials import SigningIdentity
-from sat_descarga_masiva.domain.model.pipeline_run import PipelineRun
+from sat_descarga_masiva.domain.model.ledger import JobStatus
+from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
     DownloadOutcome,
@@ -122,6 +125,7 @@ from sat_descarga_masiva.domain.model.results import (
     SubmitResult,
     VerificationResult,
 )
+from sat_descarga_masiva.domain.model.source import sha256_hex
 from sat_descarga_masiva.domain.model.token import AccessToken
 from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId, RequestId, Rfc
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
@@ -168,6 +172,10 @@ DEMO_RFC: Final[str] = "AAA010101AAA"
 #: The periods the picker offers: the month of the pinned design instant and the two
 #: before it. Fixed so a demo does not drift with the calendar.
 DEMO_PERIODS: Final[tuple[Period, ...]] = (Period(2026, 11), Period(2026, 10), Period(2026, 9))
+
+#: "Resolve the demo's assets" — distinct from ``None``, which a caller passes to mean
+#: "this installation has none" (the honest answer ``[P]`` and ``[V]`` must be able to give).
+_RESOLVE_ASSETS: Final[object] = object()
 
 
 # --- the external boundaries, doubled ---------------------------------------
@@ -400,6 +408,16 @@ class SettingsStore:
     must be able to say "saved" and mean it — and it lives in a caller-supplied
     directory so offline mode writes into a temporary one (the filesystem boundary) and
     nothing reaches a user's real configuration.
+
+    Two properties the screen's honesty depends on:
+
+    - **Nothing is persisted across launches.** The desktop composition builds a store
+      with no path, so a save lives exactly as long as the process does: the screen says
+      ``saved_for_session`` and means it. A caller that *does* pass a path (a test) gets a
+      real file, which is what makes a save observable at all.
+    - **A refused submission changes nothing.** Validation runs first, then the write,
+      then the in-memory update — so a store that cannot write refuses instead of
+      diverging from its own file.
     """
 
     #: The fields a person may edit, in the order the screen shows them.
@@ -410,6 +428,14 @@ class SettingsStore:
 
     #: Longer than this is refused rather than truncated.
     MAX_LENGTH: Final[int] = 40
+
+    #: The one field that is a folder *name* rather than free text (B5): a save may name a
+    #: relative folder, never a host path, a home directory or a traversal.
+    PATH_FIELD: Final[str] = "carpeta_descargas"
+
+    #: The field a refusal about the submission itself is reported under, so a page can
+    #: render it above the form instead of guessing which input is to blame.
+    FORM_FIELD: Final[str] = "configuracion"
 
     def __init__(self, path: Path | None = None) -> None:
         self._lock = threading.Lock()
@@ -431,14 +457,20 @@ class SettingsStore:
             return all(self._values.get(name, "").strip() for name in self.REQUIRED)
 
     def writable(self) -> bool:
-        """Can a save land? A store with no path answers for its own memory."""
+        """Can a save land? Answered by *looking*, never by creating anything.
+
+        The probe is a question, and a question that left a directory behind would make
+        ``[V]`` a write. So it walks up to the nearest existing ancestor and asks whether
+        that is writable; a store with no path answers for its own memory.
+        """
         if self._path is None:
             return True
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return False
-        return self._path.parent.is_dir()
+        parent = self._path.parent
+        while not parent.exists():
+            if parent == parent.parent:
+                return False
+            parent = parent.parent
+        return parent.is_dir() and os.access(parent, os.W_OK)
 
     def view(self) -> ConfigurationView:
         with self._lock:
@@ -460,26 +492,90 @@ class SettingsStore:
             if name not in self._values:
                 errors.append(FieldError(field=name, reason="unknown_field"))
                 continue
+            errors.extend(self._refusals(name, text))
             stripped = text.strip()
-            if not stripped and name in self.REQUIRED:
-                errors.append(FieldError(field=name, reason="required"))
-            elif len(stripped) > self.MAX_LENGTH:
-                errors.append(FieldError(field=name, reason="too_long"))
-            else:
+            if len(stripped) <= self.MAX_LENGTH:
                 cleaned[name] = stripped
+        if not submitted:
+            # An empty form is not a save: accepting it would let the page print
+            # "guardado" for a form nobody filled in.
+            errors.append(FieldError(field=self.FORM_FIELD, reason="no_values"))
         if errors:
             return tuple(errors)
         with self._lock:
-            self._values.update(cleaned)
             values = dict(self._values)
+        values.update(cleaned)
         if self._path is not None:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            body = "\n".join(f"{name}={values[name]}" for name in self.FIELDS)
-            self._path.write_text(body + "\n", encoding="utf-8")
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                body = "\n".join(f"{name}={values[name]}" for name in self.FIELDS)
+                self._path.write_text(body + "\n", encoding="utf-8")
+            except OSError:
+                return (FieldError(field=self.FORM_FIELD, reason="storage_unavailable"),)
+        with self._lock:
+            self._values.update(cleaned)
         return ()
+
+    def _refusals(self, name: str, text: str) -> list[FieldError]:
+        """The reasons one submitted value cannot be stored, in a fixed order."""
+        stripped = text.strip()
+        if not stripped and name in self.REQUIRED:
+            return [FieldError(field=name, reason="required")]
+        if len(stripped) > self.MAX_LENGTH:
+            return [FieldError(field=name, reason="too_long")]
+        if name == self.PATH_FIELD:
+            reason = self._path_refusal(stripped)
+            return [] if reason is None else [FieldError(field=name, reason=reason)]
+        return []
+
+    @staticmethod
+    def _path_refusal(value: str) -> str | None:
+        """Why a folder name is not a folder name (B5: never a host path).
+
+        The semantic is "a folder beside the application", so a save may say
+        ``descargas`` or ``CFDI 2026`` and may not say where on this machine it lives.
+        One field gets one reason, most fundamental first, because a form shows one
+        message per input: a path that is absolute is not also interesting for its
+        separators.
+        """
+        if value.startswith(("/", "~")) or (len(value) > 1 and value[1] == ":"):
+            return "absolute_path"
+        if ".." in value.replace("\\", "/").split("/"):
+            return "traversal"
+        if "\\" in value or "/" in value:
+            return "separator"
+        return None
 
 
 # --- the provider -----------------------------------------------------------
+
+
+#: The run lifecycle as the history screen lists it. §7's ``JobStatus`` has three values
+#: and ``OperationStatus`` has the same three plus the screen-only ``EMPTY``, which a run
+#: never is: a run that did nothing still ran.
+_RUN_STATUS: Final[Mapping[JobStatus, OperationStatus]] = {
+    JobStatus.RUNNING: OperationStatus.RUNNING,
+    JobStatus.COMPLETED: OperationStatus.COMPLETED,
+    JobStatus.FAILED: OperationStatus.FAILED,
+}
+
+
+def _operation_status(status: JobStatus) -> OperationStatus:
+    """The screen's word for a run's own status; a value this build cannot read is a failure."""
+    return _RUN_STATUS.get(status, OperationStatus.FAILED)
+
+
+def _period_of(period: str | None) -> Period | None:
+    """§7's ``YYYY-MM`` as a ``Period``, or ``None`` when it does not name a real month."""
+    if not period:
+        return None
+    year, separator, month = period.partition("-")
+    if not separator or not year.isdigit() or not month.isdigit():
+        return None
+    try:
+        return Period(year=int(year), month=int(month))
+    except ValueError:
+        return None
 
 
 class DesktopScreenProvider:
@@ -499,6 +595,8 @@ class DesktopScreenProvider:
         assets: DemoAssets | None,
         documents: InMemoryDocumentRepository,
         journal: InMemoryJournalEntryStore,
+        runs: InMemoryPipelineRunRepository,
+        mapping: DemoMappingProvider,
         state: OperationState,
         repository: InMemoryRequestRepository,
         settings: SettingsStore,
@@ -512,6 +610,8 @@ class DesktopScreenProvider:
         self._assets = assets
         self._documents = documents
         self._journal = journal
+        self._runs = runs
+        self._mapping = mapping
         self._state = state
         self._repository = repository
         self._settings = settings
@@ -520,8 +620,6 @@ class DesktopScreenProvider:
         self._rfc = rfc
         self._clock = clock or FixedClock()
         self._lock = threading.Lock()
-        self._runs: list[HistoryRecord] = []
-        self._last: OperationResult | None = None
 
     # --- the port ------------------------------------------------------------
 
@@ -539,6 +637,11 @@ class DesktopScreenProvider:
     def journal(self) -> InMemoryJournalEntryStore:
         """The journal store the accounting stage wrote, read through its own port."""
         return self._journal
+
+    @property
+    def runs(self) -> InMemoryPipelineRunRepository:
+        """The run rows the orchestrator wrote — what ``[H]`` lists, read from its source."""
+        return self._runs
 
     def query(
         self,
@@ -600,45 +703,118 @@ class DesktopScreenProvider:
         return ProcessView(periods=self._periods, available=True)
 
     def _history_view(self, record: str | None) -> HistoryView:
-        with self._lock:
-            runs = tuple(self._runs)
+        """The runs this session persisted, read from the repository that wrote them.
+
+        Process history, not download history: a ``PipelineRun`` is §7's own record of one
+        flow execution, so the list is the application's rows rather than a list the screen
+        kept for itself. The demo's runs live in memory, so the screen says so — a history
+        that implied it survived a restart would be the one lie this screen could tell.
+        """
+        runs = self._session_runs()
+        records: list[HistoryRecord] = []
+        for run in runs:
+            row = self._history_record(run)
+            if row is not None:
+                records.append(row)
         if record is None:
-            return HistoryView(records=runs)
-        for known in runs:
+            return HistoryView(records=tuple(records), detail=None if records else "no_runs")
+        for known in records:
             if known.run_id == record:
-                return HistoryView(records=runs, record=known)
+                return HistoryView(records=tuple(records), record=known)
         raise ScreenRequestError(f"no run {record!r} in this session")
 
-    def _verify_view(self) -> VerificationView:
-        """A readiness probe that loads no key and touches no network (B5).
+    def _session_runs(self) -> tuple[PipelineRun, ...]:
+        """This client's Process runs, newest first — the order the screen lists them in."""
+        mine = [
+            run for run in self._runs.for_client(Rfc(self._rfc)) if run.flow is PipelineFlow.PROCESS
+        ]
+        return tuple(sorted(mine, key=lambda run: (run.started_at, run.run_id), reverse=True))
 
-        The credential check is the *source* answering whether it can resolve an
-        identity for this client — never the key's contents — and the storage check is
-        the settings store being writable.
+    @staticmethod
+    def _history_record(run: PipelineRun) -> HistoryRecord | None:
+        """One persisted run as the screen lists it; ``None`` when it names no real month.
+
+        The period a run carries is §7's ``YYYY-MM`` string. A row that cannot be parsed is
+        skipped rather than guessed at: the list has no room for a month the run did not name.
+        """
+        period = _period_of(run.period)
+        if period is None:
+            return None
+        counts = {report.stage: dict(report.counts) for report in run.per_stage}
+        return HistoryRecord(
+            run_id=run.run_id,
+            period=period,
+            outcome=_operation_status(run.status),
+            documents=counts.get(FISCAL_STAGE, {}).get(PARSED_COUNT, 0),
+            packages=counts.get(INGESTION_STAGE, {}).get("packages", 0),
+            detail=run.failed_stage,
+        )
+
+    def _verify_view(self) -> VerificationView:
+        """Seven local probes: what this installation can do, without a secret or a socket.
+
+        Every check is a real one, and every one is *local*: B5 forbids reading a key, and
+        a readiness screen that called the SAT would be reporting someone else's uptime. The
+        credential check asks the *source* whether it could resolve an identity for this
+        client — never what the key says — and the fiscal check parses the committed CFDI
+        with the production parser, which is the only way to know the parser still works.
+
+        The level is not a score: the credential gates the level outright, because an
+        installation that cannot sign cannot do anything, whatever else passes.
         """
         checks = (
-            VerificationCheck(check="credentials", ok=self._credentials.can_resolve(DEMO_CLIENT)),
-            VerificationCheck(check="settings", ok=self._settings.complete()),
-            VerificationCheck(check="storage", ok=self._settings.writable()),
+            self._probe("credentials", lambda: self._credentials.can_resolve(DEMO_CLIENT)),
+            self._probe("settings", self._settings.complete),
+            self._probe("storage", self._settings.writable),
+            self._probe("assets", self._assets_present),
+            self._probe("package", self._package_intact),
+            self._probe("mapping", self._mapping_resolves),
+            self._probe("fiscal", self._fiscal_parses),
         )
         failed = [check for check in checks if not check.ok]
         if not failed:
             level, detail = VerificationLevel.READY, None
-        elif len(failed) == len(checks):
-            level, detail = VerificationLevel.FAILED, "checks_failed"
+        elif not checks[0].ok:
+            level, detail = VerificationLevel.FAILED, "credentials_unavailable"
         else:
             level, detail = VerificationLevel.DEGRADED, "one_check_failed"
-        return VerificationView(
-            level=level,
-            checks=tuple(
-                VerificationCheck(
-                    check=check.check,
-                    ok=check.ok,
-                    detail=None if check.ok else f"{check.check}_unavailable",
-                )
-                for check in checks
-            ),
-            detail=detail,
+        return VerificationView(level=level, checks=checks, detail=detail)
+
+    @staticmethod
+    def _probe(name: str, probe: Callable[[], bool]) -> VerificationCheck:
+        """One probe, run once. A probe that raises is a probe that failed, not a crash."""
+        try:
+            ok = bool(probe())
+        except Exception:
+            ok = False
+        return VerificationCheck(check=name, ok=ok, detail=None if ok else f"{name}_unavailable")
+
+    # --- what the probes ask -------------------------------------------------
+
+    def _assets_present(self) -> bool:
+        return self._assets is not None
+
+    def _package_intact(self) -> bool:
+        """The committed package still hashes to what its manifest claims (§6a.2)."""
+        assets = self._assets
+        if assets is None:
+            return False
+        return sha256_hex(assets.package.content) == assets.manifest.sha256
+
+    def _mapping_resolves(self) -> bool:
+        """The chart this installation books with resolves every role a rule can name."""
+        mapping = self._mapping.mapping_for(Rfc(self._rfc))
+        return mapping.unresolved(AccountRole) == ()
+
+    def _fiscal_parses(self) -> bool:
+        """The production parser still reads the committed CFDI into the document it names."""
+        data = demo_assets.read(demo_assets.CFDI_4_0)
+        raw = SatcfdiFiscalParser().parse(data, sha256_hex(data))
+        return (
+            raw.tipo == "I"
+            and raw.version == "4.0"
+            and raw.receptor_rfc == DEMO_RFC
+            and bool(raw.conceptos)
         )
 
     # --- the operations ------------------------------------------------------
@@ -662,55 +838,43 @@ class DesktopScreenProvider:
         try:
             outcome = self._executor.execute(self._query_for(period))
         except AuthenticationError:
-            self._state.finish(self._report(period, False, detail="credentials_rejected"))
+            self._state.finish(self._report(False, detail="credentials_rejected"))
             return
         except SatTimeoutError:
-            self._state.finish(self._report(period, False, detail="sat_timeout"))
+            self._state.finish(self._report(False, detail="sat_timeout"))
             return
         except SatRequestFailedError:
-            self._state.finish(self._report(period, False, detail="sat_request_failed"))
+            self._state.finish(self._report(False, detail="sat_request_failed"))
             return
         except UnexpectedSatResponseError:
-            self._state.finish(self._report(period, False, detail="unexpected_sat_response"))
+            self._state.finish(self._report(False, detail="unexpected_sat_response"))
             return
         except Exception:
-            self._state.finish(self._report(period, False, detail="operation_failed"))
+            self._state.finish(self._report(False, detail="operation_failed"))
             return
-        self._state.finish(self._report(period, True, outcome=outcome))
+        self._state.finish(self._report(True, outcome=outcome))
 
     def _report(
         self,
-        period: Period,
         accepted: bool,
         *,
         outcome: DownloadOutcome | None = None,
         detail: str | None = None,
     ) -> OperationReport:
-        """Turn the use case's own outcome into a report and a history row.
+        """Turn the use case's own outcome into a report.
 
         Every field here comes from the ``DownloadOutcome`` — package count and the
         classification the use case decided. Nothing is estimated.
+
+        A download is *not* history: a ``HistoryRecord`` is a persisted §7 run, and the
+        Download flow does not write one in the desktop demo, so a row invented here would
+        be a run the application never recorded. Its result belongs to its report.
         """
         packages = len(outcome.packages) if outcome is not None else 0
         if detail is not None:
             code = detail
         else:
             code = outcome.classification.value if outcome is not None else "operation_failed"
-        record = HistoryRecord(
-            run_id=f"{period.year}-{period.month:02d}",
-            period=period,
-            outcome=self._status_of(code, packages),
-            packages=packages,
-            detail=None if packages else code,
-        )
-        with self._lock:
-            self._runs.insert(0, record)
-            self._last = OperationResult(
-                kind=ScreenName.DOWNLOAD.value,
-                simulated=False,
-                packages=packages,
-                detail=code,
-            )
         return OperationReport(
             operation=ScreenName.DOWNLOAD.value,
             accepted=accepted,
@@ -718,15 +882,6 @@ class DesktopScreenProvider:
             packages=packages,
             detail=code,
         )
-
-    @staticmethod
-    def _status_of(code: str, packages: int) -> OperationStatus:
-        if packages:
-            return OperationStatus.COMPLETED
-        empty = {ErrorClassification.NOT_FOUND.value, ErrorClassification.OK.value}
-        if code == "no_documents" or code in empty:
-            return OperationStatus.EMPTY
-        return OperationStatus.FAILED
 
     # --- the process operation -----------------------------------------------
 
@@ -841,6 +996,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     rfc: str = DEMO_RFC,
     workdir: Path | None = None,
     process: ExecuteProcessUseCase | None = None,
+    assets: DemoAssets | None | object = _RESOLVE_ASSETS,
+    credentials: ScriptedCredentialSource | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
 
@@ -851,7 +1008,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     ``workdir`` is where the demo keeps its retained originals (the constancia, the raw package,
     the extracted artifacts): a caller supplies a directory to keep a test hermetic, and the
     desktop entry point lets this function create one. ``process`` lets a test drive the screen
-    against a stand-in orchestrator; production never passes it.
+    against a stand-in orchestrator; production never passes it. ``assets`` defaults to the
+    committed demo assets and exists so a test can ask what the screens do *without* them.
     """
     sat = gateway or ScriptedSatGateway(
         (RequestState.COMPLETED, "5000", ("P1", "P2", "P3")),
@@ -859,7 +1017,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     state = OperationState()
     repository = InMemoryRequestRepository()
     settings = SettingsStore(settings_path)
-    credentials = ScriptedCredentialSource(rfc)
+    credentials = credentials or ScriptedCredentialSource(rfc)
     clock = FixedClock()
     policy = PollingPolicy(
         initial_delay=timedelta(seconds=1),
@@ -883,14 +1041,23 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     root.mkdir(parents=True, exist_ok=True)
     documents = InMemoryDocumentRepository()
     journal = InMemoryJournalEntryStore()
+    runs = InMemoryPipelineRunRepository()
+    mapping = DemoMappingProvider()
+    resolved = (
+        demo_assets.resolve() if assets is _RESOLVE_ASSETS else cast(DemoAssets | None, assets)
+    )
     return DesktopScreenProvider(
         executor=executor,
         process=process
         if process is not None
-        else _process_use_case(root, clock, documents=documents, journal=journal),
-        assets=demo_assets.resolve(),
+        else _process_use_case(
+            root, clock, documents=documents, journal=journal, runs=runs, mapping=mapping
+        ),
+        assets=resolved,
         documents=documents,
         journal=journal,
+        runs=runs,
+        mapping=mapping,
         state=state,
         repository=repository,
         settings=settings,
@@ -901,12 +1068,14 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     )
 
 
-def _process_use_case(
+def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider shares)
     root: Path,
     clock: Clock,
     *,
     documents: InMemoryDocumentRepository,
     journal: InMemoryJournalEntryStore,
+    runs: InMemoryPipelineRunRepository,
+    mapping: DemoMappingProvider,
 ) -> ExecuteProcessUseCase:
     """The Process flow's one owner, wired with the demo's assets, chart and in-memory stores.
 
@@ -915,13 +1084,17 @@ def _process_use_case(
     fiscal parse and the signature verdict, §6's projection, and §8's rules behind the real
     `PostingEligibilityValidator`. The stores are in memory because the demo is a session, not
     an installation; the manifest, the constancia and the package are the committed ones.
+
+    The stores are *shared with the provider*: `documents`, `journal` and `runs` are handed in
+    rather than built here, so `[H]` reads the rows this orchestrator wrote instead of a copy
+    the screen kept. The chart is passed in for the same reason — `[V]` asks the same chart
+    the run books against whether it can resolve every role.
     """
     profiles = InMemoryContributorProfileRepository()
     transactions = InMemoryUnitOfWork()
-    mapping = DemoMappingProvider()
     return ExecuteProcessUseCase(
         profiles=profiles,
-        runs=InMemoryPipelineRunRepository(),
+        runs=runs,
         stage=ProcessDocumentsUseCase(
             reader=FilesystemExtractedXmlReader(root),
             parser=SatcfdiFiscalParser(),

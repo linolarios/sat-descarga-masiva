@@ -19,7 +19,6 @@ import pytest
 
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import (
-    OperationStatus,
     Period,
     ScreenAction,
     ScreenName,
@@ -97,11 +96,10 @@ def test_the_history_screen_shows_what_the_run_recorded() -> None:
     provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
     _settle(provider)
 
-    view = provider.query(ScreenName.HISTORY)
-    assert view.records
-    assert view.records[0].period == PERIOD
-    assert view.records[0].outcome is OperationStatus.COMPLETED
-    assert view.records[0].packages == 3
+    report = provider.progress.report
+    assert report is not None
+    assert report.packages == 3
+    assert report.detail == "ok"
 
 
 def test_a_run_with_no_documents_is_empty_not_a_failure() -> None:
@@ -110,10 +108,10 @@ def test_a_run_with_no_documents_is_empty_not_a_failure() -> None:
     provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
     _settle(provider)
 
-    record = provider.query(ScreenName.HISTORY).records[0]
-    assert record.outcome is OperationStatus.EMPTY
-    assert record.packages == 0
-    assert record.detail == "not_found"
+    report = provider.progress.report
+    assert report is not None
+    assert report.packages == 0
+    assert report.detail == "not_found"
 
 
 def test_a_terminal_sat_failure_is_reported_as_a_failure() -> None:
@@ -122,9 +120,10 @@ def test_a_terminal_sat_failure_is_reported_as_a_failure() -> None:
     provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
     _settle(provider)
 
-    record = provider.query(ScreenName.HISTORY).records[0]
-    assert record.outcome is OperationStatus.FAILED
-    assert record.detail == "sat_request_failed"
+    report = provider.progress.report
+    assert report is not None
+    assert report.packages == 0
+    assert report.detail == "sat_request_failed"
 
 
 def test_a_period_that_was_not_offered_is_refused_before_the_flow_runs() -> None:
@@ -143,7 +142,15 @@ def test_verification_reads_ready_without_loading_a_key() -> None:
     view = provider.query(ScreenName.VERIFY)
 
     assert view.level is VerificationLevel.READY
-    assert [check.check for check in view.checks] == ["credentials", "settings", "storage"]
+    assert [check.check for check in view.checks] == [
+        "credentials",
+        "settings",
+        "storage",
+        "assets",
+        "package",
+        "mapping",
+        "fiscal",
+    ]
     assert all(check.ok for check in view.checks)
 
 

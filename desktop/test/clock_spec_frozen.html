@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · clock · frozen</title>
+  <style>body{font-family:monospace;background:#111;color:#ddd}.pass{color:#7f7}.fail{color:#f77}</style>
+</head>
+<body>
+  <h1>clock.js in `frozen` mode: the pinned design instant, and no timer</h1>
+  <!-- Every browser gate photographs this mode, so it must paint exactly the strings the
+       P0 markup carries — and it must paint them from the injected instant, not from the
+       machine's clock, or the gate would drift with the calendar. -->
+  <div class="hdr-date">SÁB 28 NOV 2026</div>
+  <div class="hdr-time">10:24</div>
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.__SAT_CLOCK__ = {
+      mode: "frozen",
+      year: 2026,
+      month: 11,
+      day: 28,
+      hour: 10,
+      minute: 24
+    };
+    window.__timers = [];
+    window.setTimeout = function (callback, delay) {
+      window.__timers.push(delay);
+      return 0;
+    };
+  </script>
+  <script src="../clock.js"></script>
+  <script src="spec.js"></script>
+
+  <script>
+    function text(selector) {
+      return document.querySelector(selector).textContent;
+    }
+
+    window.SpecTests = [
+      function () {
+        window.Spec.record("the frozen date is the design instant", text(".hdr-date") === "SÁB 28 NOV 2026");
+        window.Spec.record("the frozen time is the design instant", text(".hdr-time") === "10:24");
+        window.Spec.record("the mode is reported as frozen", window.SatClock.mode === "frozen");
+        return Promise.resolve();
+      },
+      function () {
+        window.Spec.record("a frozen clock arms no timer", window.__timers.length === 0);
+        return Promise.resolve();
+      },
+      function () {
+        // The tables are es-MX and upper case, and they are tables — not a locale call.
+        window.SatClock.show(new Date(2026, 0, 1, 0, 0));
+        window.Spec.record("january first is JUE 01 ENE 2026", text(".hdr-date") === "JUE 01 ENE 2026");
+        window.Spec.record("midnight is zero-padded", text(".hdr-time") === "00:00");
+        return Promise.resolve();
+      },
+      function () {
+        // A frozen config missing one of its six numbers is a launcher bug; the design
+        // must keep its own text rather than paint `NaN`.
+        window.SatClock.show(new Date(2026, 11, 31, 23, 59));
+        window.Spec.record("december is DIC", text(".hdr-date") === "JUE 31 DIC 2026");
+        window.Spec.record("the last minute of the year is 23:59", text(".hdr-time") === "23:59");
+        return Promise.resolve();
+      }
+    ];
+  </script>
+</body>
+</html>

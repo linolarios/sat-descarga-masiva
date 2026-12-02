@@ -245,19 +245,29 @@ class FixedProvider:
 
 
 def launch(
-    provider: Any, root: Path, *, token: str = "tok", staged_token: str | None = None
+    provider: Any,
+    root: Path,
+    *,
+    token: str = "tok",
+    staged_token: str | None = None,
+    screens: Any = None,
+    progress: Any = None,
 ) -> Any:
     """Stage the runtime under ``root`` and serve it; the caller closes the handle.
 
     ``staged_token`` is the token the *page* will send. Giving it a different value is
     how a lost backend is staged for real: the page loads (static files are not
     token-gated) and every ``POST /api/*`` comes back 403.
+
+    ``screens`` and ``progress`` are the two optional halves of the surface the menu opens
+    (M6-DESKTOP-UI): a launch that omits them answers ``UNKNOWN_METHOD`` to a screen read,
+    which is how the P1.1 references keep their frames.
     """
     staged = stage_runtime_assets(
         root / "staged",
         transport=TransportConfig.http(base="/api", token=staged_token or token),
     )
-    return serve(provider, staged_dir=staged, token=token)
+    return serve(provider, staged_dir=staged, token=token, screens=screens, progress=progress)
 
 
 def url(handle: Any, page: str = "index.html") -> str:

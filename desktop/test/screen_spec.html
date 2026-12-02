@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · screens</title>
+  <style>
+    body { font-family: monospace; background: #111; color: #ddd; }
+    .pass { color: #7f7; } .fail { color: #f77; }
+    #screen { display: none; } #screen.is-open { display: block; }
+  </style>
+</head>
+<body>
+  <h1>screens.js: five payloads, one panel, nothing invented</h1>
+  <!-- The shipped module against a scripted bridge. Every assertion is about a decision
+       the module makes on its own: which rows exist, which one is selected, what a run
+       sends, what a refusal looks like, and what closing restores. -->
+  <div id="design-surface">
+    <span class="cap-label l1">Mover</span>
+    <span class="cap-label l2">Seleccionar</span>
+    <span class="cap-label l3">Salir</span>
+    <div id="screen" data-screen="" aria-hidden="true">
+      <div class="screen-head">
+        <span class="screen-title" id="screen-title"></span>
+        <span class="screen-hint" id="screen-hint"></span>
+      </div>
+      <div class="screen-body" id="screen-body"></div>
+      <div class="screen-foot" id="screen-foot"></div>
+    </div>
+  </div>
+  <div class="status-label"></div>
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.__SAT_TRANSPORT__ = { mode: "stub" };
+    window.__calls = [];
+    window.__script = {};
+    function envelope(id, result) {
+      return { id: id, ok: true, result: result };
+    }
+    window.__SAT_STUB__ = function (method, id, params) {
+      window.__calls.push({ method: method, params: params || {} });
+      if (method === "get_app_state") {
+        return envelope(id, {
+          ready: true,
+          detail: null,
+          client: { name: "ACME SA DE CV", rfc: null },
+          credentials: { readiness: "ready", detail: null },
+          commands: ["download_from_sat", "process_period", "history_and_status", "verify_system", "configure"]
+        });
+      }
+      if (method === "screen_query") return window.__script.query(id, params || {});
+      if (method === "screen_action") return window.__script.action(id, params || {});
+      if (method === "get_progress") return window.__script.progress(id);
+      return envelope(id, { pong: true, state: "open" });
+    };
+  </script>
+  <script src="../bridge.js"></script>
+  <script src="../screens.js"></script>
+  <script src="spec.js"></script>
+
+  <script>
+    window.Envelope = envelope;
+
+    function panel() {
+      return document.getElementById("screen");
+    }
+
+    function row(selector) {
+      var node = document.querySelector(selector);
+      return node ? node.textContent : null;
+    }
+  </script>
+  <script src="screen_spec_tests.js"></script>
+</body>
+</html>
