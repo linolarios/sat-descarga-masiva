@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
+from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
+from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.desktop.api import WebViewApi
 from sat_descarga_masiva.desktop.bridge import DesktopBridge
 from sat_descarga_masiva.desktop.platform_backend import select_backend
@@ -92,12 +94,19 @@ class NativeHost:
         provider: AppStateProvider,
         staged: Path,
         *,
+        screens: ScreenProvider | None = None,
+        progress: ProgressChannel | None = None,
         webview: Any = None,
     ) -> None:
         self._staged = staged
         self._toolkit = _import_webview() if webview is None else webview
         # The bridge first: it needs only a callable, and it is what the page talks to.
-        self._bridge = DesktopBridge(provider, on_close_requested=self._on_close_requested)
+        self._bridge = DesktopBridge(
+            provider,
+            screens=screens,
+            progress=progress,
+            on_close_requested=self._on_close_requested,
+        )
         self._api = WebViewApi(self._bridge)
         self._window: Any = None
         self._destroyed = False
@@ -165,6 +174,8 @@ def create_surface(
     provider: AppStateProvider,
     staged: Path,
     *,
+    screens: ScreenProvider | None = None,
+    progress: ProgressChannel | None = None,
     webview: Any = None,
 ) -> Surface:
     """Build the host over an already-staged directory and open its window.
@@ -174,14 +185,26 @@ def create_surface(
     (``js_api`` identity, ``url`` inside the staging root, construction order) against
     a fake toolkit.
     """
-    return NativeHost(provider, staged, webview=webview).open()
+    return NativeHost(
+        provider, staged, screens=screens, progress=progress, webview=webview
+    ).open()
 
 
-def run(provider: AppStateProvider, *, webview: Any = None) -> int:
+def run(
+    provider: AppStateProvider,
+    *,
+    screens: ScreenProvider | None = None,
+    progress: ProgressChannel | None = None,
+    webview: Any = None,
+) -> int:
     """Open the native window and block until it is closed."""
     with tempfile.TemporaryDirectory(prefix="sat-desktop-") as staging_root:
-        staged = stage_runtime_assets(Path(staging_root), transport=TransportConfig.native())
-        native_host = NativeHost(provider, staged, webview=webview)
+        staged = stage_runtime_assets(
+            Path(staging_root), transport=TransportConfig.native()
+        )
+        native_host = NativeHost(
+            provider, staged, screens=screens, progress=progress, webview=webview
+        )
         native_host.open()
         native_host.start()
     return 0

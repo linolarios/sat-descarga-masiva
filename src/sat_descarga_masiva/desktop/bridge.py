@@ -32,6 +32,11 @@ from enum import StrEnum
 from typing import Any, Final
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
+from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
+from sat_descarga_masiva.application.ports.desktop_screens import (
+    ScreenProvider,
+    ScreenRequestError,
+)
 from sat_descarga_masiva.desktop.contract import (
     BRIDGE_CLOSED,
     INVALID_PARAMS,
@@ -50,6 +55,21 @@ from sat_descarga_masiva.desktop.menu_map import (
     UnknownMenuKeyError,
     decide,
 )
+from sat_descarga_masiva.desktop.screen_contract import (
+    progress_to_wire,
+    screen_outcome_to_wire,
+    screen_view_to_wire,
+)
+from sat_descarga_masiva.desktop.screen_map import (
+    InvalidScreenParamsError,
+    UnknownScreenActionError,
+    UnknownScreenError,
+    action_of,
+    period_of,
+    record_of,
+    screen_of,
+    values_of,
+)
 
 __all__ = ["ALLOWED_METHODS", "BridgeState", "DesktopBridge"]
 
@@ -62,11 +82,19 @@ class BridgeState(StrEnum):
     CLOSED = "closed"
 
 
-#: The four wire methods. Anything else is ``UNKNOWN_METHOD``, never a guess.
+#: The seven wire methods. Anything else is ``UNKNOWN_METHOD``, never a guess.
+#:
+#: The two screen methods are *generic* on purpose (M6-DESKTOP-UI, Δ2): one read, one
+#: action, with the screen and the action validated against ``screen_map``'s allowlist.
+#: ``get_progress`` is the read side of a running operation: a page cannot be called
+#: back, so it polls one snapshot of the operation the use case is reporting into.
 ALLOWED_METHODS: Final[tuple[str, ...]] = (
     "ping",
     "get_app_state",
     "activate_menu",
+    "screen_query",
+    "screen_action",
+    "get_progress",
     "shutdown",
 )
 
@@ -80,9 +108,13 @@ class DesktopBridge:
         self,
         provider: AppStateProvider,
         *,
+        screens: ScreenProvider | None = None,
+        progress: ProgressChannel | None = None,
         on_close_requested: Callable[[], None] | None = None,
     ) -> None:
         self._provider = provider
+        self._screens = screens
+        self._progress = progress
         self._on_close_requested = on_close_requested
         self._lock = threading.Lock()
         self._state = BridgeState.OPEN
@@ -91,6 +123,9 @@ class DesktopBridge:
             "ping": self.ping,
             "get_app_state": self.read_state,
             "activate_menu": self.activate_menu,
+            "screen_query": self.screen_query,
+            "screen_action": self.screen_action,
+            "get_progress": self.read_progress,
             "shutdown": self.request_shutdown,
         }
 
@@ -128,7 +163,7 @@ class DesktopBridge:
             return failure(request_id, INVALID_PARAMS)
         return handler(request_id, {} if params is None else params)
 
-    # --- the four methods ---------------------------------------------------
+    # --- the wire methods ---------------------------------------------------
 
     def ping(self, request_id: str, params: Mapping[str, object]) -> dict[str, Any]:
         """Liveness plus the lifecycle state, so a client can tell *why* a call failed."""
@@ -156,6 +191,88 @@ class DesktopBridge:
             # The application is never asked to close a window.
             return result(request_id, exit_to_wire())
         return self._execute(request_id, decision)
+
+    # --- the two screen methods (M6-DESKTOP-UI, Δ2) ---------------------------
+
+    def screen_query(  # noqa: PLR0911 (one return per refusal: clearer than a status var)
+        self, request_id: str, params: Mapping[str, object]
+    ) -> dict[str, Any]:
+        """Read one screen, by name, in that screen's own terms.
+
+        Three refusals, all of them *before* a provider is called: an unknown screen is
+        ``UNKNOWN_METHOD`` (this surface ships no such screen, which is what a missing
+        method would have meant too), a malformed parameter is ``INVALID_PARAMS``, and a
+        surface launched without a screen provider answers ``UNKNOWN_METHOD`` rather
+        than pretending to have data.
+        """
+        try:
+            screen = screen_of(params.get("screen"))
+            period = period_of(params.get("period"))
+            record = record_of(params.get("record"))
+        except UnknownScreenError:
+            return failure(request_id, UNKNOWN_METHOD)
+        except InvalidScreenParamsError:
+            return failure(request_id, INVALID_PARAMS)
+        if self.closed:
+            return failure(request_id, BRIDGE_CLOSED)
+        if self._screens is None:
+            return failure(request_id, UNKNOWN_METHOD)
+        try:
+            view = self._screens.query(screen, period=period, record=record)
+        except ScreenRequestError:
+            return failure(request_id, INVALID_PARAMS)
+        except Exception:
+            return failure(request_id, OPERATION_FAILED)
+        return result(request_id, screen_view_to_wire(view))
+
+    def screen_action(  # noqa: PLR0911 (one return per refusal: clearer than a status var)
+        self, request_id: str, params: Mapping[str, object]
+    ) -> dict[str, Any]:
+        """Run the one mock operation a screen ships.
+
+        The action is validated **against the screen it names**: ``save`` is not a
+        download, and a request that pairs them is refused here rather than by a
+        provider that would have to re-decide what its own screens may do.
+        """
+        try:
+            screen = screen_of(params.get("screen"))
+            action = action_of(screen, params.get("action"))
+            period = period_of(params.get("period"))
+            values = values_of(params.get("values"))
+        except UnknownScreenError:
+            return failure(request_id, UNKNOWN_METHOD)
+        except (UnknownScreenActionError, InvalidScreenParamsError):
+            return failure(request_id, INVALID_PARAMS)
+        if self.closed:
+            return failure(request_id, BRIDGE_CLOSED)
+        if self._screens is None:
+            return failure(request_id, UNKNOWN_METHOD)
+        try:
+            outcome = self._screens.perform(screen, action, period=period, values=values)
+        except ScreenRequestError:
+            return failure(request_id, INVALID_PARAMS)
+        except Exception:
+            return failure(request_id, OPERATION_FAILED)
+        return result(request_id, screen_outcome_to_wire(outcome))
+
+    def read_progress(
+        self, request_id: str, params: Mapping[str, object]
+    ) -> dict[str, Any]:
+        """One snapshot of the running operation, plus its report once it has finished.
+
+        Read-only by construction: the channel exposes no way to start, stop or steer
+        an operation, so polling cannot change what the flow does.
+        """
+        if self.closed:
+            return failure(request_id, BRIDGE_CLOSED)
+        if self._progress is None:
+            return failure(request_id, UNKNOWN_METHOD)
+        try:
+            snapshot = self._progress.snapshot()
+            report = self._progress.report
+        except Exception:
+            return failure(request_id, OPERATION_FAILED)
+        return result(request_id, progress_to_wire(snapshot, report))
 
     def request_shutdown(self, request_id: str, params: Mapping[str, object]) -> dict[str, Any]:
         """Ask the transport to close the surface. Idempotent, callback claimed once."""

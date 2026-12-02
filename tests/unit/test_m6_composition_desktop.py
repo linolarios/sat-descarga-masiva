@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
+from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.composition import desktop as root
 from sat_descarga_masiva.desktop.demo import DEMO_WARNING, DemoAppStateProvider
 from sat_descarga_masiva.desktop.runtime_assets import RUNTIME_ASSETS
@@ -54,7 +55,9 @@ def test_the_warning_is_announced_on_stderr(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     launched: list[Any] = []
-    monkeypatch.setattr(root.host, "run", lambda provider: launched.append(provider) or 0)
+    monkeypatch.setattr(
+        root.host, "run", lambda provider, **kwargs: launched.append(provider) or 0
+    )
 
     assert root.main([]) == 0
 
@@ -67,12 +70,30 @@ def test_dev_server_mode_is_honoured(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     launched: list[Any] = []
-    monkeypatch.setattr(root, "run_dev_server", lambda provider: launched.append(provider) or 0)
+    monkeypatch.setattr(
+        root,
+        "run_dev_server",
+        lambda provider, screens=None, progress=None: launched.append(provider) or 0,
+    )
 
     assert root.main(["--dev-server"]) == 0
 
     assert launched
     assert DEMO_WARNING in capsys.readouterr().err
+
+
+def test_the_screen_provider_is_the_real_one_built_here() -> None:
+    """The menu's data source is built in composition, from the real provider.
+
+    It must be a ``ScreenProvider`` — never ``None`` and never a fake: the screens run
+    the application's own use cases, and the only doubles live at the external
+    boundaries inside ``composition/providers``.
+    """
+    provider = root.build_screen_provider()
+
+    assert isinstance(provider, ScreenProvider)
+    assert type(provider).__name__ == "DesktopScreenProvider"
+    assert "MockScreenProvider" not in _SOURCE
 
 
 def test_an_unknown_argument_is_a_usage_error(
@@ -114,7 +135,14 @@ def test_dev_mode_stages_once_and_cleans_up(
 ) -> None:
     captured: list[_FakeHandle] = []
 
-    def fake_serve(provider: AppStateProvider, *, staged_dir: Path, token: str) -> _FakeHandle:
+    def fake_serve(
+        provider: AppStateProvider,
+        *,
+        staged_dir: Path,
+        token: str,
+        screens: Any = None,
+        progress: Any = None,
+    ) -> _FakeHandle:
         handle = _FakeHandle(staged_dir, token)
         captured.append(handle)
         return handle
@@ -143,7 +171,9 @@ def test_dev_mode_cleans_up_even_when_waiting_raises(
     monkeypatch.setattr(
         root,
         "serve",
-        lambda provider, *, staged_dir, token: _Exploding(staged_dir, token),
+        lambda provider, *, staged_dir, token, screens=None, progress=None: _Exploding(
+            staged_dir, token
+        ),
     )
     monkeypatch.setattr(root.tempfile, "mkdtemp", lambda prefix="": str(tmp_path / "dev-root"))
 

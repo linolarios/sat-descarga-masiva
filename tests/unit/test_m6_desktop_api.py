@@ -73,10 +73,27 @@ def _api() -> tuple[WebViewApi, _RecordingBridge]:
     return WebViewApi(bridge), bridge
 
 
-def test_the_public_surface_is_the_four_methods() -> None:
+def test_the_public_surface_is_the_six_methods() -> None:
     exposed = {name for name in dir(WebViewApi) if not name.startswith("_")}
 
-    assert exposed == {"ping", "get_app_state", "activate_menu", "shutdown"}
+    assert exposed == {
+        "ping",
+        "get_app_state",
+        "activate_menu",
+        "screen_query",
+        "screen_action",
+        "get_progress",
+        "shutdown",
+    }
+
+
+def test_the_screen_methods_pass_through_with_their_wire_names() -> None:
+    api, bridge = _api()
+
+    api.screen_query("r-7", {"screen": "download"})
+    api.screen_action("r-8", {"screen": "download", "action": "run"})
+
+    assert bridge.handed == [("screen_query", "r-7"), ("screen_action", "r-8")]
 
 
 def test_the_internal_shutdown_verb_is_not_public() -> None:

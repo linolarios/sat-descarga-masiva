@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -51,7 +52,14 @@ def _tree(root: Path) -> set[str]:
 
 def _transport_payload(path: Path) -> dict[str, str]:
     body = path.read_text(encoding="utf-8")
-    match = re.search(r"window\.__SAT_TRANSPORT__\s*=\s*(\{.*\});", body, re.DOTALL)
+    match = re.search(r"window\.__SAT_TRANSPORT__\s*=\s*(\{.*?\});", body, re.DOTALL)
+    assert match is not None, body
+    return json.loads(match.group(1))
+
+
+def _clock_payload(path: Path) -> dict[str, object]:
+    body = path.read_text(encoding="utf-8")
+    match = re.search(r"window\.__SAT_CLOCK__\s*=\s*(\{.*?\});", body, re.DOTALL)
     assert match is not None, body
     return json.loads(match.group(1))
 
@@ -158,6 +166,47 @@ def test_the_generated_config_is_deterministic() -> None:
 
     assert transport.script() == transport.script()
     assert transport.script().count("window.__SAT_TRANSPORT__") == 1
+
+
+def test_a_static_snapshot_arms_no_clock(tmp_path: Path) -> None:
+    """B8: the ``file://`` snapshot keeps the P0 header, so no timer may exist."""
+    staged = _staged(tmp_path, TransportConfig.static())
+
+    assert _clock_payload(staged / TRANSPORT_CONFIG_ASSET) == {"mode": "none"}
+
+
+def test_a_dev_launch_freezes_the_clock_at_the_design_instant(tmp_path: Path) -> None:
+    """Every browser gate photographs this launch, so its clock cannot drift."""
+    staged = _staged(tmp_path, TransportConfig.http(base="/api", token="tok"))
+
+    assert _clock_payload(staged / TRANSPORT_CONFIG_ASSET) == {
+        "mode": "frozen",
+        "year": 2026,
+        "month": 11,
+        "day": 28,
+        "hour": 10,
+        "minute": 24,
+    }
+
+
+def test_a_native_window_is_the_only_live_clock(tmp_path: Path) -> None:
+    """A real window shows the real time; nothing else does."""
+    assert TransportConfig.native().clock == runtime_assets.MODE_CLOCK_LIVE
+    assert TransportConfig.http(base="/api", token="tok").clock == runtime_assets.MODE_CLOCK_FROZEN
+    assert TransportConfig.static().clock == runtime_assets.MODE_CLOCK_NONE
+
+    staged = _staged(tmp_path, TransportConfig.native())
+    assert _clock_payload(staged / TRANSPORT_CONFIG_ASSET) == {"mode": "live"}
+
+
+def test_the_design_instant_is_the_pinned_saturday() -> None:
+    """2026-11-28 is a Saturday: the frozen header is the one ``candidate.png`` carries."""
+    instant = runtime_assets.DESIGN_INSTANT
+
+    assert date(instant["year"], instant["month"], instant["day"]).strftime("%a %d %b %Y") == (
+        "Sat 28 Nov 2026"
+    )
+    assert (instant["hour"], instant["minute"]) == (10, 24)
 
 
 def test_a_missing_asset_is_a_hard_error_naming_it(tmp_path: Path) -> None:

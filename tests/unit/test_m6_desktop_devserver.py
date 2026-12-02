@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -300,8 +301,10 @@ def test_the_index_is_the_p0_surface(handle: DevServerHandle) -> None:
 def test_the_served_transport_config_carries_the_launch_token(handle: DevServerHandle) -> None:
     _, _, body = _request(handle, "GET", "/transport-config.js", token=None)
 
-    payload = json.loads(body.decode("utf-8").split("=", 1)[1].strip().rstrip(";"))
-    assert payload == {"mode": "http", "base": API, "token": TOKEN}
+    # The file declares two globals (transport and clock); the transport is the first.
+    match = re.search(r"window\.__SAT_TRANSPORT__\s*=\s*(\{.*?\});", body.decode("utf-8"))
+    assert match is not None
+    assert json.loads(match.group(1)) == {"mode": "http", "base": API, "token": TOKEN}
 
 
 @pytest.mark.parametrize(

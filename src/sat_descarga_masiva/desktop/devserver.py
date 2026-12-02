@@ -43,6 +43,8 @@ from typing import Any, Final
 from urllib.parse import unquote, urlsplit
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
+from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
+from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.desktop.api import WebViewApi
 from sat_descarga_masiva.desktop.bridge import DesktopBridge
 from sat_descarga_masiva.desktop.contract import INVALID_PARAMS, OPERATION_FAILED, failure
@@ -460,19 +462,25 @@ def _accept_loop(server: _DevHTTPServer, stop: threading.Event) -> None:
         server.server_close()
 
 
-def serve(
+def serve(  # noqa: PLR0913 (each argument is one collaborator of the transport)
     provider: AppStateProvider,
     *,
     staged_dir: Path,
     token: str,
     port: int = 0,
     host: str = LOOPBACK,
+    screens: ScreenProvider | None = None,
+    progress: ProgressChannel | None = None,
 ) -> DevServerHandle:
     """Serve a staged surface on loopback until it is asked to stop.
 
     Construction order is the contract: events exist before the callback, the
     callback exists before the bridge, and the handle exists before the thread. The
     callback closes over the events only, so nothing can reach a half-built handle.
+
+    ``screens`` is the menu's data source, injected by the composition root. It is
+    keyword-only and optional so a surface with no screens (the P1 shell tests, the
+    browser specs that only exercise the menu) needs no stub to exist.
     """
     shutdown_requested = threading.Event()
     stop = threading.Event()
@@ -480,7 +488,9 @@ def serve(
     def request_stop() -> None:
         shutdown_requested.set()
 
-    bridge = DesktopBridge(provider, on_close_requested=request_stop)
+    bridge = DesktopBridge(
+        provider, screens=screens, progress=progress, on_close_requested=request_stop
+    )
     api = WebViewApi(bridge)
     server = _DevHTTPServer(
         (host, port),

@@ -94,8 +94,84 @@ def _bridge(provider: object, **kwargs: object) -> DesktopBridge:
 # --- the allowlist ----------------------------------------------------------
 
 
-def test_the_allowlist_is_the_four_wire_methods() -> None:
-    assert ALLOWED_METHODS == ("ping", "get_app_state", "activate_menu", "shutdown")
+def test_the_allowlist_is_the_seven_wire_methods() -> None:
+    assert ALLOWED_METHODS == (
+        "ping",
+        "get_app_state",
+        "activate_menu",
+        "screen_query",
+        "screen_action",
+        "get_progress",
+        "shutdown",
+    )
+
+
+def test_both_screen_methods_are_gated_by_the_screen_allowlist(provider: object) -> None:
+    """A bridge with no screen provider answers ``UNKNOWN_METHOD``, never a guess.
+
+    ``build_screen_provider()`` returns ``None`` until the real provider exists, so this
+    is the state the shipped surface is actually in: the two verbs exist on the wire and
+    refuse cleanly, which is what keeps the page's error path honest.
+    """
+    bridge = _bridge(provider)
+
+    for method, params in (
+        ("screen_query", {"screen": "download"}),
+        ("screen_action", {"screen": "download", "action": "run"}),
+    ):
+        envelope = bridge.handle(method, "r-1", params)
+        assert envelope["ok"] is False
+        assert envelope["error"]["code"] == "UNKNOWN_METHOD"
+
+
+@pytest.mark.parametrize("screen", ["unknown", "Descargar", "", None, 7])
+def test_an_unknown_screen_is_refused_before_the_provider(screen: object, provider: object) -> None:
+    envelope = _bridge(provider).handle("screen_query", "r-1", {"screen": screen})
+
+    assert envelope["error"]["code"] == "UNKNOWN_METHOD"
+
+
+@pytest.mark.parametrize(
+    ("screen", "action"),
+    [("history", "run"), ("download", "save"), ("download", "delete"), ("verify", "save")],
+)
+def test_an_action_a_screen_does_not_ship_is_invalid(
+    screen: str, action: str, provider: object
+) -> None:
+    envelope = _bridge(provider).handle(
+        "screen_action", "r-1", {"screen": screen, "action": action}
+    )
+
+    assert envelope["error"]["code"] == "INVALID_PARAMS"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"screen": "download", "period": {"year": 2026, "month": 13}},
+        {"screen": "download", "period": {"year": 2026}},
+        {"screen": "download", "period": {"year": "2026", "month": 10}},
+        {"screen": "download", "period": [2026, 10]},
+        {"screen": "history", "record": ""},
+        {"screen": "configure", "action": "save", "values": {"a": 1}},
+        {"screen": "configure", "action": "save", "values": ["a"]},
+    ],
+)
+def test_malformed_screen_params_are_invalid(params: dict[str, object], provider: object) -> None:
+    method = "screen_action" if "action" in params else "screen_query"
+
+    envelope = _bridge(provider).handle(method, "r-1", params)
+
+    assert envelope["error"]["code"] == "INVALID_PARAMS"
+
+
+def test_a_closed_bridge_refuses_a_screen_read(provider: object) -> None:
+    bridge = _bridge(provider)
+    bridge.confirm_closed()
+
+    envelope = bridge.handle("screen_query", "r-1", {"screen": "verify"})
+
+    assert envelope["error"]["code"] == "BRIDGE_CLOSED"
 
 
 @pytest.mark.parametrize("method", ["exit", "close", "app_state", "execute", "__init__", ""])

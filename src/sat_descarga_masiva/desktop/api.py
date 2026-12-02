@@ -1,9 +1,14 @@
-"""The four methods a WebView may call — and nothing else.
+"""The methods a WebView may call — and nothing else.
 
 pywebview exposes an object's public methods to JavaScript, so the object's public
-surface *is* the API: exactly ``ping``, ``get_app_state``, ``activate_menu`` and
-``shutdown``. Everything else is underscore-private, including the bridge, so a
-page cannot reach past the allowlist and the allowlist cannot drift.
+surface *is* the API: exactly ``ping``, ``get_app_state``, ``activate_menu``,
+``screen_query``, ``screen_action``, ``get_progress`` and ``shutdown``. Everything else
+is underscore-private, including the bridge, so a page cannot reach past the allowlist
+and the allowlist cannot drift.
+
+The two screen methods are generic (M6-DESKTOP-UI, Δ2): they carry a screen name and an
+action, and ``DesktopBridge`` validates both against ``screen_map``'s allowlist. The
+public surface therefore stays six methods however many screens the menu grows.
 
 The names are the wire names on purpose. A WebView that called ``request_shutdown``
 would be calling an internal verb, so the public name is ``shutdown`` and the
@@ -45,6 +50,24 @@ class WebViewApi:
     ) -> dict[str, Any]:
         """One keypress: a command request, or the exit answer the page acts on."""
         return self._bridge.handle("activate_menu", request_id, params)
+
+    def screen_query(
+        self, request_id: str, params: Mapping[str, object] | None = None
+    ) -> dict[str, Any]:
+        """Read one menu screen. The screen name is validated by the bridge."""
+        return self._bridge.handle("screen_query", request_id, params)
+
+    def screen_action(
+        self, request_id: str, params: Mapping[str, object] | None = None
+    ) -> dict[str, Any]:
+        """Run one screen's mock operation. Screen and action are validated by the bridge."""
+        return self._bridge.handle("screen_action", request_id, params)
+
+    def get_progress(
+        self, request_id: str, params: Mapping[str, object] | None = None
+    ) -> dict[str, Any]:
+        """One snapshot of the running operation: the page polls this while work is live."""
+        return self._bridge.handle("get_progress", request_id, params)
 
     def shutdown(
         self, request_id: str, params: Mapping[str, object] | None = None

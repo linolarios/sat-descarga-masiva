@@ -131,7 +131,7 @@ def test_the_window_loads_the_staged_entry_document() -> None:
     assert (window.width, window.height) == (host.SURFACE_WIDTH, host.SURFACE_HEIGHT)
 
 
-def test_the_page_can_only_reach_the_four_method_api() -> None:
+def test_the_page_can_only_reach_the_seven_method_api() -> None:
     toolkit = _run()
 
     api = toolkit.created[0].js_api
@@ -140,6 +140,9 @@ def test_the_page_can_only_reach_the_four_method_api() -> None:
         "ping",
         "get_app_state",
         "activate_menu",
+        "screen_query",
+        "screen_action",
+        "get_progress",
         "shutdown",
     }
 
