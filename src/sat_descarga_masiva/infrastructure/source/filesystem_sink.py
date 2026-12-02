@@ -37,7 +37,12 @@ class FilesystemSourceArtifactSink:
     def store(self, manifest: Manifest, content: bytes) -> None:
         sha = manifest.sha256
         if sha256_hex(content) != sha:
-            raise ValueError("manifest.sha256 does not match the package content hash")
+            # §6a.2, and an *expected* failure: the bytes do not describe the evidence the
+            # manifest records, so nothing is written. `SourceIntegrityError` is what makes the
+            # orchestrator persist a FAILED run at this stage instead of re-raising a defect.
+            raise SourceIntegrityError(
+                f"manifest.sha256 records {sha}, the package hashes to {sha256_hex(content)}"
+            )
         zip_path = self._raw / f"{sha}.zip"
         manifest_path = self._raw / f"{sha}.manifest.json"
         zip_present = zip_path.exists()

@@ -56,6 +56,12 @@ the menu's `deferred` answer, reads itself through `screen_query`, runs its one 
 through `screen_action` and polls `get_progress` while the operation is live — so what a
 panel shows is what the use case reported, never a value the page composed.
 
+The Process flow keeps what it read (the constancia, the raw package, the extracted XML) in
+a directory the launch owns: `SourceWorkspace` creates it, the provider attaches it, and the
+composition root closes it in a `finally` — so a window that closes, and a window that
+raises, both give it back. A directory a caller supplied is left alone, and cleanup waits
+for an operation still in flight rather than deleting a package mid-read.
+
 P1.1 also pins the states that are *not* the happy path — `candidate_notready.png`,
 `candidate_noclient.png` and `candidate_deferred.png` in `desktop/design/evidence/` — and
 gates them with the same thresholds as `candidate.png`

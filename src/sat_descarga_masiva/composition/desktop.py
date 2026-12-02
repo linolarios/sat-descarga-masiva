@@ -26,6 +26,7 @@ import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
@@ -52,14 +53,19 @@ def build_provider() -> AppStateProvider:
     return DemoAppStateProvider()
 
 
-def build_screen_provider() -> ScreenProvider:
+def build_screen_provider() -> DesktopScreenProvider:
     """The menu's data source: the real provider, wired with the flows it dispatches to.
 
     The screens run the application's own use cases; only the external boundaries (the
     SAT gateway, the sleeper, the credential source) are doubled, and only here. P2
     replaces the scripted gateway with the live one and nothing above this line changes.
+
+    The concrete type is returned because the caller owns the launch's lifecycle: it closes
+    the provider, which is what releases the directory the retained originals live in. The
+    cast is the composition root acknowledging that it knows what it asked composition for;
+    everything above this line still sees only the port.
     """
-    return build_desktop_screen_provider()
+    return cast(DesktopScreenProvider, build_desktop_screen_provider())
 
 
 def run_dev_server(
@@ -95,11 +101,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     provider = build_provider()
     screens = build_screen_provider()
-    progress = screens.progress if isinstance(screens, DesktopScreenProvider) else None
+    progress = screens.progress
     print(DEMO_WARNING, file=sys.stderr)
-    if DEV_SERVER_FLAG in args:
-        return run_dev_server(provider, screens, progress)
-    return host.run(provider, screens=screens, progress=progress)
+    try:
+        if DEV_SERVER_FLAG in args:
+            return run_dev_server(provider, screens, progress)
+        return host.run(provider, screens=screens, progress=progress)
+    finally:
+        # One owner, one lifecycle: the launch that created the workspace is the one that
+        # removes it — after the window's loop returned, or after it raised. `close` waits for
+        # an operation still in flight, so nothing is deleted out from under a live run.
+        screens.close()
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point

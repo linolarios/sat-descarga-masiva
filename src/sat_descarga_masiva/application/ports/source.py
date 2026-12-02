@@ -10,7 +10,13 @@ from sat_descarga_masiva.domain.model.value_objects import PackageId
 
 
 class SourceArtifactSink(Protocol):
-    """Append-only immutable raw store: writes source/raw/<sha256>.zip + manifest sidecar."""
+    """Append-only immutable raw store: writes source/raw/<sha256>.zip + manifest sidecar.
+
+    ``store`` verifies the bytes against ``manifest.sha256`` **before** writing anything and
+    refuses a package that disagrees with a ``SourceIntegrityError`` (§6a.2). That refusal is
+    an expected operational failure, not a defect: the package is not the evidence the manifest
+    describes, so the artifact is rejected and the run fails at ingestion.
+    """
 
     def store(self, manifest: Manifest, content: bytes) -> None: ...
 

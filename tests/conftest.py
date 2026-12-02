@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from cryptography import x509
@@ -49,3 +52,23 @@ def fiel_bytes() -> tuple[bytes, bytes, str, str]:
 def fiel(fiel_bytes: tuple[bytes, bytes, str, str]) -> FielIdentity:
     cer, key, pwd, _ = fiel_bytes
     return CryptographyFielLoader().load(cer, key, pwd)
+
+
+def launch_directories() -> set[Path]:
+    """The directories a desktop launch owns, as the operating system sees them."""
+    return set(Path(tempfile.gettempdir()).glob("sat-desktop-source-*"))
+
+
+@pytest.fixture(autouse=True)
+def no_launch_directory_survives_a_test() -> Iterator[None]:
+    """A launch's workspace is the owner's to remove, and a test is a launch.
+
+    ``SourceWorkspace`` removes what ``build_screen_provider()`` created, and the lifecycle
+    suite proves it for the window, the dev server and the exception path. This guard covers
+    the case none of those can: a test that builds a provider, never closes it and lets
+    ``mkdtemp`` drop a directory in the system temp dir for the life of the machine.
+    """
+    before = launch_directories()
+    yield
+    leaked = sorted(launch_directories() - before)
+    assert leaked == [], f"a test left a launch directory behind: {leaked}"

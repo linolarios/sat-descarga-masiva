@@ -80,10 +80,16 @@ def test_sink_restore_is_idempotent_and_never_overwrites(tmp_path) -> None:
 
 
 def test_sink_rejects_hash_mismatch(tmp_path) -> None:
+    """§6a.2: a package that is not the manifest's artifact is refused, not stored.
+
+    The refusal is a ``SourceIntegrityError`` — the expected-failure branch — so the
+    orchestrator can persist a FAILED run at ingestion instead of re-raising a defect;
+    a bare ``ValueError`` looked like a programmer error and escaped the run record.
+    """
     sink = FilesystemSourceArtifactSink(tmp_path)
-    with pytest.raises(ValueError):
+    with pytest.raises(SourceIntegrityError, match="records deadbeef"):
         sink.store(_manifest("deadbeef"), b"PK\x03\x04zip")
-    assert not (tmp_path / "raw").exists()
+    assert not (tmp_path / "raw").exists(), "nothing was written, not even a temp file"
 
 
 def test_sink_leaves_no_temporary_files_behind(tmp_path) -> None:

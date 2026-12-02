@@ -176,6 +176,43 @@ def test_a_failed_run_is_listed_with_the_stage_it_failed_at(tmp_path: Path) -> N
     assert record.documents == 0
 
 
+def _tampered_assets() -> DemoAssets:
+    """The demo's package with one byte changed, under the manifest that describes the original.
+
+    §6a.2's other edge: the bytes are not the artifact the manifest records. That used to
+    escape as a bare ``ValueError`` — a defect the stage boundary re-raises — so the corrupt
+    package left no run behind and the screen could only answer ``operation_failed``.
+    """
+    assets = demo_assets.resolve()
+    assert assets is not None
+    return replace(
+        assets,
+        package=Package(assets.package.package_id, assets.package.content + b"\x00"),
+    )
+
+
+def test_a_package_that_fails_its_hash_is_persisted_as_an_ingestion_failure(
+    tmp_path: Path,
+) -> None:
+    """The failure reaches the run record and the screen, with the stage §6a.2 names."""
+    provider = _provider(tmp_path, assets=_tampered_assets())
+
+    _run(provider)
+    report = provider.progress.report
+    view = provider.query(ScreenName.HISTORY)
+
+    assert report is not None
+    assert report.accepted is True, "the orchestrator returned a run: it recorded the failure"
+    assert report.status == "failed"
+    assert report.failed_stage == "ingestion"
+    assert report.detail == "ingestion"
+    assert view.records, "the corrupt package is a run, not a silence"
+    assert view.records[0].outcome is OperationStatus.FAILED
+    assert view.records[0].detail == "ingestion"
+    assert view.records[0].packages == 0, "nothing was retained for an unverified package"
+    assert not (tmp_path / "source" / "raw").exists()
+
+
 # --- the download is not history --------------------------------------------
 
 

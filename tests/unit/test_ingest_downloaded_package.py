@@ -13,7 +13,7 @@ from sat_descarga_masiva.domain.enums.catalog import (
     RequestType,
     ServiceType,
 )
-from sat_descarga_masiva.domain.errors import ExtractionError
+from sat_descarga_masiva.domain.errors import ExtractionError, SourceIntegrityError
 from sat_descarga_masiva.domain.model.manifest import Manifest, build_manifest
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import Package
@@ -109,3 +109,25 @@ def test_extraction_failure_leaves_raw_store_intact(tmp_path) -> None:
     # Raw zip was stored before extraction failed -> re-runnable, not corrupted.
     zip_path = tmp_path / "raw" / f"{sha256_hex(content)}.zip"
     assert zip_path.read_bytes() == content
+
+
+def test_a_package_that_is_not_its_manifests_artifact_is_rejected(tmp_path) -> None:
+    """§6a.2: the bytes must be the evidence the manifest describes, checked first.
+
+    The failure mode this pins: the mismatch used to raise a bare ``ValueError``, which the
+    orchestrator's stage boundary classifies as a *defect* and re-raises — so a corrupt
+    package produced no FAILED run at ingestion and the screen had nothing to report. It is
+    an expected failure, and it must be refused before anything is retained.
+    """
+    content = b"PK\x03\x04zip"
+    sink = FilesystemSourceArtifactSink(tmp_path)
+    extractor = FakeExtractor(result=(ExtractedXml("u1", "ingreso", sha256_hex(b"<x/>")),))
+    uc = IngestDownloadedPackageUseCase(sink=sink, extractor=extractor)
+    manifest = _manifest(content)
+    tampered = content + b"\x00"
+
+    with pytest.raises(SourceIntegrityError):
+        uc.ingest(Package(PID, tampered), manifest)
+
+    assert extractor.calls == [], "an artifact that failed verification is never extracted"
+    assert not (tmp_path / "raw").exists(), "the store kept nothing it could not verify"

@@ -32,8 +32,17 @@ from sat_descarga_masiva.composition.providers.desktop import (
 FORM = SettingsStore.FORM_FIELD
 
 
+_WORKDIR: list[Path] = []
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_workdir(tmp_path: Path) -> None:
+    """Every provider built here writes into this test's ``tmp_path``, never into ``/tmp``."""
+    _WORKDIR[:] = [tmp_path / "source"]
+
+
 def _provider(**kwargs: object) -> DesktopScreenProvider:
-    provider = build_screen_provider(**kwargs)  # type: ignore[arg-type]
+    provider = build_screen_provider(workdir=_WORKDIR[0], **kwargs)  # type: ignore[arg-type]
     assert isinstance(provider, ScreenProvider)
     assert isinstance(provider, DesktopScreenProvider)
     return provider

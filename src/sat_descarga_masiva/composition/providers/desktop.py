@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import calendar
 import os
+import shutil
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
@@ -161,6 +162,7 @@ __all__ = [
     "ScriptedCredentialSource",
     "ScriptedSatGateway",
     "SettingsStore",
+    "SourceWorkspace",
     "build_screen_provider",
 ]
 
@@ -318,6 +320,72 @@ class InMemoryRequestRepository:
     def all(self) -> tuple[RequestId, ...]:
         with self._lock:
             return tuple(self._saved)
+
+
+class SourceWorkspace:
+    """One launch's retained originals, and the single owner that removes them.
+
+    The Process flow keeps what it read: the constancia, the raw package and the extracted
+    XML. In the desktop demo all three are *derived* from the committed assets of this
+    build, so a launch that ends may remove the directory that holds them — nothing in it
+    is data a person created. What a person *did* create is the settings store, and this
+    class never touches it: the store's path is supplied separately, and no code here ever
+    removes anything but its own directory.
+
+    That distinction is why there are two ways in:
+
+    - ``create()`` makes a fresh directory and owns it: ``close()`` removes it.
+    - ``at(path)`` borrows one (a test's ``tmp_path``, an operator's own directory):
+      ``close()`` leaves it exactly as it found it, because a directory this object did
+      not create is not this object's to delete.
+
+    Lifecycle: built once per launch → written into while the surface runs → ``close()``
+    after the surface's loop returns, on the normal path and on the exceptional one (the
+    composition root closes it in a ``finally``). ``close()`` is idempotent and reports
+    whether the directory is gone, so a caller can assert the cleanup instead of trusting
+    it. It deliberately does *not* remove anything while a worker is alive; that ordering
+    belongs to ``DesktopScreenProvider.close``, which drains the operation first.
+    """
+
+    def __init__(self, path: Path, *, owned: bool) -> None:
+        self._path = path
+        self._owned = owned
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @classmethod
+    def create(cls, *, prefix: str = "sat-desktop-source-") -> SourceWorkspace:
+        """A directory this launch owns: the desktop entry point's case."""
+        return cls(Path(tempfile.mkdtemp(prefix=prefix)), owned=True)
+
+    @classmethod
+    def at(cls, path: Path) -> SourceWorkspace:
+        """A directory the caller owns and keeps (a test, an operator)."""
+        return cls(path, owned=False)
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @property
+    def owned(self) -> bool:
+        """Whether ``close()`` will remove this directory."""
+        return self._owned
+
+    def close(self) -> bool:
+        """Remove the directory if this object created it. ``True`` when nothing remains."""
+        if not self._owned:
+            return True
+        with self._lock:
+            shutil.rmtree(self._path, ignore_errors=True)
+            self._closed = not self._path.exists()
+            return self._closed
+
+    def __enter__(self) -> SourceWorkspace:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
 
 class OperationState:
@@ -604,6 +672,7 @@ class DesktopScreenProvider:
         periods: tuple[Period, ...] = DEMO_PERIODS,
         rfc: str = DEMO_RFC,
         clock: Clock | None = None,
+        workspace: SourceWorkspace | None = None,
     ) -> None:
         self._executor = executor
         self._process = process
@@ -620,6 +689,8 @@ class DesktopScreenProvider:
         self._rfc = rfc
         self._clock = clock or FixedClock()
         self._lock = threading.Lock()
+        self._workspace = workspace
+        self._workers: list[threading.Thread] = []
 
     # --- the port ------------------------------------------------------------
 
@@ -642,6 +713,43 @@ class DesktopScreenProvider:
     def runs(self) -> InMemoryPipelineRunRepository:
         """The run rows the orchestrator wrote — what ``[H]`` lists, read from its source."""
         return self._runs
+
+    @property
+    def workspace(self) -> SourceWorkspace | None:
+        """The directory this launch writes its retained originals into, and its owner."""
+        return self._workspace
+
+    def close(self, *, timeout: float = 30.0) -> bool:
+        """End the launch: wait for the operation, then give up the workspace.
+
+        The order is the whole point. A run in flight is *reading* the raw package and the
+        extracted artifacts, so the wait comes first: cleanup that deleted a file under a
+        live reader would turn a finished demo into a truncated read. A worker that outlives
+        ``timeout`` means the files stay and this returns ``False`` — a directory left behind
+        is a smaller problem than a run reading from a hole, and the next launch gets its own.
+
+        Idempotent, because a window can be closed by a signal after a normal return.
+        """
+        with self._lock:
+            workers = tuple(self._workers)
+        for worker in workers:
+            worker.join(timeout)
+        alive = tuple(worker for worker in workers if worker.is_alive())
+        with self._lock:
+            self._workers = list(alive)
+        if alive:
+            return False
+        if self._workspace is None:
+            return True
+        return self._workspace.close()
+
+    def _start_worker(self, target: Callable[[], None], *, name: str) -> None:
+        """Start an operation thread and keep its handle, because ``close`` has to wait."""
+        worker = threading.Thread(target=target, name=name, daemon=True)
+        with self._lock:
+            self._workers = [live for live in self._workers if live.is_alive()]
+            self._workers.append(worker)
+        worker.start()
 
     def query(
         self,
@@ -825,12 +933,7 @@ class DesktopScreenProvider:
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._download_view()
             )
-        threading.Thread(
-            target=self._run_download,
-            args=(chosen,),
-            name="sat-desktop-download",
-            daemon=True,
-        ).start()
+        self._start_worker(lambda: self._run_download(chosen), name="sat-desktop-download")
         return ScreenOutcome(accepted=True, view=self._download_view())
 
     def _run_download(self, period: Period) -> None:
@@ -897,12 +1000,7 @@ class DesktopScreenProvider:
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._process_view()
             )
-        threading.Thread(
-            target=self._run_process,
-            args=(chosen, assets),
-            name="sat-desktop-process",
-            daemon=True,
-        ).start()
+        self._start_worker(lambda: self._run_process(chosen, assets), name="sat-desktop-process")
         return ScreenOutcome(accepted=True, view=self._process_view())
 
     def _run_process(self, period: Period, assets: DemoAssets) -> None:
@@ -1006,10 +1104,12 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     the real one either way — only the external boundaries and the storage are demo-scoped.
 
     ``workdir`` is where the demo keeps its retained originals (the constancia, the raw package,
-    the extracted artifacts): a caller supplies a directory to keep a test hermetic, and the
-    desktop entry point lets this function create one. ``process`` lets a test drive the screen
-    against a stand-in orchestrator; production never passes it. ``assets`` defaults to the
-    committed demo assets and exists so a test can ask what the screens do *without* them.
+    the extracted artifacts): a caller supplies a directory to keep a test hermetic, and then
+    that directory is the caller's — ``close()`` will not remove it. A launch that supplies
+    nothing gets a workspace this provider *owns*, and ``close()`` removes it once no operation
+    is still reading from it. ``process`` lets a test drive the screen against a stand-in
+    orchestrator; production never passes it. ``assets`` defaults to the committed demo assets
+    and exists so a test can ask what the screens do *without* them.
     """
     sat = gateway or ScriptedSatGateway(
         (RequestState.COMPLETED, "5000", ("P1", "P2", "P3")),
@@ -1037,7 +1137,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         sleeper=NoopSleeper(),
         progress=state,
     )
-    root = workdir if workdir is not None else Path(tempfile.mkdtemp(prefix="sat-desktop-source-"))
+    workspace = SourceWorkspace.at(workdir) if workdir is not None else SourceWorkspace.create()
+    root = workspace.path
     root.mkdir(parents=True, exist_ok=True)
     documents = InMemoryDocumentRepository()
     journal = InMemoryJournalEntryStore()
@@ -1065,6 +1166,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         periods=periods,
         rfc=rfc,
         clock=clock,
+        workspace=workspace,
     )
 
 

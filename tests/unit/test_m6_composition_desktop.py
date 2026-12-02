@@ -85,13 +85,20 @@ def test_the_screen_provider_is_the_real_one_built_here() -> None:
 
     It must be a ``ScreenProvider`` — never ``None`` and never a fake: the screens run
     the application's own use cases, and the only doubles live at the external
-    boundaries inside ``composition/providers``.
+    boundaries inside ``composition/providers``. A launch closes it, so the test does too:
+    the provider owns the directory its retained originals live in.
     """
     provider = root.build_screen_provider()
 
     assert isinstance(provider, ScreenProvider)
     assert type(provider).__name__ == "DesktopScreenProvider"
     assert "MockScreenProvider" not in _SOURCE
+
+    workspace = provider.workspace
+    assert workspace is not None and workspace.path.is_dir()
+
+    assert provider.close() is True
+    assert not workspace.path.exists(), "closing a launch releases its directory"
 
 
 def test_an_unknown_argument_is_a_usage_error(

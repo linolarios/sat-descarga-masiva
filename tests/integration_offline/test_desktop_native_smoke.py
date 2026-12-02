@@ -25,9 +25,11 @@ import importlib.util
 import os
 import threading
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
+from sat_descarga_masiva.composition.providers.desktop import build_screen_provider
 from sat_descarga_masiva.desktop import host
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
 from sat_descarga_masiva.desktop.platform_backend import select_backend
@@ -114,3 +116,55 @@ def test_the_staging_root_belongs_to_the_caller_not_the_window(tmp_path: Path) -
     assert observed["present_while_open"] is True
     assert staged.is_dir(), "the caller owns the staging root, so it survives a close"
     assert surface.bridge.closed is True
+
+
+def test_the_five_screens_answer_in_a_real_window_and_its_directory_goes_with_it(
+    tmp_path: Path,
+) -> None:
+    """The screens' data path over the real transport, and the launch's cleanup after it.
+
+    The browser tier proves the panel and the pixels; this proves the two things it cannot:
+    that pywebview's *injected* API answers ``screen_query`` for all five screens through
+    the same bridge a click uses, and that the directory a real launch created is gone once
+    the window is. Navigation is asserted where it is decided — ``activate_menu`` hands the
+    screen keys over as ``deferred`` — because driving the page's own panel is the browser
+    tier's job, and a second implementation of it here would drift.
+    """
+    webview = _require_environment()
+    screens = build_screen_provider()
+    workspace = screens.workspace
+    assert workspace is not None
+    staged = stage_runtime_assets(tmp_path / "staged", transport=TransportConfig.native())
+    surface = host.create_surface(
+        DemoAppStateProvider(),
+        staged,
+        screens=screens,
+        progress=screens.progress,
+        webview=webview,
+    )
+    loaded = threading.Event()
+    surface.window.events.loaded += loaded.set
+    observed: dict[str, object] = {}
+
+    def drive() -> None:
+        assert loaded.wait(20), "the page never finished loading"
+        observed["screens"] = {
+            name: surface.api.screen_query(f"q-{name}", {"screen": name})
+            for name in ("download", "process", "history", "verify", "configure")
+        }
+        observed["handed_over"] = surface.api.activate_menu("q-menu", {"key": "V"})["result"]
+        observed["workspace_while_open"] = workspace.path.is_dir()
+        surface.window.destroy()
+
+    webview.start(drive, gui=select_backend())
+
+    answers = cast("dict[str, dict[str, Any]]", observed["screens"])
+    assert sorted(answers) == ["configure", "download", "history", "process", "verify"]
+    for name, answer in answers.items():
+        assert answer["ok"] is True, f"{name} refused over the native bridge"
+        assert answer["result"]["screen"] == name
+    assert observed["handed_over"] == {"action": "deferred", "message": None}
+    assert observed["workspace_while_open"] is True, "the launch writes while the window lives"
+
+    assert screens.close() is True
+    assert not workspace.path.exists(), "a closed window takes its launch directory with it"
