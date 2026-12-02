@@ -1,94 +1,158 @@
 """ExecuteProcessUseCase — the Process flow's run for one client and period (§7).
 
-    validate the period -> record the attempt RUNNING -> run the fiscal stage
-                        -> map the stage's report onto the run's status
+    validate the period -> record the attempt RUNNING -> onboarding -> profile gate
+                        -> ingestion -> fiscal stage -> accounting
+                        -> map the stages' reports onto the run's status
 
 Decisions, each traceable:
 
-- **A run is an execution of a flow, not a second copy of the stage.** §7 gives the
-  `fiscal` stage its own report (M2.8) and asks `PipelineRun` for the run-level facts — `flow`,
-  `client_rfc`, `period`, `status`, `failed_stage`, `per_stage`. This use case supplies exactly
-  those and delegates every per-document decision untouched: it counts nothing, quarantines
-  nothing and writes no document.
+- **One owner of the whole operation, not two.** §7 gives the `fiscal` stage its own report
+  (M2.8) and `PipelineRun` the run-level facts — `flow`, `client_rfc`, `period`, `status`,
+  `failed_stage`, `per_stage`. This use case supplies exactly those and owns the *sequence*:
+  onboarding, the current-attempt gate, the profile-presence gate, ingestion, the fiscal stage
+  and accounting. The desktop provider dispatches this one call and reads the returned run; it
+  never sequences a stage, aggregates a count or interprets an exception.
 - **The attempt is recorded before it happens.** §7: "a stage (infrastructure)
   failure prevents later stages for that client" — so the RUNNING row is saved first, and a
   failure still leaves a row naming the stage that failed.
+- **The current onboarding attempt decides; a stored profile is never sufficient.** The
+  profile the onboarding stage returns *is* the authorisation, so `outcome.onboarded` is checked
+  before and independently of `profiles.latest(...)`: a profile left by an earlier run cannot
+  re-authorise a contributor whose constancia no longer matches.
 - **§7's own status rule, no new vocabulary.** §7 says `FAILED` = "nothing parsed
   ⇒ client error" and that `PARTIAL` proceeds with a quarantine count, so the run is `COMPLETED`
   once the stage parsed at least one document and `FAILED` when it parsed none (all-quarantined
-  and empty sets included — D7). `status` stays the existing `JobStatus`; `NEEDS_REVIEW` is not a
-  failure and is not modelled here.
-- **The process flow requires a resolved profile.** §7/process-flow-resolved-profile — "requires
-  a resolved
-  `ContributorProfile`". With none stored, this client's run fails its pre-condition before any
-  fiscal work: no stage runs, and the failure is reported on the client's own run row (that is
-  §7's "per-client error") rather than raised as a fault that would abort a batch of other
-  clients.
-- **A stage fault is recorded, then propagates.** §7 wants `failed_stage`
-  persisted; M2.8's rule is that a store-integrity failure is never swallowed. Catching the
-  technical-failure hierarchy satisfies both: the row is closed as FAILED at that stage and the
-  exception continues to the caller. Anything outside that hierarchy is a defect and surfaces
-  untouched.
-- **The period is validated metadata.** §7/§9 write periods as `YYYY-MM`, so it is
-  validated up front (before any row is written) and stored verbatim. It selects nothing: the
-  artifact set is the caller's, and no discovery, filtering or dedup happens here (D2/D3).
+  and empty sets included — D7).
+- **The period is validated metadata.** Validated up front (before any row is written) and
+  stored verbatim; it selects nothing (D2/D3).
+- **Two failure rules, one observation point.** An *expected* operational failure — a
+  `SatClientError`, which is the closed set every stage adapter translates its own library faults
+  into — is persisted as `FAILED` at that stage and **returned**. A *defect* (anything else,
+  including `UnbalancedJournalCommit`, which is a writer bug) is persisted as `FAILED` at that
+  stage and then **re-raised unchanged**. Both hold because every stage call goes through
+  `_stage_call`, the only place in this module that observes an exception, and because the
+  persistence it performs there is a synchronous `PipelineRunRepository.save`.
 
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from sat_descarga_masiva.application.ports.persistence import (
     ContributorProfileRepository,
     PipelineRunRepository,
 )
 from sat_descarga_masiva.application.ports.services import Clock
+from sat_descarga_masiva.application.ports.transactions import UnitOfWork
 from sat_descarga_masiva.application.use_cases.process_documents import (
     STAGE as FISCAL_STAGE,
 )
 from sat_descarga_masiva.application.use_cases.process_documents import (
     ProcessDocumentsUseCase,
 )
-from sat_descarga_masiva.domain.errors import SatClientError
+from sat_descarga_masiva.contabilidad.journal import PostingState
+from sat_descarga_masiva.domain.errors import SatClientError, UnbalancedJournalCommit
 from sat_descarga_masiva.domain.model.ledger import JobStatus
+from sat_descarga_masiva.domain.model.manifest import Manifest
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, StageReport
+from sat_descarga_masiva.domain.model.results import Package
 from sat_descarga_masiva.domain.model.source import ExtractedXml
 from sat_descarga_masiva.domain.model.value_objects import Period, Rfc
+from sat_descarga_masiva.fiscal.projection import ProcessedDocument
+
+if TYPE_CHECKING:
+    # Annotation-only: the application layer keeps one result type per use case, and importing
+    # the siblings at runtime would make this module depend on the stages it orchestrates.
+    from sat_descarga_masiva.application.use_cases.execute_accounting import AccountingResult
+    from sat_descarga_masiva.application.use_cases.onboard_contributor import OnboardingOutcome
 
 STAGE_ONBOARDING = "onboarding"
-"""§7a's onboarding step, the process flow's pre-condition (it is not a §7 stage)."""
+"""§7a's onboarding step: the profile the process flow runs *with*, not a §7 stage."""
+
+INGESTION_STAGE = "ingestion"
+"""The package -> extracted-artifact step (§6), when the caller supplies a package."""
+
+ACCOUNTING_STAGE = "accounting"
+"""The per-document accounting step (§8), when it is wired."""
 
 PARSED_COUNT = "parsed"
 """The `fiscal` stage's counter for "became a current fiscal projection" (§7's rule)."""
+
+CURRENT_ATTEMPT_MESSAGE = "current onboarding attempt did not resolve the contributor identity"
+
+_T = TypeVar("_T")
+
+
+class OnboardingStage(Protocol):
+    """The onboarding capability, as the orchestrator uses it (structural: no adapter here)."""
+
+    def onboard(self, csf_bytes: bytes, *, client_rfc: Rfc, cert_rfc: Rfc) -> OnboardingOutcome: ...
+
+
+class IngestionStage(Protocol):
+    """The package-ingestion capability (§6), as the orchestrator uses it."""
+
+    def ingest(self, package: Package, manifest: Manifest) -> tuple[ExtractedXml, ...]: ...
+
+
+class AccountingStage(Protocol):
+    """The accounting capability (§8), one document at a time."""
+
+    def execute(
+        self, processed: ProcessedDocument, *, contributor_rfc: Rfc
+    ) -> AccountingResult: ...
+
+
+class _CloseRun(Exception):
+    """Internal control flow: an expected failure already closed and persisted the run."""
+
+    def __init__(self, run: PipelineRun) -> None:
+        super().__init__(run.run_id)
+        self.run = run
 
 
 class ExecuteProcessUseCase:
     """Run §7's Process flow for one client and period."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 (each collaborator is a distinct, optional capability)
         self,
         *,
         profiles: ContributorProfileRepository,
         runs: PipelineRunRepository,
         stage: ProcessDocumentsUseCase,
         clock: Clock,
+        onboarding: OnboardingStage | None = None,
+        ingestion: IngestionStage | None = None,
+        accounting: AccountingStage | None = None,
+        transactions: UnitOfWork | None = None,
     ) -> None:
         self._profiles = profiles
         self._runs = runs
         self._stage = stage
         self._clock = clock
+        self._onboarding = onboarding
+        self._ingestion = ingestion
+        self._accounting = accounting
+        self._transactions = transactions
 
-    def run(
+    def run(  # noqa: PLR0913 (the run's own inputs: artifacts or package/manifest, plus identity)
         self,
-        artifacts: tuple[ExtractedXml, ...],
+        artifacts: tuple[ExtractedXml, ...] | None = None,
         *,
         client_rfc: Rfc,
         period: str,
         run_id: str,
+        csf: bytes | None = None,
+        cert_rfc: Rfc | None = None,
+        package: Package | None = None,
+        manifest: Manifest | None = None,
     ) -> PipelineRun:
         """Execute the flow and return the run row as it was persisted."""
         validated_period = Period(period).value
+        self._validate(artifacts, csf=csf, cert_rfc=cert_rfc, package=package, manifest=manifest)
         running = PipelineRun(
             run_id=run_id,
             flow=PipelineFlow.PROCESS,
@@ -98,43 +162,252 @@ class ExecuteProcessUseCase:
             period=validated_period,
         )
         self._runs.save(running)
-        if self._profiles.latest(client_rfc) is None:
+        try:
+            return self._execute(
+                running,
+                client_rfc=client_rfc,
+                run_id=run_id,
+                artifacts=artifacts,
+                csf=csf,
+                cert_rfc=cert_rfc,
+                package=package,
+                manifest=manifest,
+            )
+        except _CloseRun as closed:
+            return closed.run
+
+    def _validate(
+        self,
+        artifacts: tuple[ExtractedXml, ...] | None,
+        *,
+        csf: bytes | None,
+        cert_rfc: Rfc | None,
+        package: Package | None,
+        manifest: Manifest | None,
+    ) -> None:
+        """Reject an unusable input combination *before* the attempt row is written."""
+        if (package is None) != (manifest is None):
+            raise ValueError("package and manifest are supplied together")
+        if package is not None:
+            if artifacts is not None:
+                raise ValueError("supply artifacts or package/manifest, never both")
+            if self._ingestion is None:
+                raise ValueError("ingestion is not wired: cannot ingest a package")
+        elif artifacts is None:
+            raise ValueError("supply artifacts or package/manifest")
+        if self._onboarding is not None and (csf is None or cert_rfc is None):
+            raise ValueError("onboarding needs the CSF bytes and the certificate RFC")
+
+    def _execute(  # noqa: PLR0913 (the run's own inputs, passed through once)
+        self,
+        running: PipelineRun,
+        *,
+        client_rfc: Rfc,
+        run_id: str,
+        artifacts: tuple[ExtractedXml, ...] | None,
+        csf: bytes | None,
+        cert_rfc: Rfc | None,
+        package: Package | None,
+        manifest: Manifest | None,
+    ) -> PipelineRun:
+        """The linear stage sequence; every stage call goes through `_stage_call`."""
+        reports: list[StageReport] = []
+
+        onboarding = self._onboarding
+        if onboarding is not None:
+            if csf is None or cert_rfc is None:  # pragma: no cover - rejected by _validate
+                raise ValueError("onboarding needs the CSF bytes and the certificate RFC")
+            outcome = self._stage_call(
+                running,
+                STAGE_ONBOARDING,
+                lambda: onboarding.onboard(csf, client_rfc=client_rfc, cert_rfc=cert_rfc),
+            )
+            if not outcome.onboarded:
+                return self._close(
+                    running,
+                    (StageReport(stage=STAGE_ONBOARDING, message=CURRENT_ATTEMPT_MESSAGE),),
+                    failed_stage=STAGE_ONBOARDING,
+                )
+            reports.append(StageReport(stage=STAGE_ONBOARDING))
+
+        resolved = self._stage_call(
+            running, STAGE_ONBOARDING, lambda: self._profiles.latest(client_rfc)
+        )
+        if resolved is None:
             return self._close(
                 running,
-                StageReport(
-                    stage=STAGE_ONBOARDING,
-                    message=f"no resolved contributor profile for {client_rfc.value}",
+                (
+                    StageReport(
+                        stage=STAGE_ONBOARDING,
+                        message=f"no resolved contributor profile for {client_rfc.value}",
+                    ),
                 ),
                 failed_stage=STAGE_ONBOARDING,
             )
-        try:
-            report = self._stage.process(artifacts, contributor_rfc=client_rfc, run_id=run_id)
-        except SatClientError as exc:
-            self._runs.save(
-                replace(
-                    running,
-                    status=JobStatus.FAILED,
-                    failed_stage=FISCAL_STAGE,
-                    per_stage=(StageReport(stage=FISCAL_STAGE, message=str(exc)),),
-                    finished_at=self._clock.now(),
+
+        if package is not None and manifest is not None:
+            ingestion = self._ingestion
+            if ingestion is None:  # pragma: no cover - rejected by _validate
+                raise ValueError("ingestion is not wired: cannot ingest a package")
+            artifacts = self._stage_call(
+                running, INGESTION_STAGE, lambda: ingestion.ingest(package, manifest)
+            )
+            reports.append(
+                StageReport(
+                    stage=INGESTION_STAGE,
+                    counts=(("packages", 1), ("artifacts", len(artifacts))),
                 )
             )
+
+        if artifacts is None:  # pragma: no cover - rejected by _validate
+            raise ValueError("supply artifacts or package/manifest")
+
+        return self._run_stages(
+            running,
+            client_rfc=client_rfc,
+            run_id=run_id,
+            artifacts=artifacts,
+            reports=reports,
+        )
+
+    def _run_stages(  # noqa: PLR0913 (the fiscal and accounting half of the sequence)
+        self,
+        running: PipelineRun,
+        *,
+        client_rfc: Rfc,
+        run_id: str,
+        artifacts: tuple[ExtractedXml, ...],
+        reports: list[StageReport],
+    ) -> PipelineRun:
+        """The fiscal stage, and then accounting over what it projected."""
+        collected: list[ProcessedDocument] = []
+        if self._accounting is None:
+            report = self._stage_call(
+                running,
+                FISCAL_STAGE,
+                lambda: self._stage.process(artifacts, contributor_rfc=client_rfc, run_id=run_id),
+            )
+        else:
+            report = self._stage_call(
+                running,
+                FISCAL_STAGE,
+                lambda: self._stage.process(
+                    artifacts,
+                    contributor_rfc=client_rfc,
+                    run_id=run_id,
+                    on_projected=collected.append,
+                ),
+            )
+        reports.append(report)
+
+        if self._accounting is not None:
+            results = self._stage_call(
+                running, ACCOUNTING_STAGE, lambda: self._account(collected, client_rfc)
+            )
+            reports.append(_accounting_report(results))
+
+        return self._close(running, tuple(reports), failed_stage=_failure(report))
+
+    def _account(
+        self, collected: list[ProcessedDocument], client_rfc: Rfc
+    ) -> tuple[AccountingResult, ...]:
+        """Account each collected document, inside the orchestrator-owned unit when wired."""
+        accounting = self._accounting
+        if accounting is None:  # pragma: no cover - only reached when accounting is wired
+            return ()
+        if self._transactions is None:
+            return tuple(
+                accounting.execute(document, contributor_rfc=client_rfc) for document in collected
+            )
+        with self._transactions.transaction():
+            return tuple(
+                accounting.execute(document, contributor_rfc=client_rfc) for document in collected
+            )
+
+    def _stage_call(self, running: PipelineRun, stage: str, call: Callable[[], _T]) -> _T:
+        """THE stage boundary: the only place in this module that observes an exception.
+
+        Expected (`SatClientError`) => the run is persisted as FAILED at this stage and returned.
+        `UnbalancedJournalCommit` and every other defect => persisted the same way, then re-raised
+        unchanged, so a writer bug or a programming error is never dressed up as an outcome.
+        """
+        try:
+            return call()
+        except UnbalancedJournalCommit as exc:  # a writer bug, inside the hierarchy
+            self._record_failure(running, stage, exc)
             raise
-        return self._close(running, report, failed_stage=_failure(report))
+        except SatClientError as exc:  # expected operational failure: persisted and returned
+            raise _CloseRun(
+                self._close(
+                    running,
+                    (StageReport(stage=stage, message=str(exc)),),
+                    failed_stage=stage,
+                )
+            ) from exc
+        except Exception as exc:  # every defect: persisted, then re-raised unchanged
+            self._record_failure(running, stage, exc)
+            raise
+
+    def _record_failure(self, running: PipelineRun, stage: str, exc: BaseException) -> None:
+        """Persist the FAILED run at `stage`; never mask `exc` (the caller re-raises it)."""
+        try:
+            self._close(
+                running,
+                (StageReport(stage=stage, message=str(exc)),),
+                failed_stage=stage,
+            )
+        except Exception as persist_exc:  # the original exception must still be the one seen
+            exc.add_note(
+                f"recording run {running.run_id!r} as FAILED at {stage!r} also failed: "
+                f"{persist_exc!r}"
+            )
 
     def _close(
-        self, running: PipelineRun, report: StageReport, *, failed_stage: str | None
+        self, running: PipelineRun, reports: tuple[StageReport, ...], *, failed_stage: str | None
     ) -> PipelineRun:
         """Persist the run's outcome (§7: status, `failed_stage`, `per_stage`)."""
         finished = replace(
             running,
             status=JobStatus.FAILED if failed_stage is not None else JobStatus.COMPLETED,
             failed_stage=failed_stage,
-            per_stage=(report,),
+            per_stage=reports,
             finished_at=self._clock.now(),
         )
         self._runs.save(finished)
         return finished
+
+
+def _accounting_report(results: tuple[AccountingResult, ...]) -> StageReport:
+    """The accounting stage's own counters; `postings` is `proposed + posted`, computed once.
+
+    An entry-less refusal (`decision.entry is None`) is a document no entry could be keyed for:
+    it is counted `refused` and deliberately *not* a posting, because counting it would claim an
+    entry the ledger never received.
+    """
+    posted = sum(1 for result in results if result.decision.posting_state is PostingState.POSTED)
+    proposed = sum(
+        1
+        for result in results
+        if result.decision.posting_state is PostingState.PROPOSED
+        and result.decision.entry is not None
+    )
+    skipped = sum(1 for result in results if result.decision.posting_state is PostingState.SKIPPED)
+    refused = sum(
+        1
+        for result in results
+        if result.decision.entry is None
+        and result.decision.posting_state is not PostingState.SKIPPED
+    )
+    return StageReport(
+        stage=ACCOUNTING_STAGE,
+        counts=(
+            ("posted", posted),
+            ("proposed", proposed),
+            ("skipped", skipped),
+            ("refused", refused),
+            ("postings", proposed + posted),
+        ),
+    )
 
 
 def _failure(report: StageReport) -> str | None:

@@ -214,13 +214,9 @@ class ScriptedSatGateway:
     def request(self, query: DownloadQuery, token: AccessToken) -> SubmitResult:
         self.submissions += 1
         self.requests_seen.append(query)
-        return SubmitResult(
-            RequestId(SCRIPTED_REQUEST_ID), SatStatusCode(self._submit_code), "ok"
-        )
+        return SubmitResult(RequestId(SCRIPTED_REQUEST_ID), SatStatusCode(self._submit_code), "ok")
 
-    def verify(
-        self, request_id: RequestId, rfc: Rfc, token: AccessToken
-    ) -> VerificationResult:
+    def verify(self, request_id: RequestId, rfc: Rfc, token: AccessToken) -> VerificationResult:
         self.verifications += 1
         if not self._replies:
             return VerificationResult(
@@ -395,8 +391,7 @@ class SettingsStore:
         with self._lock:
             return ConfigurationView(
                 fields=tuple(
-                    ConfigurationField(field=name, value=self._values[name])
-                    for name in self.FIELDS
+                    ConfigurationField(field=name, value=self._values[name]) for name in self.FIELDS
                 )
             )
 

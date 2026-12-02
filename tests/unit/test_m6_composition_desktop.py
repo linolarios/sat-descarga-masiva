@@ -55,9 +55,7 @@ def test_the_warning_is_announced_on_stderr(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     launched: list[Any] = []
-    monkeypatch.setattr(
-        root.host, "run", lambda provider, **kwargs: launched.append(provider) or 0
-    )
+    monkeypatch.setattr(root.host, "run", lambda provider, **kwargs: launched.append(provider) or 0)
 
     assert root.main([]) == 0
 

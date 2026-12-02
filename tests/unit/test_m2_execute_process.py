@@ -263,16 +263,23 @@ def test_a_client_without_a_resolved_profile_fails_before_any_fiscal_work() -> N
     assert harness.runs.get(RUN_ID) == returned
 
 
-def test_an_infrastructure_stage_failure_is_recorded_and_then_propagates() -> None:
-    """§7 wants `failed_stage` persisted; M2.8's rule is never to swallow the fault."""
+def test_an_expected_stage_failure_is_recorded_and_returned() -> None:
+    """A `SatClientError` is the closed set of operational faults: persisted, then returned.
+
+    M2.8's "never swallow a store-integrity failure" still holds — the failure is on the run row,
+    as `failed_stage`, rather than thrown away — but the caller observes it as an outcome, because
+    a client whose artifact is unreadable is not a defect in this program.
+    """
     harness = _harness(stage_fault=ExtractionError("extracted artifact 1 hash mismatch"))
-    with pytest.raises(ExtractionError, match="hash mismatch"):
-        harness.run()
+    returned = harness.run()
     failed = harness.runs.saved[-1]
+    assert returned == failed
     assert failed.status is JobStatus.FAILED
     assert failed.failed_stage == FISCAL
     assert failed.finished_at == T1
     assert harness.runs.get(RUN_ID) == failed
+    assert [report.stage for report in failed.per_stage] == [FISCAL]
+    assert "hash mismatch" in (failed.per_stage[0].message or "")
 
 
 def test_a_malformed_period_is_rejected_before_any_row_is_written() -> None:
@@ -302,10 +309,23 @@ def test_the_run_is_closed_with_the_next_clock_reading() -> None:
 
 
 def test_the_use_case_takes_only_its_own_collaborators() -> None:
-    """No fiscal-event writer and no document repository: those belong to M2.8 (§4, D8)."""
+    """No fiscal-event writer and no document repository: those belong to M2.8 (§4, D8).
+
+    The three optional capabilities are exactly the stages this orchestrator owns the sequence
+    of; nothing else may be handed in.
+    """
     parameters = inspect.signature(ExecuteProcessUseCase.__init__).parameters
     collaborators = sorted(name for name in parameters if name != "self")
-    assert collaborators == ["clock", "profiles", "runs", "stage"]
+    assert collaborators == [
+        "accounting",
+        "clock",
+        "ingestion",
+        "onboarding",
+        "profiles",
+        "runs",
+        "stage",
+        "transactions",
+    ]
 
 
 def test_the_process_client_module_imports_nothing_from_infrastructure_or_libraries() -> None:

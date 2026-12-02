@@ -35,6 +35,7 @@ Decisions, each traceable:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 
 from sat_descarga_masiva.application.ports.fiscal_parser import FiscalXmlParser
@@ -88,8 +89,16 @@ class ProcessDocumentsUseCase:
         *,
         contributor_rfc: Rfc,
         run_id: str | None = None,
+        on_projected: Callable[[ProcessedDocument], None] | None = None,
     ) -> StageReport:
-        """Process a whole batch; the report counts what each document became."""
+        """Process a whole batch; the report counts what each document became.
+
+        ``on_projected`` is an optional per-call hook the caller uses to observe each
+        projectable document (the orchestrator collects them for the accounting stage). It runs
+        *after* that document's unit of work has closed, so a hook that opens its own unit never
+        nests, and it never changes an outcome: the projection has already been decided and
+        persisted by the time it is called.
+        """
         parsed = 0
         quarantined = 0
         failed = 0
@@ -138,6 +147,8 @@ class ProcessDocumentsUseCase:
                 notes.append(f"{uuid.value}: {exc}")
                 continue
             parsed += 1
+            if on_projected is not None:
+                on_projected(result)
         return StageReport(
             stage=STAGE,
             message="; ".join(notes) if notes else None,

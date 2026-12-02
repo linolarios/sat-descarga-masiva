@@ -75,9 +75,7 @@ def run_dev_server(
             staging_root,
             transport=TransportConfig.http(base="/api", token=token),
         )
-        handle = serve(
-            provider, staged_dir=staged, token=token, screens=screens, progress=progress
-        )
+        handle = serve(provider, staged_dir=staged, token=token, screens=screens, progress=progress)
         print(f"desktop: dev server on http://127.0.0.1:{handle.port}/", file=sys.stderr)
         try:
             handle.wait()

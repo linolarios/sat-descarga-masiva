@@ -3,7 +3,8 @@ VENV := .venv
 BIN := $(VENV)/bin
 # `desktop_native` needs a display server + GTK/WebKit, so it is opt-in (`make desktop-smoke`).
 TEST_MARKERS := not integration and not desktop_native
-.PHONY: setup test cov lint typecheck check itest desktop-smoke hooks clean
+.PHONY: setup test cov lint typecheck check itest browser desktop-smoke hooks clean
+BROWSER_P0_LOG := /tmp/sat-descarga-browser-p0.log
 setup:
 	@if command -v uv >/dev/null; then uv venv $(VENV) && uv pip install -e ".[dev]"; \
 	else $(PY) -m venv $(VENV) && $(BIN)/pip install -U pip && $(BIN)/pip install -e ".[dev]"; fi
@@ -18,6 +19,21 @@ typecheck:
 check: lint typecheck test
 itest:
 	$(BIN)/pytest -m integration
+# The frontend gate: the browser specs (silence is a failure) plus the P0/state pixel
+# comparisons. Deliberately *not* a skip: a missing renderer, a failed spec page or a
+# skipped comparison fails here, because a green `make check` alone never proves that
+# the design still draws the same pixels.
+browser:
+	@command -v google-chrome >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1 \
+	  || { echo "browser: Chrome/Chromium not found on PATH (set CHROME=...)" >&2; exit 1; }
+	bash desktop/test/run_browser_tests.sh
+	@$(BIN)/pytest -o addopts= -q \
+	  tests/integration_offline/test_desktop_browser_flow.py \
+	  tests/integration_offline/test_desktop_browser_states.py > $(BROWSER_P0_LOG) 2>&1 \
+	  || { cat $(BROWSER_P0_LOG); exit 1; }
+	@tail -2 $(BROWSER_P0_LOG)
+	@! grep -q skipped $(BROWSER_P0_LOG) \
+	  || { echo "browser: P0 comparison was skipped — the visual gate did not run" >&2; exit 1; }
 # The native desktop window: needs DISPLAY and the system GTK/WebKit bindings, e.g.
 #   PYTHONPATH=/usr/lib/python3/dist-packages make desktop-smoke
 desktop-smoke:
