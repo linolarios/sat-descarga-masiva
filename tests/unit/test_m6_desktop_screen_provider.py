@@ -197,14 +197,12 @@ def test_no_screen_returns_a_secret_or_a_host_path() -> None:
         assert check.detail is None or "/" not in check.detail
 
 
-def test_the_process_screen_is_honest_about_not_being_wired() -> None:
-    """P refuses rather than inventing a summary, and says so in its own view."""
+def test_the_process_screen_is_honest_about_what_it_needs() -> None:
+    """P is offered: its inputs are committed, and it says so by being available."""
     provider = _provider()
 
     view = provider.query(ScreenName.PROCESS)
-    outcome = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
 
-    assert view.available is False
-    assert view.detail == "process_unavailable"
-    assert outcome.accepted is False
-    assert outcome.result is None
+    assert view.available is True
+    assert view.detail is None
+    assert view.periods == (PERIOD, Period(2026, 10), Period(2026, 9))

@@ -9,10 +9,19 @@ What is real here:
 
 - ``[D]`` runs ``ExecuteDownloadUseCase`` — the same orchestration the CLI runs, with the
   same partitioning, polling, error mapping and progress reporting.
-- ``[P]`` runs ``ExecuteAccountingUseCase`` over the same session's artifacts.
+- ``[P]`` runs ``ExecuteProcessUseCase`` over the committed demo package: onboarding (§7a),
+  package ingestion (§6), the fiscal stage (§7) and accounting (§8), in that order, and reports
+  the ``PipelineRun`` it persisted. The provider dispatches that one call and copies what came
+  back; it sequences no stage and classifies no exception.
 - ``[H]`` reads the ``RequestRepository`` the run itself wrote.
 - ``[V]`` probes the credential source and the local settings, and loads no key.
 - ``[C]`` reads and writes the settings store, refusing anything it cannot validate.
+
+The Process flow's inputs are the demo's own committed assets (``composition.demo_assets``) and
+its chart of accounts is the demo's own versioned mapping (``composition.demo_mapping``). Both
+are synthetic and both are real inputs: the constancia goes through pypdf, the package through
+the zip extractor, the CFDI through satcfdi and the document through the posting gate — no stage
+is stubbed, and the accounts it books are ``demo-1``'s.
 
 What is a double, and only at a true external boundary:
 
@@ -30,6 +39,7 @@ this module invented would be the one thing this milestone forbids.
 from __future__ import annotations
 
 import calendar
+import tempfile
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -38,9 +48,11 @@ from pathlib import Path
 from typing import Final
 
 from sat_descarga_masiva.application.policies.backoff import ExponentialBackoff, PollingPolicy
+from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
 from sat_descarga_masiva.application.ports.desktop_progress import (
     OperationReport,
     ProgressSnapshot,
+    StageCount,
 )
 from sat_descarga_masiva.application.ports.desktop_screens import (
     ConfigurationField,
@@ -68,7 +80,25 @@ from sat_descarga_masiva.application.ports.progress import (
     UnitProgress,
 )
 from sat_descarga_masiva.application.ports.services import Clock
+from sat_descarga_masiva.application.use_cases.execute_accounting import ExecuteAccountingUseCase
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
+from sat_descarga_masiva.application.use_cases.ingest_downloaded_package import (
+    IngestDownloadedPackageUseCase,
+)
+from sat_descarga_masiva.application.use_cases.onboard_contributor import OnboardContributorUseCase
+from sat_descarga_masiva.application.use_cases.process_client import (
+    PARSED_COUNT,
+    ExecuteProcessUseCase,
+)
+from sat_descarga_masiva.application.use_cases.process_documents import (
+    STAGE as FISCAL_STAGE,
+)
+from sat_descarga_masiva.application.use_cases.process_documents import ProcessDocumentsUseCase
+from sat_descarga_masiva.composition import demo_assets
+from sat_descarga_masiva.composition.demo_assets import DemoAssets
+from sat_descarga_masiva.composition.demo_mapping import DemoMappingProvider
+from sat_descarga_masiva.contabilidad.rules.posting import SUPPORTED_RULES
+from sat_descarga_masiva.contabilidad.validator import PostingEligibilityValidator
 from sat_descarga_masiva.domain.enums.catalog import (
     Direction,
     DocumentStatus,
@@ -84,6 +114,7 @@ from sat_descarga_masiva.domain.errors import (
     UnexpectedSatResponseError,
 )
 from sat_descarga_masiva.domain.model.credentials import SigningIdentity
+from sat_descarga_masiva.domain.model.pipeline_run import PipelineRun
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
     DownloadOutcome,
@@ -93,6 +124,28 @@ from sat_descarga_masiva.domain.model.results import (
 )
 from sat_descarga_masiva.domain.model.token import AccessToken
 from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId, RequestId, Rfc
+from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
+from sat_descarga_masiva.fiscal.projection import project_document
+from sat_descarga_masiva.infrastructure.csf.pdf_parser import PdfCsfParser
+from sat_descarga_masiva.infrastructure.fiscal.satcfdi_fiscal_parser import SatcfdiFiscalParser
+from sat_descarga_masiva.infrastructure.fiscal.satcfdi_signature_verifier import (
+    SatcfdiSignatureVerifier,
+)
+from sat_descarga_masiva.infrastructure.persistence.memory import (
+    InMemoryContributorProfileRepository,
+    InMemoryCsfArtifactRepository,
+    InMemoryDocumentRepository,
+    InMemoryJournalEntryStore,
+    InMemoryPipelineRunRepository,
+    InMemoryReviewFlagStore,
+    InMemoryUnitOfWork,
+)
+from sat_descarga_masiva.infrastructure.sat.extract.extractor import SafeZipExtractor
+from sat_descarga_masiva.infrastructure.source.csf_sink import FilesystemCsfArtifactSink
+from sat_descarga_masiva.infrastructure.source.extracted_reader import (
+    FilesystemExtractedXmlReader,
+)
+from sat_descarga_masiva.infrastructure.source.filesystem_sink import FilesystemSourceArtifactSink
 
 __all__ = [
     "DEMO_CLIENT",
@@ -442,6 +495,10 @@ class DesktopScreenProvider:
         self,
         *,
         executor: ExecuteDownloadUseCase,
+        process: ExecuteProcessUseCase,
+        assets: DemoAssets | None,
+        documents: InMemoryDocumentRepository,
+        journal: InMemoryJournalEntryStore,
         state: OperationState,
         repository: InMemoryRequestRepository,
         settings: SettingsStore,
@@ -451,6 +508,10 @@ class DesktopScreenProvider:
         clock: Clock | None = None,
     ) -> None:
         self._executor = executor
+        self._process = process
+        self._assets = assets
+        self._documents = documents
+        self._journal = journal
         self._state = state
         self._repository = repository
         self._settings = settings
@@ -468,6 +529,16 @@ class DesktopScreenProvider:
     def progress(self) -> OperationState:
         """The channel the bridge polls. Read-only by protocol: no verb steers work."""
         return self._state
+
+    @property
+    def documents(self) -> InMemoryDocumentRepository:
+        """The projection store the fiscal stage wrote, read through its own port."""
+        return self._documents
+
+    @property
+    def journal(self) -> InMemoryJournalEntryStore:
+        """The journal store the accounting stage wrote, read through its own port."""
+        return self._journal
 
     def query(
         self,
@@ -501,12 +572,7 @@ class DesktopScreenProvider:
         if screen is ScreenName.VERIFY and action is ScreenAction.RUN:
             return ScreenOutcome(accepted=True, view=self._verify_view())
         if screen is ScreenName.PROCESS and action is ScreenAction.RUN:
-            # The accounting service is not wired yet, so the operation is disabled
-            # rather than simulated: a made-up summary would be the one thing this
-            # milestone forbids.
-            return ScreenOutcome(
-                accepted=False, detail="process_unavailable", view=self._process_view()
-            )
+            return self._start_process(period)
         raise ScreenRequestError(f"{screen.value} does not run {action.value}")
 
     # --- views ---------------------------------------------------------------
@@ -520,7 +586,18 @@ class DesktopScreenProvider:
         )
 
     def _process_view(self) -> ProcessView:
-        return ProcessView(periods=self._periods, available=False, detail="process_unavailable")
+        """Available when the demo's evidence is present and no operation holds the slot.
+
+        Two facts, no more: a build without its committed assets cannot run the flow, and one
+        operation at a time is the menu's rule (the same slot download uses). A contributor with
+        no profile is *not* a reason to disable this screen — onboarding is part of the run, so
+        the first operation is the one that creates the profile.
+        """
+        if self._assets is None:
+            return ProcessView(periods=self._periods, available=False, detail="assets_unavailable")
+        if self._state.running:
+            return ProcessView(periods=self._periods, available=False, detail="operation_running")
+        return ProcessView(periods=self._periods, available=True)
 
     def _history_view(self, record: str | None) -> HistoryView:
         with self._lock:
@@ -651,6 +728,79 @@ class DesktopScreenProvider:
             return OperationStatus.EMPTY
         return OperationStatus.FAILED
 
+    # --- the process operation -----------------------------------------------
+
+    def _start_process(self, period: Period | None) -> ScreenOutcome:
+        """Claim the one operation slot and run the Process flow on its own thread."""
+        chosen = self._require_period(period)
+        assets = self._assets
+        if assets is None:
+            return ScreenOutcome(
+                accepted=False, detail="assets_unavailable", view=self._process_view()
+            )
+        if not self._state.begin(ScreenName.PROCESS.value):
+            return ScreenOutcome(
+                accepted=False, detail="operation_running", view=self._process_view()
+            )
+        threading.Thread(
+            target=self._run_process,
+            args=(chosen, assets),
+            name="sat-desktop-process",
+            daemon=True,
+        ).start()
+        return ScreenOutcome(accepted=True, view=self._process_view())
+
+    def _run_process(self, period: Period, assets: DemoAssets) -> None:
+        """Run the one Process use case, then report what it returned.
+
+        The orchestrator owns the sequence and the failure rules, so the only thing left here is
+        the slot. An exception means no run came back: the report says exactly that, and nothing
+        about which stage failed or why — a screen that classified the fault would be a second
+        owner of the sequence, which is the one thing this milestone forbids.
+        """
+        try:
+            run = self._process.run(
+                client_rfc=assets.client_rfc,
+                period=f"{period.year:04d}-{period.month:02d}",
+                run_id=f"process-{period.year:04d}-{period.month:02d}",
+                csf=assets.csf,
+                cert_rfc=assets.cert_rfc,
+                package=assets.package,
+                manifest=assets.manifest,
+            )
+        except Exception:  # one generic answer: the run explains every expected failure
+            self._state.finish(
+                OperationReport(
+                    operation=ScreenName.PROCESS.value,
+                    accepted=False,
+                    finished=True,
+                    detail="operation_failed",
+                )
+            )
+            return
+        self._state.finish(self._process_report(run))
+
+    def _process_report(self, run: PipelineRun) -> OperationReport:
+        """The run's own facts, copied: its status, the stage it failed at, its counters.
+
+        ``documents`` is the fiscal stage's own ``parsed`` counter, read from the report the
+        stage wrote — not counted again here, which is what keeps the screen and the run from
+        ever disagreeing about how many documents one run produced.
+        """
+        counts = {report.stage: dict(report.counts) for report in run.per_stage}
+        return OperationReport(
+            operation=ScreenName.PROCESS.value,
+            accepted=True,
+            finished=True,
+            documents=counts.get(FISCAL_STAGE, {}).get(PARSED_COUNT, 0),
+            detail=run.failed_stage,
+            status=run.status.value,
+            failed_stage=run.failed_stage,
+            stages=tuple(
+                StageCount(stage=report.stage, counts=report.counts) for report in run.per_stage
+            ),
+        )
+
     def _query_for(self, period: Period) -> DownloadQuery:
         """A calendar month, from its first instant to its last."""
         last_day = calendar.monthrange(period.year, period.month)[1]
@@ -683,19 +833,25 @@ class DesktopScreenProvider:
         return ScreenOutcome(accepted=True, detail="saved_for_session", view=view)
 
 
-def build_screen_provider(
+def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary or input)
     *,
     gateway: ScriptedSatGateway | None = None,
     settings_path: Path | None = None,
     periods: tuple[Period, ...] = DEMO_PERIODS,
     rfc: str = DEMO_RFC,
+    workdir: Path | None = None,
+    process: ExecuteProcessUseCase | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
 
-    Offline (and in every test) the SAT boundary is ``ScriptedSatGateway``; P2 passes the
-    live ``satcfdi`` gateway and nothing above this line changes. The use case, the
-    repository, the settings store and the progress channel are the real ones either
-    way — only the three external boundaries differ.
+    Offline (and in every test) the SAT boundary is ``ScriptedSatGateway``; P2 passes the live
+    ``satcfdi`` gateway and nothing above this line changes. Every use case, store and policy is
+    the real one either way — only the external boundaries and the storage are demo-scoped.
+
+    ``workdir`` is where the demo keeps its retained originals (the constancia, the raw package,
+    the extracted artifacts): a caller supplies a directory to keep a test hermetic, and the
+    desktop entry point lets this function create one. ``process`` lets a test drive the screen
+    against a stand-in orchestrator; production never passes it.
     """
     sat = gateway or ScriptedSatGateway(
         (RequestState.COMPLETED, "5000", ("P1", "P2", "P3")),
@@ -723,8 +879,18 @@ def build_screen_provider(
         sleeper=NoopSleeper(),
         progress=state,
     )
+    root = workdir if workdir is not None else Path(tempfile.mkdtemp(prefix="sat-desktop-source-"))
+    root.mkdir(parents=True, exist_ok=True)
+    documents = InMemoryDocumentRepository()
+    journal = InMemoryJournalEntryStore()
     return DesktopScreenProvider(
         executor=executor,
+        process=process
+        if process is not None
+        else _process_use_case(root, clock, documents=documents, journal=journal),
+        assets=demo_assets.resolve(),
+        documents=documents,
+        journal=journal,
         state=state,
         repository=repository,
         settings=settings,
@@ -732,4 +898,60 @@ def build_screen_provider(
         periods=periods,
         rfc=rfc,
         clock=clock,
+    )
+
+
+def _process_use_case(
+    root: Path,
+    clock: Clock,
+    *,
+    documents: InMemoryDocumentRepository,
+    journal: InMemoryJournalEntryStore,
+) -> ExecuteProcessUseCase:
+    """The Process flow's one owner, wired with the demo's assets, chart and in-memory stores.
+
+    Every capability the orchestrator sequences is a production adapter: pypdf for the
+    constancia, the zip extractor and the filesystem reader for the package, satcfdi for the
+    fiscal parse and the signature verdict, §6's projection, and §8's rules behind the real
+    `PostingEligibilityValidator`. The stores are in memory because the demo is a session, not
+    an installation; the manifest, the constancia and the package are the committed ones.
+    """
+    profiles = InMemoryContributorProfileRepository()
+    transactions = InMemoryUnitOfWork()
+    mapping = DemoMappingProvider()
+    return ExecuteProcessUseCase(
+        profiles=profiles,
+        runs=InMemoryPipelineRunRepository(),
+        stage=ProcessDocumentsUseCase(
+            reader=FilesystemExtractedXmlReader(root),
+            parser=SatcfdiFiscalParser(),
+            verifier=SatcfdiSignatureVerifier(),
+            projector=project_document,
+            documents=documents,
+            flags=InMemoryReviewFlagStore(),
+            transactions=transactions,
+            clock=clock,
+        ),
+        clock=clock,
+        onboarding=OnboardContributorUseCase(
+            sink=FilesystemCsfArtifactSink(root, clock.now),
+            parser=PdfCsfParser(),
+            resolver=resolve_contributor_profile,
+            artifacts=InMemoryCsfArtifactRepository(),
+            profiles=profiles,
+            clock=clock,
+        ),
+        ingestion=IngestDownloadedPackageUseCase(
+            sink=FilesystemSourceArtifactSink(root),
+            extractor=SafeZipExtractor(
+                root, ExtractionPolicy(max_total_bytes=64 * 1024 * 1024, max_entries=1_000)
+            ),
+        ),
+        accounting=ExecuteAccountingUseCase(
+            mapping=mapping,
+            validator=PostingEligibilityValidator(mapping, supported_rules=SUPPORTED_RULES),
+            store=journal,
+            clock=clock,
+        ),
+        transactions=transactions,
     )

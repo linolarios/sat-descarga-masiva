@@ -118,9 +118,7 @@ def screen_view_to_wire(view: ScreenView) -> dict[str, Any]:
     if isinstance(view, ConfigurationView):
         return {
             "screen": "configure",
-            "fields": [
-                {"field": field.field, "value": field.value} for field in view.fields
-            ],
+            "fields": [{"field": field.field, "value": field.value} for field in view.fields],
         }
     raise TypeError(f"no wire shape for {type(view).__name__}")
 
@@ -137,9 +135,7 @@ def screen_outcome_to_wire(outcome: ScreenOutcome) -> dict[str, Any]:
     }
 
 
-def progress_to_wire(
-    snapshot: ProgressSnapshot, report: OperationReport | None
-) -> dict[str, Any]:
+def progress_to_wire(snapshot: ProgressSnapshot, report: OperationReport | None) -> dict[str, Any]:
     """The operation channel as the page polls it: the instant, plus its terminal report."""
     return {
         "operation": snapshot.operation,
@@ -157,5 +153,10 @@ def progress_to_wire(
             "packages": report.packages,
             "documents": report.documents,
             "detail": report.detail,
+            "status": report.status,
+            "failed_stage": report.failed_stage,
+            "stages": [
+                {"stage": stage.stage, "counts": dict(stage.counts)} for stage in report.stages
+            ],
         },
     }

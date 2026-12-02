@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-__all__ = ["OperationReport", "ProgressChannel", "ProgressSnapshot"]
+__all__ = ["OperationReport", "ProgressChannel", "ProgressSnapshot", "StageCount"]
 
 
 @dataclass(frozen=True)
@@ -54,11 +54,29 @@ class ProgressSnapshot:
 
 
 @dataclass(frozen=True)
+class StageCount:
+    """One stage's counters, as the run persisted them (§7's ``per_stage{counts}``).
+
+    A stage name and integers, never a sentence: the page composes the words, and this port
+    cannot invent a count it was not given. The tuple keeps the stage's own key order, so a
+    stage that reports ``parsed`` before ``quarantined`` reads that way on screen too.
+    """
+
+    stage: str
+    counts: tuple[tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True)
 class OperationReport:
     """What an operation produced, once it is no longer running.
 
-    ``error`` is a code, never an exception's text: the four wire codes and the
+    ``detail`` is a code, never an exception's text: the four wire codes and the
     operation's own reason codes are the whole vocabulary a page may see.
+
+    ``status``/``failed_stage``/``stages`` are the run's own facts, copied verbatim — a
+    ``PipelineRun`` status value, the stage the run failed at, and each stage's counters. They
+    live here rather than behind a second read because a page must be able to explain the run it
+    just watched without re-deriving the application's model.
     """
 
     operation: str
@@ -67,6 +85,9 @@ class OperationReport:
     packages: int = 0
     documents: int = 0
     detail: str | None = None
+    status: str | None = None
+    failed_stage: str | None = None
+    stages: tuple[StageCount, ...] = ()
 
 
 @runtime_checkable

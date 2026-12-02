@@ -10,6 +10,8 @@ here cannot differ from the value read back from disk.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -377,6 +379,38 @@ class InMemoryPipelineRunRepository:
 
     def for_client(self, client_rfc: Rfc) -> tuple[PipelineRun, ...]:
         return tuple(run for run in self._runs.values() if run.client_rfc.value == client_rfc.value)
+
+
+class InMemoryUnitOfWork:
+    """`UnitOfWork` over adapters that are already atomic per write.
+
+    The in-memory stores here hold one dict entry or one list element per write, so there is no
+    half-written document for a rollback to undo: the unit is a *sequence* boundary, and this
+    adapter records that it was opened and closed without pretending to undo anything. It exists
+    so composition can pass the application a real ``UnitOfWork`` in demo mode instead of
+    ``None`` — the orchestrator must open the same unit it opens against SQLite.
+    """
+
+    def __init__(self) -> None:
+        self._depth = 0
+        self._commits = 0
+
+    def transaction(self) -> AbstractContextManager[None]:
+        return self._unit()
+
+    @property
+    def commits(self) -> int:
+        """How many units closed cleanly (diagnostics for the demo's own tests)."""
+        return self._commits
+
+    @contextmanager
+    def _unit(self) -> Iterator[None]:
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+        self._commits += 1
 
 
 class InMemoryJournalEntryStore:

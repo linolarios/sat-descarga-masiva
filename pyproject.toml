@@ -28,6 +28,12 @@ desktop = ["pywebview>=5.0"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+[tool.hatch.build]
+# The desktop demo's committed assets (§M6 step 7) are package data, not test fixtures: the
+# runtime reads them through `importlib.resources`, so a wheel without them is a demo that
+# cannot run. `artifacts` is additive — it never narrows what a target already includes.
+artifacts = ["src/sat_descarga_masiva/composition/demo_assets/*"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/sat_descarga_masiva"]
 
