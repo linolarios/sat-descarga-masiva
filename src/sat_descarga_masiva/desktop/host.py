@@ -75,7 +75,7 @@ class Surface:
 
 def _import_webview() -> Any:
     """The GUI toolkit, imported where it is used (see the module docstring)."""
-    import webview  # noqa: PLC0415
+    import webview  # type: ignore[import-not-found]  # noqa: PLC0415
 
     return webview
 
