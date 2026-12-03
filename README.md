@@ -18,6 +18,37 @@ make check     # ruff + mypy(strict) + unit tests -> green
 Layers: `domain ← application (ports/policies/use_cases) ← infrastructure`, thin `facade`.
 Dependency rule: no SAT/SOAP/XML/HTTP/crypto outside `infrastructure`.
 
+## Period reports (M4 Excel, M5 DIOT)
+
+After accounting, the Process flow produces the period's two reports as stages of the same
+run, so `[P]` and the CLI report them like any other stage:
+
+- **`export`** — `/output/<Cliente>_<AAAAMM>.xlsx`, the nine-sheet workbook of AGENT.md
+  §11 M4 (`CFDIs_Raw, Asientos, Auxiliar_Clientes, Auxiliar_Proveedores, Resumen_IVA,
+  Catalogo_Sin_Asiento, Requiere_Revision, Reconciliacion, Politicas_Aplicadas`). Only
+  `POSTED` entries feed the sub-ledgers and the IVA summary (§8/ledger-fact-invariant); a
+  refused or skipped entry is printed in `Asientos` with its state and in
+  `Requiere_Revision`. `Reconciliacion` states in words what it cannot compute — the
+  opening-balance identities need an `OpeningBalanceProvider` and bank reconciliation is
+  out of scope (§8/§8a).
+- **`diot`** — `/output/<Cliente>_DIOT_<AAAAMM>.txt`, a **draft** built from the ledger's
+  `RECIBIDO` facts (§9) and gated by a versioned `DiotLayoutProfile`. The shipped profile
+  (`diot/profiles/diot_2025.py`) is transcribed from the SAT instructive *"Instructivo para el
+  armado del archivo de carga masiva"* (Enero 2025, section 3): 54 fields, UTF-8, `|`-delimited,
+  whole pesos, one row per declared third party. It emits a file only when every value is
+  representable; otherwise it reports the refusal codes and writes nothing. The obligation comes
+  from the persisted `ContributorProfile`, never from the layout, and an obligated month with no
+  reportable operations is reported as `no_operations` — "sin operaciones" is declared on the SAT
+  platform, so no zero row and no zero-byte file is invented. Rounding, the line terminator and
+  the `tipo_operacion_nacional` default are recorded implementation decisions in that profile's
+  docstring; platform acceptance is external validation that has not been performed.
+
+```bash
+# the reports, in tests
+.venv/bin/pytest tests/unit/test_m4_export_projection.py tests/unit/test_m5_diot_projection.py
+.venv/bin/pytest tests/integration_offline/test_tier2_reports_chain.py
+```
+
 ## Desktop surface (M6-DESKTOP-P1)
 
 A second presentation surface over the same ports: a retro terminal-style window

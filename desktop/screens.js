@@ -364,6 +364,13 @@
         bodyNode.appendChild(
           line("", String(stage.stage).toUpperCase(), countsText(stage.counts))
         );
+        if (stage.message) bodyNode.appendChild(note(String(stage.message).toUpperCase()));
+      });
+    }
+    if (Array.isArray(report.outputs) && report.outputs.length) {
+      bodyNode.appendChild(rule());
+      report.outputs.forEach(function (name) {
+        bodyNode.appendChild(line("", "ARCHIVO", String(name)));
       });
     }
     if (report.detail) bodyNode.appendChild(note(String(report.detail).toUpperCase()));

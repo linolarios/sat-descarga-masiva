@@ -60,10 +60,16 @@ class StageCount:
     A stage name and integers, never a sentence: the page composes the words, and this port
     cannot invent a count it was not given. The tuple keeps the stage's own key order, so a
     stage that reports ``parsed`` before ``quarantined`` reads that way on screen too.
+
+    ``message`` is the stage's own short conclusion when its counters alone would be ambiguous —
+    §9's DIOT stage uses it for the outcome value (``no_operations``, ``not_obligated``, …), so
+    ``files=0`` is never the only thing a page can say. It is the stage's persisted value, not a
+    sentence this port wrote.
     """
 
     stage: str
     counts: tuple[tuple[str, int], ...] = ()
+    message: str | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,11 @@ class OperationReport:
     status: str | None = None
     failed_stage: str | None = None
     stages: tuple[StageCount, ...] = ()
+    #: The report files this run wrote, by *name* only (§11 M4's ``<Cliente>_<AAAAMM>.xlsx``,
+    #: §9's ``<Cliente>_DIOT_<AAAAMM>.txt``). A name, never a host path: where a file lives is
+    #: the launch's business, and a page that was handed a machine path would be a page that
+    #: could print one.
+    outputs: tuple[str, ...] = ()
 
 
 @runtime_checkable

@@ -76,7 +76,9 @@ def test_the_demo_process_screen_runs_and_reports_the_golden_counts(tmp_path: Pa
     assert report.documents == 1
 
     counts = {stage.stage: dict(stage.counts) for stage in report.stages}
-    assert list(counts) == ["onboarding", "ingestion", "fiscal", "accounting"]
+    # Since M4/M5 the run also produces the period's two reports, and they are stages like any
+    # other: the screen reads their counters from the run it persisted.
+    assert list(counts) == ["onboarding", "ingestion", "fiscal", "accounting", "export", "diot"]
     assert counts["onboarding"] == {}
     assert counts["ingestion"] == {"packages": 1, "artifacts": 2}
     assert counts["fiscal"] == {
@@ -92,6 +94,26 @@ def test_the_demo_process_screen_runs_and_reports_the_golden_counts(tmp_path: Pa
         "refused": 0,
         "postings": 1,
     }
+    assert counts["export"] == {"sheets": 9, "rows": 13, "findings": 1, "files": 1}
+    # §9's gate: the demo's constancia establishes no DIOT obligation, so the draft is built and
+    # refused — no file — and the report says so.
+    assert counts["diot"] == {"rows": 0, "refusals": 1, "findings": 2, "files": 0}
+    # "no file" is not one answer: the stage's own message names which one it was (§9).
+    messages = {stage.stage: stage.message for stage in report.stages}
+    assert messages["diot"] in {"not_obligated", "obligation_undetermined"}
+    assert messages["export"] is None
+
+
+def test_the_demo_reports_the_workbook_it_wrote(tmp_path: Path) -> None:
+    """The output names are the run's own facts, read from the directory it wrote into."""
+    provider = _provider(tmp_path / "work")
+    provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
+    _settle(provider)
+
+    report = provider.progress.report
+    assert report is not None
+    assert report.outputs == ("AAA010101AAA_202611.xlsx",)
+    assert (tmp_path / "work" / "output" / report.outputs[0]).is_file()
 
 
 def test_the_run_left_the_documents_the_extraction_derived(tmp_path: Path) -> None:

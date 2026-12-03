@@ -311,14 +311,17 @@ def test_the_run_is_closed_with_the_next_clock_reading() -> None:
 def test_the_use_case_takes_only_its_own_collaborators() -> None:
     """No fiscal-event writer and no document repository: those belong to M2.8 (§4, D8).
 
-    The three optional capabilities are exactly the stages this orchestrator owns the sequence
-    of; nothing else may be handed in.
+    The optional capabilities are exactly the stages this orchestrator owns the sequence of —
+    onboarding, ingestion, accounting (§8) and, since M4/M5, the period's two reports
+    (§11 M4's workbook and §9's DIOT draft); nothing else may be handed in.
     """
     parameters = inspect.signature(ExecuteProcessUseCase.__init__).parameters
     collaborators = sorted(name for name in parameters if name != "self")
     assert collaborators == [
         "accounting",
         "clock",
+        "diot",
+        "export",
         "ingestion",
         "onboarding",
         "profiles",

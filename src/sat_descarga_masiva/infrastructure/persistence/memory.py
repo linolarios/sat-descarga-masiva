@@ -173,6 +173,19 @@ class InMemoryDocumentRepository:
     def get(self, uuid: Uuid) -> DocumentRecord | None:
         return self._records.get(uuid.value)
 
+    def documents_for(self, contributor_rfc: Rfc) -> tuple[DocumentRecord, ...]:
+        """This client's documents, in UUID order — the archive an M4 report reads (§4).
+
+        Ordered by UUID so a golden workbook does not depend on the insertion order of a
+        dict: the two adapters must agree about the order they answer in.
+        """
+        matching = (
+            record
+            for record in self._records.values()
+            if record.contributor_rfc.value == contributor_rfc.value
+        )
+        return tuple(sorted(matching, key=lambda record: record.uuid.value))
+
 
 class InMemoryFiscalEventStore:
     """FiscalEventStore over an append-only list keyed by the fact's identity."""
@@ -451,3 +464,46 @@ class InMemoryJournalEntryStore:
             and record.source_uuid.value == source_uuid.value
         )
         return tuple(sorted(matching, key=lambda record: (record.recorded_at, record.entry_key)))
+
+    def entries_for(self, contributor_rfc: Rfc, period: str) -> tuple[JournalEntryRecord, ...]:
+        """This client's records whose own ``entry_date`` falls in ``period`` (§7).
+
+        Selected by the date the entry was booked by — never by ``recorded_at``, which is
+        when the run happened — and ordered the way the SQLite adapter orders, so the two
+        can be compared row for row.
+        """
+        matching = (
+            record
+            for record in self._records.values()
+            if record.contributor_rfc.value == contributor_rfc.value
+            and record.entry_date.isoformat()[: len(period)] == period
+        )
+        return tuple(
+            sorted(
+                matching,
+                key=lambda record: (record.entry_date, record.recorded_at, record.entry_key),
+            )
+        )
+
+
+class InMemoryLedgerQuery:
+    """Implements `application.ports.ledger_query.LedgerQuery` over the two memory stores.
+
+    A report needs both halves of §4's two truths — the journal facts and the document
+    projection — so the query holds the stores a caller already wired rather than building
+    copies: what the accounting stage wrote is exactly what the report reads.
+    """
+
+    def __init__(
+        self,
+        journal: InMemoryJournalEntryStore,
+        documents: InMemoryDocumentRepository,
+    ) -> None:
+        self._journal = journal
+        self._documents = documents
+
+    def entries_for(self, contributor_rfc: Rfc, period: str) -> tuple[JournalEntryRecord, ...]:
+        return self._journal.entries_for(contributor_rfc, period)
+
+    def documents_for(self, contributor_rfc: Rfc) -> tuple[DocumentRecord, ...]:
+        return self._documents.documents_for(contributor_rfc)

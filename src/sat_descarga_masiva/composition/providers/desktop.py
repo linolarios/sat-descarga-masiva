@@ -83,6 +83,8 @@ from sat_descarga_masiva.application.ports.progress import (
 from sat_descarga_masiva.application.ports.services import Clock
 from sat_descarga_masiva.application.use_cases.execute_accounting import ExecuteAccountingUseCase
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
+from sat_descarga_masiva.application.use_cases.export_period import ExecuteExportUseCase
+from sat_descarga_masiva.application.use_cases.generate_diot import GenerateDiotUseCase
 from sat_descarga_masiva.application.use_cases.ingest_downloaded_package import (
     IngestDownloadedPackageUseCase,
 )
@@ -102,6 +104,8 @@ from sat_descarga_masiva.composition.demo_mapping import DemoMappingProvider
 from sat_descarga_masiva.contabilidad.roles import AccountRole
 from sat_descarga_masiva.contabilidad.rules.posting import SUPPORTED_RULES
 from sat_descarga_masiva.contabilidad.validator import PostingEligibilityValidator
+from sat_descarga_masiva.diot.obligation import DiotObligation, diot_obligation
+from sat_descarga_masiva.diot.profiles.diot_2025 import DIOT_2025
 from sat_descarga_masiva.domain.enums.catalog import (
     Direction,
     DocumentStatus,
@@ -132,15 +136,18 @@ from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId,
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
 from sat_descarga_masiva.fiscal.projection import project_document
 from sat_descarga_masiva.infrastructure.csf.pdf_parser import PdfCsfParser
+from sat_descarga_masiva.infrastructure.export.xlsx_workbook import OpenpyxlWorkbookWriter
 from sat_descarga_masiva.infrastructure.fiscal.satcfdi_fiscal_parser import SatcfdiFiscalParser
 from sat_descarga_masiva.infrastructure.fiscal.satcfdi_signature_verifier import (
     SatcfdiSignatureVerifier,
 )
+from sat_descarga_masiva.infrastructure.output.filesystem_output import FilesystemOutputSink
 from sat_descarga_masiva.infrastructure.persistence.memory import (
     InMemoryContributorProfileRepository,
     InMemoryCsfArtifactRepository,
     InMemoryDocumentRepository,
     InMemoryJournalEntryStore,
+    InMemoryLedgerQuery,
     InMemoryPipelineRunRepository,
     InMemoryReviewFlagStore,
     InMemoryUnitOfWork,
@@ -673,6 +680,7 @@ class DesktopScreenProvider:
         rfc: str = DEMO_RFC,
         clock: Clock | None = None,
         workspace: SourceWorkspace | None = None,
+        output_dir: Path | None = None,
     ) -> None:
         self._executor = executor
         self._process = process
@@ -690,6 +698,7 @@ class DesktopScreenProvider:
         self._clock = clock or FixedClock()
         self._lock = threading.Lock()
         self._workspace = workspace
+        self._output_dir = output_dir
         self._workers: list[threading.Thread] = []
 
     # --- the port ------------------------------------------------------------
@@ -1050,9 +1059,22 @@ class DesktopScreenProvider:
             status=run.status.value,
             failed_stage=run.failed_stage,
             stages=tuple(
-                StageCount(stage=report.stage, counts=report.counts) for report in run.per_stage
+                StageCount(stage=report.stage, counts=report.counts, message=report.message)
+                for report in run.per_stage
             ),
+            outputs=self._outputs(),
         )
+
+    def _outputs(self) -> tuple[str, ...]:
+        """The report files this launch's export/DIOT writes, by name.
+
+        Read from the directory the launch writes into — the fact, not a list this screen
+        kept — and named rather than pathed (B5): a page may say *which* file, never *where*.
+        Sorted so the report is reproducible.
+        """
+        if self._output_dir is None or not self._output_dir.is_dir():
+            return ()
+        return tuple(sorted(path.name for path in self._output_dir.iterdir() if path.is_file()))
 
     def _query_for(self, period: Period) -> DownloadQuery:
         """A calendar month, from its first instant to its last."""
@@ -1093,6 +1115,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     periods: tuple[Period, ...] = DEMO_PERIODS,
     rfc: str = DEMO_RFC,
     workdir: Path | None = None,
+    output_dir: Path | None = None,
     process: ExecuteProcessUseCase | None = None,
     assets: DemoAssets | None | object = _RESOLVE_ASSETS,
     credentials: ScriptedCredentialSource | None = None,
@@ -1140,6 +1163,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     workspace = SourceWorkspace.at(workdir) if workdir is not None else SourceWorkspace.create()
     root = workspace.path
     root.mkdir(parents=True, exist_ok=True)
+    reports = output_dir if output_dir is not None else root / "output"
     documents = InMemoryDocumentRepository()
     journal = InMemoryJournalEntryStore()
     runs = InMemoryPipelineRunRepository()
@@ -1152,7 +1176,13 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         process=process
         if process is not None
         else _process_use_case(
-            root, clock, documents=documents, journal=journal, runs=runs, mapping=mapping
+            root,
+            clock,
+            documents=documents,
+            journal=journal,
+            runs=runs,
+            mapping=mapping,
+            output_dir=reports,
         ),
         assets=resolved,
         documents=documents,
@@ -1167,6 +1197,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         rfc=rfc,
         clock=clock,
         workspace=workspace,
+        output_dir=reports,
     )
 
 
@@ -1178,6 +1209,7 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
     journal: InMemoryJournalEntryStore,
     runs: InMemoryPipelineRunRepository,
     mapping: DemoMappingProvider,
+    output_dir: Path | None = None,
 ) -> ExecuteProcessUseCase:
     """The Process flow's one owner, wired with the demo's assets, chart and in-memory stores.
 
@@ -1194,6 +1226,8 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
     """
     profiles = InMemoryContributorProfileRepository()
     transactions = InMemoryUnitOfWork()
+    ledger = InMemoryLedgerQuery(journal, documents)
+    sink = None if output_dir is None else FilesystemOutputSink(output_dir)
     return ExecuteProcessUseCase(
         profiles=profiles,
         runs=runs,
@@ -1228,5 +1262,33 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             store=journal,
             clock=clock,
         ),
+        export=ExecuteExportUseCase(
+            ledger=ledger,
+            mapping=mapping,
+            writer=OpenpyxlWorkbookWriter(),
+            sink=sink,
+        ),
+        diot=GenerateDiotUseCase(
+            ledger=ledger,
+            profile=DIOT_2025,
+            sink=sink,
+            obligation=_demo_obligation(profiles),
+        ),
         transactions=transactions,
     )
+
+
+def _demo_obligation(
+    profiles: InMemoryContributorProfileRepository,
+) -> Callable[[Rfc], DiotObligation]:
+    """§9's obligation, read from the persisted profile the onboarding stage wrote.
+
+    Never from the layout profile: whether this client files a DIOT is a fiscal fact about the
+    contributor (§7a), and the demo answers it from the same CSF-derived record a real
+    installation would.
+    """
+
+    def resolve(client_rfc: Rfc) -> DiotObligation:
+        return diot_obligation(profiles.latest(client_rfc))
+
+    return resolve

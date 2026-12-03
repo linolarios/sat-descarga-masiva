@@ -156,7 +156,9 @@ def progress_to_wire(snapshot: ProgressSnapshot, report: OperationReport | None)
             "status": report.status,
             "failed_stage": report.failed_stage,
             "stages": [
-                {"stage": stage.stage, "counts": dict(stage.counts)} for stage in report.stages
+                {"stage": stage.stage, "counts": dict(stage.counts), "message": stage.message}
+                for stage in report.stages
             ],
+            "outputs": list(report.outputs),
         },
     }

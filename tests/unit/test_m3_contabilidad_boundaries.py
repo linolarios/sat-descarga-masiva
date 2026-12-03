@@ -54,7 +54,9 @@ _ALLOWED_ROOTS = (
 _APPLICATION_ALLOWED_ROOTS = (
     _APPLICATION_PREFIX,
     "sat_descarga_masiva.contabilidad",
+    "sat_descarga_masiva.diot",
     "sat_descarga_masiva.domain",
+    "sat_descarga_masiva.export",
     "sat_descarga_masiva.fiscal",
 )
 
@@ -352,7 +354,11 @@ def test_a25_the_application_package_imports_no_adapter_or_library() -> None:
 
 
 def test_a25_the_application_package_stays_inside_its_own_allow_list() -> None:
-    """A25 §4: itself, the domain, the engine, the sibling `fiscal/` package — and stdlib."""
+    """A25 §4: itself, the domain, the engines, the projections — and stdlib.
+
+    `contabilidad`/`fiscal` are the pure engines the stages call, and since M4/M5 the two
+    report projections (`export`/`diot`) join them: the application layer hands them facts
+    and gets values back, and still never names an adapter."""
     offenders = {
         name: violations
         for name, source in _application_sources().items()

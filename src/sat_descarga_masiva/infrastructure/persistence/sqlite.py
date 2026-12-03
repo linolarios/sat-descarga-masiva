@@ -1665,3 +1665,52 @@ class SqliteJournalEntryStore:
     def _commit_write(self) -> None:
         if self._commit_writes:
             self._conn.commit()
+
+
+#: One client's journal rows for one ``YYYY-MM``, selected by the entry's own date (§7).
+#: ``substr`` rather than a range keeps the comparison lexical on the stored ISO date, which
+#: is how every other date column in this schema is compared.
+_SELECT_JOURNAL_ENTRIES_FOR_PERIOD = f"""
+SELECT {_JOURNAL_ENTRY_COLUMNS}
+FROM journal_entries AS e LEFT JOIN posting_snapshot AS s ON s.entry_key = e.entry_key
+WHERE e.contributor_rfc = ? AND substr(e.entry_date, 1, 7) = ?
+ORDER BY e.entry_date, e.recorded_at, e.entry_key
+"""
+
+#: One client's documents, in UUID order — the archive an M4 report reads (§4).
+_SELECT_DOCUMENTS_FOR_CLIENT = f"""
+SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE contributor_rfc = ? ORDER BY uuid
+"""
+
+
+class SqliteLedgerQuery:
+    """Implements `application.ports.ledger_query.LedgerQuery` over the SQLite tables.
+
+    Read-only: no INSERT, no UPDATE, no transaction of its own. It creates nothing either —
+    the tables belong to the stores that write them (`SqliteDocumentRepository`,
+    `SqliteJournalEntryStore`), and a reader that silently created an empty journal would
+    turn "the report ran before the accounting stage" into "the period had no entries".
+
+    The two selects are ordered in SQL, so the order a report is written in is the database's
+    answer rather than Python's, and the in-memory adapter orders the same way.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        conn.row_factory = sqlite3.Row
+        self._conn = conn
+
+    def entries_for(self, contributor_rfc: Rfc, period: str) -> tuple[JournalEntryRecord, ...]:
+        """The client's records dated in ``period``, decoded through the journal codec."""
+        rows = self._conn.execute(
+            _SELECT_JOURNAL_ENTRIES_FOR_PERIOD, (contributor_rfc.value, period)
+        ).fetchall()
+        return tuple(self._record(row) for row in rows)
+
+    def documents_for(self, contributor_rfc: Rfc) -> tuple[DocumentRecord, ...]:
+        """The client's document projection, in UUID order."""
+        rows = self._conn.execute(_SELECT_DOCUMENTS_FOR_CLIENT, (contributor_rfc.value,)).fetchall()
+        return tuple(_document_from_row(row) for row in rows)
+
+    def _record(self, row: sqlite3.Row) -> JournalEntryRecord:
+        lines = self._conn.execute(_SELECT_JOURNAL_LINES, (row["entry_key"],)).fetchall()
+        return _journal_entry_from_row(row, tuple(_journal_line_from_row(line) for line in lines))

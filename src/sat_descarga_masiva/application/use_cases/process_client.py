@@ -1,7 +1,7 @@
 """ExecuteProcessUseCase — the Process flow's run for one client and period (§7).
 
     validate the period -> record the attempt RUNNING -> onboarding -> profile gate
-                        -> ingestion -> fiscal stage -> accounting
+                        -> ingestion -> fiscal stage -> accounting -> export -> DIOT
                         -> map the stages' reports onto the run's status
 
 Decisions, each traceable:
@@ -67,6 +67,8 @@ if TYPE_CHECKING:
     # Annotation-only: the application layer keeps one result type per use case, and importing
     # the siblings at runtime would make this module depend on the stages it orchestrates.
     from sat_descarga_masiva.application.use_cases.execute_accounting import AccountingResult
+    from sat_descarga_masiva.application.use_cases.export_period import ExportResult
+    from sat_descarga_masiva.application.use_cases.generate_diot import DiotResult
     from sat_descarga_masiva.application.use_cases.onboard_contributor import OnboardingOutcome
 
 STAGE_ONBOARDING = "onboarding"
@@ -77,6 +79,12 @@ INGESTION_STAGE = "ingestion"
 
 ACCOUNTING_STAGE = "accounting"
 """The per-document accounting step (§8), when it is wired."""
+
+EXPORT_STAGE = "export"
+"""§11 M4's workbook for the period, when the export is wired."""
+
+DIOT_STAGE = "diot"
+"""§9's monthly DIOT draft, when the generator is wired."""
 
 PARSED_COUNT = "parsed"
 """The `fiscal` stage's counter for "became a current fiscal projection" (§7's rule)."""
@@ -106,6 +114,18 @@ class AccountingStage(Protocol):
     ) -> AccountingResult: ...
 
 
+class ExportStage(Protocol):
+    """§11 M4's export capability, as the orchestrator uses it."""
+
+    def execute(self, *, client_rfc: Rfc, period: str) -> ExportResult: ...
+
+
+class DiotStage(Protocol):
+    """§9's DIOT capability, as the orchestrator uses it."""
+
+    def execute(self, *, client_rfc: Rfc, period: str) -> DiotResult: ...
+
+
 class _CloseRun(Exception):
     """Internal control flow: an expected failure already closed and persisted the run."""
 
@@ -127,6 +147,8 @@ class ExecuteProcessUseCase:
         onboarding: OnboardingStage | None = None,
         ingestion: IngestionStage | None = None,
         accounting: AccountingStage | None = None,
+        export: ExportStage | None = None,
+        diot: DiotStage | None = None,
         transactions: UnitOfWork | None = None,
     ) -> None:
         self._profiles = profiles
@@ -136,6 +158,8 @@ class ExecuteProcessUseCase:
         self._onboarding = onboarding
         self._ingestion = ingestion
         self._accounting = accounting
+        self._export = export
+        self._diot = diot
         self._transactions = transactions
 
     def run(  # noqa: PLR0913 (the run's own inputs: artifacts or package/manifest, plus identity)
@@ -167,6 +191,7 @@ class ExecuteProcessUseCase:
                 running,
                 client_rfc=client_rfc,
                 run_id=run_id,
+                period=validated_period,
                 artifacts=artifacts,
                 csf=csf,
                 cert_rfc=cert_rfc,
@@ -204,6 +229,7 @@ class ExecuteProcessUseCase:
         *,
         client_rfc: Rfc,
         run_id: str,
+        period: str,
         artifacts: tuple[ExtractedXml, ...] | None,
         csf: bytes | None,
         cert_rfc: Rfc | None,
@@ -266,6 +292,7 @@ class ExecuteProcessUseCase:
             running,
             client_rfc=client_rfc,
             run_id=run_id,
+            period=period,
             artifacts=artifacts,
             reports=reports,
         )
@@ -276,10 +303,11 @@ class ExecuteProcessUseCase:
         *,
         client_rfc: Rfc,
         run_id: str,
+        period: str,
         artifacts: tuple[ExtractedXml, ...],
         reports: list[StageReport],
     ) -> PipelineRun:
-        """The fiscal stage, and then accounting over what it projected."""
+        """The fiscal stage, accounting over what it projected, then the period's reports."""
         collected: list[ProcessedDocument] = []
         if self._accounting is None:
             report = self._stage_call(
@@ -305,6 +333,24 @@ class ExecuteProcessUseCase:
                 running, ACCOUNTING_STAGE, lambda: self._account(collected, client_rfc)
             )
             reports.append(_accounting_report(results))
+
+        export = self._export
+        if export is not None:
+            exported = self._stage_call(
+                running,
+                EXPORT_STAGE,
+                lambda: export.execute(client_rfc=client_rfc, period=period),
+            )
+            reports.append(_export_report(exported))
+
+        diot = self._diot
+        if diot is not None:
+            drafted = self._stage_call(
+                running,
+                DIOT_STAGE,
+                lambda: diot.execute(client_rfc=client_rfc, period=period),
+            )
+            reports.append(_diot_report(drafted))
 
         return self._close(running, tuple(reports), failed_stage=_failure(report))
 
@@ -417,3 +463,42 @@ def _failure(report: StageReport) -> str | None:
     stage ran — it only has to apply §7's rule to what the stage reported.
     """
     return None if dict(report.counts).get(PARSED_COUNT, 0) > 0 else report.stage
+
+
+#: §11 M4 fixes the workbook at nine sheets, so the count is the milestone's own number rather
+#: than a number this module chose.
+EXPORTED_SHEETS = 9
+
+
+def _export_report(result: ExportResult) -> StageReport:
+    """The export stage's own counters: what it printed and whether a file landed."""
+    workbook = result.report.workbook
+    rows = sum(len(sheet.rows) for sheet in workbook.sheets)
+    return StageReport(
+        stage=EXPORT_STAGE,
+        counts=(
+            ("sheets", len(workbook.sheets)),
+            ("rows", rows),
+            ("findings", len(result.report.findings)),
+            ("files", 1 if result.written else 0),
+        ),
+    )
+
+
+def _diot_report(result: DiotResult) -> StageReport:
+    """The DIOT stage's counters and its conclusion: rows drafted, refusals, files (§9).
+
+    ``message`` carries the run's ``DiotOutcome`` value, because "no file" is four different
+    answers — sin operaciones, not obligated, obligation undetermined, refused — and a stage that
+    reported only ``files=0`` would leave a reader unable to tell them apart.
+    """
+    return StageReport(
+        stage=DIOT_STAGE,
+        message=result.outcome.value,
+        counts=(
+            ("rows", len(result.projection.rows)),
+            ("refusals", len(result.refusals)),
+            ("findings", len(result.findings)),
+            ("files", 1 if result.emitted else 0),
+        ),
+    )
