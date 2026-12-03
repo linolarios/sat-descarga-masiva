@@ -37,10 +37,16 @@
   var REFUSED = "NO DISPONIBLE";
   var OFFLINE = "SIN CONEXI\u00d3N";
 
-  //: The four transport codes are a closed vocabulary (`contract.py`). Anything else —
-  //: an exception object, a stray string — is reported as a lost connection rather than
-  //: forwarded to the page as if it were part of the contract.
-  var CODES = { UNKNOWN_METHOD: 1, INVALID_PARAMS: 1, OPERATION_FAILED: 1, BRIDGE_CLOSED: 1 };
+  //: The four transport codes are a closed vocabulary (`contract.py`). Anything else — an
+  //: exception object, a stray string — is reported as a lost connection rather than
+  //: forwarded to the page as if it were part of the contract. A known code is a
+  //: diagnostic, so it is named in Spanish here and never shown as a bare identifier.
+  var ERRORS = {
+    UNKNOWN_METHOD: "MÉTODO NO DISPONIBLE",
+    INVALID_PARAMS: "PARÁMETROS INVÁLIDOS",
+    OPERATION_FAILED: "ERROR AL PROCESAR",
+    BRIDGE_CLOSED: "COMUNICACIÓN CERRADA"
+  };
 
   var bridge = window.SatBridge;
   var render = window.SatRender;
@@ -83,8 +89,9 @@
 
   function failure(error) {
     var value = errorCode(error);
-    if (value === null || value === "BACKEND_UNAVAILABLE" || !CODES[value]) return OFFLINE;
-    return "ERROR: " + value;
+    if (value === null || value === "BACKEND_UNAVAILABLE") return OFFLINE;
+    if (!Object.prototype.hasOwnProperty.call(ERRORS, value)) return OFFLINE;
+    return ERRORS[value];
   }
 
   function outcome(result) {
@@ -167,6 +174,13 @@
     available = commandsOf(state);
     render.render(state, isAvailable);
     root.setAttribute("data-sat-commands", available.join(","));
+    // The credential facts, as the application reported them, for a test (or a person
+    // with a devtools window) to read without parsing a sentence.
+    var credentials = (state && state.credentials) || {};
+    root.setAttribute("data-sat-credential", String(credentials.state || "unknown"));
+    root.setAttribute("data-sat-authentication", String(credentials.authentication || ""));
+    root.setAttribute("data-sat-taxpayer", state && state.client ? "selected" : "none");
+    if (state && state.persistence) root.setAttribute("data-sat-persistence", state.persistence);
     root.removeAttribute("data-sat-error");
   }
 
@@ -176,6 +190,9 @@
     var code = errorCode(error);
     if (code !== null) root.setAttribute("data-sat-error", code);
     root.setAttribute("data-sat-bridge", "unavailable");
+    root.setAttribute("data-sat-credential", "unknown");
+    root.removeAttribute("data-sat-authentication");
+    root.removeAttribute("data-sat-taxpayer");
   }
 
   function load() {
@@ -184,6 +201,14 @@
       root.setAttribute("data-sat-bridge", "ready");
       return state;
     }, offline);
+  }
+
+  //: Read the state again, because something changed it. The same single path boot
+  //: uses — no polling, no timer, and no way for the page to *compose* a header: the
+  //: application is asked, and whatever it answers is drawn, including a refusal.
+  function refresh() {
+    if (bridge.mode === "none") return Promise.resolve(null);
+    return load();
   }
 
   function boot() {
@@ -217,6 +242,13 @@
     render.restore();
   });
 
-  window.__satMenu = { activate: activate };
+  // A screen acted, and the application's state may have changed with it: a contributor
+  // onboarded, a configuration saved. The screen announces it; this module reads again
+  // through the one path boot uses, so the header cannot drift from the application.
+  document.addEventListener("sat:state-changed", function () {
+    refresh();
+  });
+
+  window.__satMenu = { activate: activate, refresh: refresh };
   boot();
 })();

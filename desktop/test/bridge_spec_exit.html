@@ -39,7 +39,7 @@
       ready: true,
       detail: null,
       client: { name: "ACME SA DE CV", rfc: null },
-      credentials: { readiness: "ready", detail: null },
+      credentials: { state: "configured", authentication: "verified", expires_on: null },
       commands: [
         "download_from_sat",
         "process_period",
@@ -178,7 +178,10 @@
         reset();
         return window.__satMenu.activate("V").then(function () {
           window.Spec.record("an error never shuts down", menuCalls().length === 1);
-          window.Spec.record("the error code is shown", status() === "ERROR: OPERATION_FAILED");
+          window.Spec.record(
+            "the error is named in Spanish",
+            status() === "ERROR AL PROCESAR"
+          );
         });
       }
     ];

@@ -16,6 +16,7 @@ real.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,16 +27,39 @@ from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.composition import desktop as root
 from sat_descarga_masiva.desktop.demo import DEMO_WARNING, DemoAppStateProvider
 from sat_descarga_masiva.desktop.runtime_assets import RUNTIME_ASSETS
+from sat_descarga_masiva.domain.model.contributor import (
+    ContributorProfile,
+    ContributorProfileRecord,
+    PersonaTipo,
+    RegimenFiscal,
+    SituacionFiscal,
+)
+from sat_descarga_masiva.domain.model.value_objects import Rfc
 
 _SOURCE = Path(root.__file__ or "").read_text(encoding="utf-8")
 
 
 def test_the_root_builds_a_provider_that_fits_the_port() -> None:
-    provider = root.build_provider()
+    """Production gets the real read model — not the P0 mock's facts (M6-DESKTOP-P2)."""
+    screens = root.build_screen_provider()
+    try:
+        provider = root.build_provider(screens=screens)
+        state = provider.app_state()
+    finally:
+        screens.close()
 
     assert isinstance(provider, AppStateProvider)
+    assert not isinstance(provider, DemoAppStateProvider)
+    # No fabricated taxpayer ever comes out of production composition.
+    assert state.client is None or state.client.name != "ACME SA DE CV"
+    assert state.credentials.authentication.value != "verified"
+
+
+def test_the_demo_provider_is_reachable_only_by_asking_for_it() -> None:
+    """Explicit demo mode is a flag, and the flag is the only way to the mock's facts."""
+    provider = root.build_provider(demo=True)
+
     assert isinstance(provider, DemoAppStateProvider)
-    assert provider.app_state().ready is True
 
 
 def test_a_provider_is_built_only_here() -> None:
@@ -51,17 +75,39 @@ def test_a_provider_is_built_only_here() -> None:
     assert offenders == []
 
 
-def test_the_warning_is_announced_on_stderr(
+def test_the_warning_is_announced_on_stderr_only_in_demo_mode(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A launch that shows a drawing says so; a real launch has nothing to warn about."""
     launched: list[Any] = []
-    monkeypatch.setattr(root.host, "run", lambda provider, **kwargs: launched.append(provider) or 0)
+    monkeypatch.setattr(
+        root.host, "run", lambda provider, **_kwargs: launched.append(provider) or 0
+    )
 
-    assert root.main([]) == 0
+    assert root.main(["--demo"]) == 0
 
     captured = capsys.readouterr()
     assert DEMO_WARNING in captured.err
     assert launched and isinstance(launched[0], DemoAppStateProvider)
+
+
+def test_production_never_announces_demo_data(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    launched: list[Any] = []
+    monkeypatch.setattr(
+        root.host, "run", lambda provider, **_kwargs: launched.append(provider) or 0
+    )
+    monkeypatch.delenv(root.DATA_ROOT_ENV, raising=False)
+
+    assert root.main([]) == 0
+
+    captured = capsys.readouterr()
+    assert DEMO_WARNING not in captured.err
+    assert launched
+    assert not isinstance(launched[0], DemoAppStateProvider)
+    # The fresh-installation answer, straight from the application.
+    assert launched[0].app_state().client is None
 
 
 def test_dev_server_mode_is_honoured(
@@ -77,7 +123,46 @@ def test_dev_server_mode_is_honoured(
     assert root.main(["--dev-server"]) == 0
 
     assert launched
-    assert DEMO_WARNING in capsys.readouterr().err
+    assert DEMO_WARNING not in capsys.readouterr().err
+
+
+def test_the_header_reads_the_store_the_screens_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One repository, two readers: the header cannot name a taxpayer the run never wrote."""
+    (tmp_path / "AAA010101AAA" / "identidad").mkdir(parents=True)
+    monkeypatch.setenv(root.DATA_ROOT_ENV, str(tmp_path))
+    screens = root.build_screen_provider()
+    try:
+        provider = root.build_provider(screens=screens)
+        before = provider.app_state()
+        # The same repository onboarding writes into — not a copy the header keeps.
+        screens.profiles.save(_onboarded())
+        after = provider.app_state()
+    finally:
+        screens.close()
+
+    assert before.client is not None and before.client.name == ""
+    assert after.client is not None
+    assert after.client.name == "ESCUELA KEMPER URGATE"
+    assert after.client.rfc == "AAA010101AAA"
+
+
+def _onboarded() -> ContributorProfileRecord:
+    """The profile §7a's onboarding persists, reduced to what the header reads."""
+    return ContributorProfileRecord(
+        profile=ContributorProfile(
+            rfc=Rfc("AAA010101AAA"),
+            nombre="ESCUELA KEMPER URGATE",
+            persona_tipo=PersonaTipo.MORAL,
+            regimen_fiscal=RegimenFiscal(code="601", description="General"),
+            situacion_fiscal=SituacionFiscal.ACTIVO,
+        ),
+        csf_hash="a" * 64,
+        csf_obtained_at=datetime(2026, 11, 28, tzinfo=UTC),
+        profile_version=1,
+        recorded_at=datetime(2026, 11, 28, tzinfo=UTC),
+    )
 
 
 def test_the_screen_provider_is_the_real_one_built_here() -> None:

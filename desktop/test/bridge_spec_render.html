@@ -42,8 +42,8 @@
       var state = {
         ready: true,
         detail: null,
-        client: { name: "ACME SA DE CV", rfc: null },
-        credentials: { readiness: "ready", detail: null },
+        client: { name: "ACME SA DE CV", rfc: null, source: "profile" },
+        credentials: { state: "configured", authentication: "verified", expires_on: null },
         commands: ALL
       };
       return Object.assign(state, overrides || {});
@@ -117,7 +117,7 @@
       },
       function () {
         window.SatRender.render(
-          happy({ credentials: { readiness: "unknown", detail: null } }),
+          happy({ credentials: { state: "unknown", authentication: "not_attempted" } }),
           everything
         );
         window.Spec.record("an unlooked credential is a dash", fiel() === "\u2014");
@@ -126,37 +126,117 @@
       },
       function () {
         window.SatRender.render(
-          happy({ credentials: { readiness: "not_ready", detail: null } }),
+          happy({ credentials: { state: "not_configured", authentication: "not_attempted" } }),
           everything
         );
-        window.Spec.record("a missing credential is NO LISTA", fiel() === "NO LISTA");
-        window.Spec.record("a missing credential is a cross", check() === "\u2717");
+        window.Spec.record("an absent FIEL is NO CONFIGURADA", fiel() === "NO CONFIGURADA");
+        window.Spec.record("an absent FIEL is no check mark", check() === "");
         window.Spec.record(
-          "a missing credential is styled as one",
+          "an absent FIEL is styled as one",
           document.querySelector("#fiel-value").classList.contains("is-not-ready")
+        );
+        window.Spec.record(
+          "an absent FIEL is named on the status line",
+          label() === "FIEL NO CONFIGURADA"
         );
         window.SatRender.render(happy(), everything);
         window.Spec.record(
-          "a ready credential drops the style",
+          "a verified credential drops the style",
           !document.querySelector("#fiel-value").classList.contains("is-not-ready")
         );
         return Promise.resolve();
       },
       function () {
-        // A readiness this build does not know is not a readiness it may claim.
+        // A certificate in force is not a session: the strip says which, and says no more.
         window.SatRender.render(
-          happy({ credentials: { readiness: "ready-ish", detail: null } }),
+          happy({ credentials: { state: "configured", authentication: "not_attempted" } }),
           everything
         );
-        window.Spec.record("an unknown readiness is a dash", fiel() === "\u2014");
-        window.Spec.record("an unknown readiness is no check mark", check() === "\u2014");
+        window.Spec.record("a certificate in force is VIGENTE", fiel() === "VIGENTE");
+        window.Spec.record("a certificate in force is no check mark", check() === "");
+        window.Spec.record(
+          "an unvalidated session says so",
+          label() === "SIN VALIDAR AUTENTICACI\u00d3N SAT"
+        );
+        window.SatRender.render(
+          happy({ credentials: { state: "configured", authentication: "failed" } }),
+          everything
+        );
+        window.Spec.record("a rejected session is never LISTA", fiel() === "VIGENTE");
+        window.Spec.record("a rejected session is no check mark", check() === "");
+        window.Spec.record(
+          "a rejected session is named",
+          label() === "AUTENTICACI\u00d3N SAT RECHAZADA"
+        );
+        return Promise.resolve();
+      },
+      function () {
+        var states = {
+          certificate_expired: ["VENCIDO", "CERTIFICADO VENCIDO"],
+          certificate_not_yet_valid: ["NO VIGENTE", "CERTIFICADO A\u00daN NO VIGENTE"],
+          certificate_unavailable: ["ILEGIBLE", "CERTIFICADO NO DISPONIBLE"],
+          certificate_mismatch: ["OTRO RFC", "FIEL DE OTRO CONTRIBUYENTE"],
+          access_error: ["SIN ACCESO", "FIEL NO DISPONIBLE"]
+        };
+        Object.keys(states).forEach(function (name) {
+          window.SatRender.render(
+            happy({ credentials: { state: name, authentication: "not_attempted" } }),
+            everything
+          );
+          window.Spec.record("a " + name + " credential is its own word", fiel() === states[name][0]);
+          window.Spec.record("a " + name + " credential names its consequence", label() === states[name][1]);
+          window.Spec.record("a " + name + " credential is no check mark", check() === "");
+        });
+        return Promise.resolve();
+      },
+      function () {
+        // A state this build does not know is not a state it may claim.
+        window.SatRender.render(
+          happy({ credentials: { state: "ready-ish", authentication: "verified" } }),
+          everything
+        );
+        window.Spec.record("an unknown credential state is a dash", fiel() === "\u2014");
+        window.Spec.record("an unknown credential state is no check mark", check() === "\u2014");
         return Promise.resolve();
       },
       function () {
         window.SatRender.render(happy({ client: null }), everything);
-        window.Spec.record("no client is SIN CLIENTE", client() === "SIN CLIENTE");
+        window.Spec.record("no client is SIN CONTRIBUYENTE", client() === "SIN CONTRIBUYENTE");
+        window.Spec.record(
+          "no client is announced on the status line",
+          label() === "SIN CONTRIBUYENTE SELECCIONADO"
+        );
         window.SatRender.render(happy({ client: { name: "  ", rfc: null } }), everything);
-        window.Spec.record("a nameless client is SIN CLIENTE", client() === "SIN CLIENTE");
+        window.Spec.record("a nameless client is SIN CONTRIBUYENTE", client() === "SIN CONTRIBUYENTE");
+        return Promise.resolve();
+      },
+      function () {
+        // The taxpayer the application actually holds: registered name and RFC together.
+        window.SatRender.render(
+          happy({ client: { name: "ESCUELA KEMPER URGATE", rfc: "AAA010101AAA" } }),
+          everything
+        );
+        window.Spec.record(
+          "the name and the RFC are both drawn",
+          client() === "ESCUELA KEMPER URGATE \u00b7 AAA010101AAA"
+        );
+        window.SatRender.render(happy({ client: { name: "", rfc: "AAA010101AAA" } }), everything);
+        window.Spec.record("a missing name shows the RFC", client() === "RFC AAA010101AAA");
+        window.Spec.record(
+          "a missing name is incomplete, not ready",
+          label() === "CONFIGURACI\u00d3N INCOMPLETA"
+        );
+        return Promise.resolve();
+      },
+      function () {
+        // The provider's reason codes are drawn as words; an unknown one is drawn as itself.
+        window.SatRender.render(happy({ client: null, detail: "ambiguous_taxpayer" }), everything);
+        window.Spec.record(
+          "several taxpayers are named as a choice",
+          label() === "VARIOS CONTRIBUYENTES: ELIGE UNO"
+        );
+        window.SatRender.render(happy({ ready: false, detail: "state_unavailable" }), everything);
+        window.Spec.record("an unavailable state says so", label() === "ESTADO NO DISPONIBLE");
         return Promise.resolve();
       },
       function () {
@@ -168,7 +248,7 @@
         window.SatRender.render({}, everything);
         window.Spec.record("an empty state is not a ready one", label() === "SISTEMA NO LISTO");
         window.Spec.record("an empty state is no credential", check() === "\u2014");
-        window.Spec.record("an empty state is no client", client() === "SIN CLIENTE");
+        window.Spec.record("an empty state is no client", client() === "SIN CONTRIBUYENTE");
         return Promise.resolve();
       },
       function () {
@@ -199,7 +279,7 @@
       function () {
         window.SatRender.disconnected(everything);
         window.Spec.record("a dead bridge is SIN CONEXION", label() === "SIN CONEXI\u00d3N");
-        window.Spec.record("a dead bridge has no client", client() === "SIN CLIENTE");
+        window.Spec.record("a dead bridge has no client", client() === "SIN CONTRIBUYENTE");
         window.Spec.record("a dead bridge has no credential", check() === "\u2014");
         return Promise.resolve();
       },

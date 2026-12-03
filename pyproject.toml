@@ -54,6 +54,13 @@ python_version = "3.11"
 strict = true
 files = ["src"]   # tests intentionally import not-yet-built symbols (TDD)
 
+# The GUI toolkit is the system's (or the `desktop` extra's), never a wheel this
+# project requires. Declaring that here — instead of an inline `type: ignore` — keeps
+# `make typecheck` identical whether or not pywebview happens to be installed.
+[[tool.mypy.overrides]]
+module = ["webview", "webview.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]

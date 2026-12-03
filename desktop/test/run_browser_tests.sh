@@ -23,6 +23,7 @@ PAGES=(
   clock_spec_frozen.html
   clock_spec_live.html
   screen_spec.html
+  escape_spec.html
 )
 status=0
 for page in "${PAGES[@]}"; do

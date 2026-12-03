@@ -126,7 +126,10 @@ def test_the_provider_touches_no_io() -> None:
         assert token not in source, token
 
 
-def test_the_demo_warning_names_the_absence_of_wiring() -> None:
-    # A window that looks real and does nothing must say so out loud.
+def test_the_demo_warning_says_the_header_is_a_drawing() -> None:
+    # A window that shows a fabricated taxpayer must say so out loud.
     assert "demo provider" in demo.DEMO_WARNING
-    assert "no SAT" in demo.DEMO_WARNING
+    assert "fabricated" in demo.DEMO_WARNING
+    # …and it must not deny the work the menu now really does (M6-DESKTOP-P2).
+    assert "processed" not in demo.DEMO_WARNING
+    assert "posted" not in demo.DEMO_WARNING

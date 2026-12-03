@@ -78,18 +78,33 @@ def failure(request_id: str, code: str, message: str | None = None) -> dict[str,
 
 
 def state_to_wire(state: AppState) -> dict[str, Any]:
-    """Project the read model for a page: plain JSON, no dataclass, no enum object."""
+    """Project the read model for a page: plain JSON, no dataclass, no enum object.
+
+    Every credential fact the page needs to draw an honest strip travels here, and
+    nothing else does: a state, an authentication, a date. No key, no password, no
+    vault reference and no certificate bytes exist in ``CredentialSummary`` to leak
+    (§6/§7). ``readiness`` stays for the surfaces that already read it, derived — never
+    a second source of truth.
+    """
     client = None
     if state.client is not None:
-        client = {"name": state.client.name, "rfc": state.client.rfc}
+        client = {
+            "name": state.client.name,
+            "rfc": state.client.rfc,
+            "source": state.client.source.value,
+        }
     return {
         "ready": state.ready,
         "detail": state.detail,
         "client": client,
         "credentials": {
             "readiness": state.credentials.readiness.value,
+            "state": state.credentials.state.value,
+            "authentication": state.credentials.authentication.value,
+            "expires_on": state.credentials.expires_on,
             "detail": state.credentials.detail,
         },
+        "persistence": state.persistence.value,
         "commands": [command.value for command in state.available_commands],
     }
 

@@ -8,7 +8,7 @@
 </head>
 <body>
   <div id="stage">
-    <div id="design-surface" tabindex="0" aria-label="SAT-CFDI Contabilidad menu">
+    <div id="design-surface" tabindex="0" aria-label="Menú principal de SAT-CFDI Contabilidad">
 
       <!-- outer phosphor frame -->
       <div class="frame"></div>
@@ -99,14 +99,18 @@
         <li class="row" data-key="S"><span class="ptr"></span><span class="key">[S]</span><span class="label">Salir</span></li>
       </ul>
 
-      <!-- client / FIEL strip -->
+      <!-- client / FIEL strip. The three values below are the *design's* own copy, so a
+           static snapshot (mode "none", what desktop/tools/shoot.sh photographs) stays
+           pixel-identical to the approved artwork. They are hidden in every other mode
+           until the application answers: a window must not paint a taxpayer it has not
+           read, not even for the frame before the first `get_app_state` returns. -->
       <div class="rule rule-client"></div>
       <div class="client-label">Cliente:</div>
-      <div class="client-value">ACME SA DE CV</div>
+      <div class="client-value"><span data-design-literal>ACME SA DE CV</span></div>
       <div class="client-sep"></div>
       <div class="fiel-label">FIEL:</div>
-      <div class="fiel-value" id="fiel-value">LISTA</div>
-      <div class="fiel-check" id="fiel-check">✓</div>
+      <div class="fiel-value" id="fiel-value"><span data-design-literal>LISTA</span></div>
+      <div class="fiel-check" id="fiel-check"><span data-design-literal>✓</span></div>
 
       <!-- the screen panel: hidden until a key opens one (M6-DESKTOP-UI).
            It is inert markup here on purpose — the P0 frame is the menu, and a panel
@@ -127,7 +131,7 @@
       <div class="keycap kc2">Enter</div>
       <div class="cap-label l2">Seleccionar</div>
       <div class="keycap kc3">Esc</div>
-      <div class="cap-label l3">Salir</div>
+      <div class="cap-label l3">Volver</div>
 
     </div>
   </div>

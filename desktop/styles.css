@@ -519,3 +519,14 @@ html, body {
   letter-spacing: 0;
 }
 
+/* M6-DESKTOP-P2 — the design's own copy, and only the design's.
+   The strip's three values ship in `index.html` so the static snapshot the evidence
+   tools photograph stays pixel-identical to the approved artwork. A live window must not
+   show them: they name a taxpayer nobody selected and a credential nobody checked, and a
+   frame of that is a frame of a lie. They are therefore invisible unless the launch
+   declared itself static (`mode: "none"`, set by `boot()` from transport-config.js);
+   every other mode paints the application's answer over them. */
+[data-design-literal] { visibility: hidden; }
+html[data-sat-mode="none"] [data-design-literal] { visibility: visible; }
+
+

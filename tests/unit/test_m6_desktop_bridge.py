@@ -34,7 +34,7 @@ from sat_descarga_masiva.application.ports.desktop import (
     AppState,
     ClientSummary,
     CommandResult,
-    CredentialReadiness,
+    CredentialState,
     CredentialSummary,
 )
 from sat_descarga_masiva.desktop.bridge import ALLOWED_METHODS, BridgeState, DesktopBridge
@@ -58,7 +58,7 @@ class _StubProvider:
             ready=False,
             detail="sin cliente configurado",
             client=ClientSummary(name="OTRO DESPACHO", rfc="AAA010101AAA"),
-            credentials=CredentialSummary(readiness=CredentialReadiness.NOT_READY),
+            credentials=CredentialSummary(state=CredentialState.NOT_CONFIGURED),
             available_commands=(AppCommand.DOWNLOAD,),
         )
         self._accepted = accepted
@@ -223,7 +223,14 @@ def test_the_state_read_is_projected_not_passed_through(provider: object) -> Non
 
     wire = envelope["result"]
     assert envelope["ok"] is True
-    assert set(wire) == {"ready", "detail", "client", "credentials", "commands"}
+    assert set(wire) == {
+        "ready",
+        "detail",
+        "client",
+        "credentials",
+        "persistence",
+        "commands",
+    }
     # JSON-plain: a dataclass would raise here.
     assert json.loads(json.dumps(wire)) == wire
 

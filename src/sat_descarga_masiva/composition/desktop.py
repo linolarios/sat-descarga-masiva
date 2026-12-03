@@ -4,22 +4,27 @@
 direction is ``application ← desktop ← composition`` and it holds because the arrow
 is enforced by a boundary test rather than by good intentions.
 
-P1 builds the demo provider. P2 changes ``build_provider()`` and nothing else here:
-a facade-backed provider is constructed in ``composition``, so the adapter keeps
-knowing only the port.
+**The state is the application's, the demo is a flag.** ``build_provider()`` returns the
+real read model — the taxpayer the installation holds and the certificate it can see —
+and ``--demo`` is the only way to get the P0 mock's facts instead. A production launch
+that cannot read the state says so; it never falls back to ``ACME SA DE CV``.
 
-Two modes:
+Three modes:
 
 - **native** (default) — a pywebview window over a temporary staging root;
 - **``--dev-server``** — the same staged page over loopback HTTP, which is what the
-  browser E2E test drives and what a person uses to work on the page.
+  browser E2E test drives and what a person uses to work on the page;
+- **``--demo``** — the demo provider, announced on stderr, for tests and for looking at
+  the design without an installation to read.
 
-Both announce the demo provider on stderr. A window that looks real and does nothing
-must say so out loud.
+``SAT_DESCARGA_DATA_ROOT`` names the installation whose clients and certificates the
+header reports (§7). Unset, the launch has no installation to read — and says exactly
+that rather than showing someone else's taxpayer.
 """
 
 from __future__ import annotations
 
+import os
 import secrets
 import shutil
 import sys
@@ -31,6 +36,7 @@ from typing import cast
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
+from sat_descarga_masiva.composition.providers.app_state import RealAppStateProvider
 from sat_descarga_masiva.composition.providers.desktop import (
     DesktopScreenProvider,
 )
@@ -41,16 +47,49 @@ from sat_descarga_masiva.desktop import host
 from sat_descarga_masiva.desktop.demo import DEMO_WARNING, DemoAppStateProvider
 from sat_descarga_masiva.desktop.devserver import serve
 from sat_descarga_masiva.desktop.runtime_assets import TransportConfig, stage_runtime_assets
+from sat_descarga_masiva.infrastructure.runtime import SystemClock
 
 __all__ = ["build_provider", "build_screen_provider", "main", "run_dev_server"]
 
 DEV_SERVER_FLAG = "--dev-server"
-USAGE = f"usage: python -m sat_descarga_masiva.composition.desktop [{DEV_SERVER_FLAG}]"
+DEMO_FLAG = "--demo"
+USAGE = (
+    f"usage: python -m sat_descarga_masiva.composition.desktop [{DEV_SERVER_FLAG}] [{DEMO_FLAG}]"
+)
+
+#: The environment variable naming the installation the header reports (§7).
+DATA_ROOT_ENV = "SAT_DESCARGA_DATA_ROOT"
 
 
-def build_provider() -> AppStateProvider:
-    """The application, as this surface sees it. P2 swaps this body, nothing else."""
-    return DemoAppStateProvider()
+def data_root() -> Path | None:
+    """The installation this launch reports on, or ``None`` when it was not named.
+
+    ``None`` is a fact and not a default: a header that guessed a directory would
+    announce a taxpayer nobody configured.
+    """
+    named = os.environ.get(DATA_ROOT_ENV)
+    return Path(named).expanduser() if named else None
+
+
+def build_provider(
+    *, demo: bool = False, screens: DesktopScreenProvider | None = None
+) -> AppStateProvider:
+    """The application, as this surface sees it — real by default, demo only on request.
+
+    The real provider reads the profiles and settings of the *same* screen provider the
+    menu dispatches to, so a taxpayer onboarded by ``[P]`` or selected in ``[C]`` is the
+    one the header names. Certificate validity is judged against the system clock: a
+    design instant is fine for a stamp and wrong for an expiry date.
+    """
+    if demo:
+        return DemoAppStateProvider()
+    wiring = screens if screens is not None else build_screen_provider()
+    return RealAppStateProvider(
+        profiles=wiring.profiles,
+        clock=SystemClock(),
+        data_root=data_root(),
+        selected=lambda: wiring.settings.values().get("cliente"),
+    )
 
 
 def build_screen_provider() -> DesktopScreenProvider:
@@ -94,15 +133,20 @@ def run_dev_server(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    unknown = [arg for arg in args if arg != DEV_SERVER_FLAG]
+    flags = (DEV_SERVER_FLAG, DEMO_FLAG)
+    unknown = [arg for arg in args if arg not in flags]
     if unknown:
         print(f"desktop: unknown argument(s) {unknown}\n{USAGE}", file=sys.stderr)
         return 2
 
-    provider = build_provider()
+    demo = DEMO_FLAG in args
     screens = build_screen_provider()
+    provider = build_provider(demo=demo, screens=screens)
     progress = screens.progress
-    print(DEMO_WARNING, file=sys.stderr)
+    if demo:
+        # Only a launch that is *showing* the demo says so; a real one has nothing to warn
+        # about, and a warning it printed anyway would teach people to ignore the line.
+        print(DEMO_WARNING, file=sys.stderr)
     try:
         if DEV_SERVER_FLAG in args:
             return run_dev_server(provider, screens, progress)

@@ -672,6 +672,7 @@ class DesktopScreenProvider:
         journal: InMemoryJournalEntryStore,
         runs: InMemoryPipelineRunRepository,
         mapping: DemoMappingProvider,
+        profiles: InMemoryContributorProfileRepository,
         state: OperationState,
         repository: InMemoryRequestRepository,
         settings: SettingsStore,
@@ -689,6 +690,7 @@ class DesktopScreenProvider:
         self._journal = journal
         self._runs = runs
         self._mapping = mapping
+        self._profiles = profiles
         self._state = state
         self._repository = repository
         self._settings = settings
@@ -727,6 +729,20 @@ class DesktopScreenProvider:
     def workspace(self) -> SourceWorkspace | None:
         """The directory this launch writes its retained originals into, and its owner."""
         return self._workspace
+
+    @property
+    def profiles(self) -> InMemoryContributorProfileRepository:
+        """The contributor profiles onboarding wrote — what the header reads (§7a).
+
+        Exposed so composition can hand the *same* repository to the application-state
+        provider: a header reading a copy would name a taxpayer the run never onboarded.
+        """
+        return self._profiles
+
+    @property
+    def settings(self) -> SettingsStore:
+        """The configuration store, whose ``cliente`` is the selected contributor."""
+        return self._settings
 
     def close(self, *, timeout: float = 30.0) -> bool:
         """End the launch: wait for the operation, then give up the workspace.
@@ -1119,6 +1135,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     process: ExecuteProcessUseCase | None = None,
     assets: DemoAssets | None | object = _RESOLVE_ASSETS,
     credentials: ScriptedCredentialSource | None = None,
+    profiles: InMemoryContributorProfileRepository | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
 
@@ -1168,6 +1185,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     journal = InMemoryJournalEntryStore()
     runs = InMemoryPipelineRunRepository()
     mapping = DemoMappingProvider()
+    profiles = profiles if profiles is not None else InMemoryContributorProfileRepository()
     resolved = (
         demo_assets.resolve() if assets is _RESOLVE_ASSETS else cast(DemoAssets | None, assets)
     )
@@ -1182,6 +1200,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
             journal=journal,
             runs=runs,
             mapping=mapping,
+            profiles=profiles,
             output_dir=reports,
         ),
         assets=resolved,
@@ -1189,6 +1208,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         journal=journal,
         runs=runs,
         mapping=mapping,
+        profiles=profiles,
         state=state,
         repository=repository,
         settings=settings,
@@ -1209,6 +1229,7 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
     journal: InMemoryJournalEntryStore,
     runs: InMemoryPipelineRunRepository,
     mapping: DemoMappingProvider,
+    profiles: InMemoryContributorProfileRepository,
     output_dir: Path | None = None,
 ) -> ExecuteProcessUseCase:
     """The Process flow's one owner, wired with the demo's assets, chart and in-memory stores.
@@ -1222,9 +1243,10 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
     The stores are *shared with the provider*: `documents`, `journal` and `runs` are handed in
     rather than built here, so `[H]` reads the rows this orchestrator wrote instead of a copy
     the screen kept. The chart is passed in for the same reason — `[V]` asks the same chart
-    the run books against whether it can resolve every role.
+    the run books against whether it can resolve every role. `profiles` is shared for a third:
+    the contributor onboarding writes into it is the same record the header reads, so the
+    taxpayer the window names is the taxpayer the run onboarded (§7a).
     """
-    profiles = InMemoryContributorProfileRepository()
     transactions = InMemoryUnitOfWork()
     ledger = InMemoryLedgerQuery(journal, documents)
     sink = None if output_dir is None else FilesystemOutputSink(output_dir)

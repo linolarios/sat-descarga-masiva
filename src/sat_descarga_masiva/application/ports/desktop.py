@@ -22,6 +22,16 @@ Three deliberate omissions:
   the four transport error codes are the *wire* contract (``contract.py``), not
   something the engine should learn to speak.
 
+The state is **four facts, never one verdict**. ``ClientSummary`` says which
+contributor is selected and where that identity came from; ``CredentialSummary``
+says what the signing material is (``CredentialState``), whether a real SAT
+authentication has been observed (``SatAuthentication``), and when the certificate
+expires; ``AppState.persistence`` says whether the answer outlives the process. A
+surface that collapsed them could invent a happy path out of four unrelated truths —
+"the files exist" is not "the certificate is valid", and neither is "SAT accepted
+this signature" (§7). No credential *material* ever crosses this port: no key, no
+password, no vault reference, no certificate bytes.
+
 ``available_commands`` is enablement, not layout: it says which operations the
 application can currently perform, and the adapter decides what — if anything — to
 do about a command that is missing. Order is not a presentation decision either.
@@ -41,10 +51,15 @@ __all__ = [
     "AppCommand",
     "AppState",
     "AppStateProvider",
+    "AuthenticationObserver",
+    "ClientSource",
     "ClientSummary",
     "CommandResult",
     "CredentialReadiness",
+    "CredentialState",
     "CredentialSummary",
+    "PersistenceScope",
+    "SatAuthentication",
 ]
 
 
@@ -75,28 +90,128 @@ class CredentialReadiness(StrEnum):
     UNKNOWN = "unknown"
 
 
+class CredentialState(StrEnum):
+    """What the signing material *is*, walked in §7's own order.
+
+    The order is the order of the checks, and each answer names the next fix:
+
+    1. the pair of files exists at all (``NOT_CONFIGURED``);
+    2. the certificate is readable and belongs to this contributor
+       (``CERTIFICATE_UNAVAILABLE``, ``CERTIFICATE_MISMATCH``);
+    3. it is inside its own validity window (``CERTIFICATE_EXPIRED``,
+       ``CERTIFICATE_NOT_YET_VALID``);
+    4. and only then is the material *configured* — never "ready", which would be a
+       claim about SAT (§7).
+
+    ``ACCESS_ERROR`` is the filesystem refusing to be read (permissions, an
+    unreadable folder) and ``UNKNOWN`` is "the probe could not answer" — a different
+    fact from any of the above, and one a surface must not dress up as a status.
+    """
+
+    NOT_CONFIGURED = "not_configured"
+    CONFIGURED = "configured"
+    CERTIFICATE_EXPIRED = "certificate_expired"
+    CERTIFICATE_NOT_YET_VALID = "certificate_not_yet_valid"
+    CERTIFICATE_UNAVAILABLE = "certificate_unavailable"
+    CERTIFICATE_MISMATCH = "certificate_mismatch"
+    ACCESS_ERROR = "access_error"
+    UNKNOWN = "unknown"
+
+
+class SatAuthentication(StrEnum):
+    """Whether a **real** SAT authentication has been observed for this launch.
+
+    ``NOT_ATTEMPTED`` is the default and an honest one: a certificate in force is not
+    an authenticated session, and a surface that showed a check mark for the former
+    would be claiming something SAT never said (§7).
+    """
+
+    NOT_ATTEMPTED = "not_attempted"
+    VERIFIED = "verified"
+    FAILED = "failed"
+
+
+class ClientSource(StrEnum):
+    """Where the active contributor's identity came from.
+
+    ``PROFILE`` is a persisted/onboarded ``ContributorProfile`` (§7a) and is the only
+    source that carries a registered name; ``CERTIFICATE`` is the installation's own
+    client folder, which names the RFC but not the fiscal name — so a surface must be
+    able to show one without inventing the other.
+    """
+
+    PROFILE = "profile"
+    CERTIFICATE = "certificate"
+
+
+class PersistenceScope(StrEnum):
+    """Whether this state outlives the process — a property of the *store*, not a fact.
+
+    An in-memory installation remembers a taxpayer for one session; a persisted one
+    remembers it after a restart. Both are honest, and a surface that could not tell
+    them apart would promise durability it does not have.
+    """
+
+    SESSION = "session"
+    PERSISTED = "persisted"
+
+
 @dataclass(frozen=True)
 class ClientSummary:
     """The selected client, described by application facts only.
 
     ``rfc`` is ``None`` when the client is configured without one; ``None`` and
     ``""`` are different facts and the surface must not have to guess which it got.
+    ``name`` may be empty when only the certificate named this contributor: a
+    registered name comes from the CSF, and no adapter may guess it.
     """
 
     name: str
     rfc: str | None = None
+    source: ClientSource = ClientSource.PROFILE
 
 
 @dataclass(frozen=True)
 class CredentialSummary:
-    """The signing credential's readiness, with an optional reason.
+    """The signing credential's state, its authentication, and a safe reason.
 
-    ``detail`` is presentation-safe: it explains a refusal without naming a file
-    layout, a password, or a transport code.
+    ``expires_on`` is an ISO date (``YYYY-MM-DD``) — the certificate's own
+    ``not_valid_after``, so a person can act before it lapses. ``detail`` is
+    presentation-safe: it explains a refusal without naming a file layout, a
+    password, or a transport code.
     """
 
-    readiness: CredentialReadiness
+    state: CredentialState = CredentialState.UNKNOWN
+    authentication: SatAuthentication = SatAuthentication.NOT_ATTEMPTED
+    expires_on: str | None = None
     detail: str | None = None
+
+    @property
+    def readiness(self) -> CredentialReadiness:
+        """The legacy three-answer verdict, derived — never stored, never invented.
+
+        Only an observed SAT authentication is ``READY``; a state that already names
+        a fault is ``NOT_READY``; anything else (configured but never tried, or not
+        looked at) stays ``UNKNOWN``.
+        """
+        if self.authentication is SatAuthentication.VERIFIED:
+            return CredentialReadiness.READY
+        if self.state in _UNUSABLE_STATES:
+            return CredentialReadiness.NOT_READY
+        return CredentialReadiness.UNKNOWN
+
+
+#: The states in which no signing can happen, whatever else is true (§7).
+_UNUSABLE_STATES: frozenset[CredentialState] = frozenset(
+    {
+        CredentialState.NOT_CONFIGURED,
+        CredentialState.CERTIFICATE_EXPIRED,
+        CredentialState.CERTIFICATE_NOT_YET_VALID,
+        CredentialState.CERTIFICATE_UNAVAILABLE,
+        CredentialState.CERTIFICATE_MISMATCH,
+        CredentialState.ACCESS_ERROR,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -112,6 +227,7 @@ class AppState:
     client: ClientSummary | None
     credentials: CredentialSummary
     available_commands: tuple[AppCommand, ...]
+    persistence: PersistenceScope = PersistenceScope.SESSION
 
 
 @dataclass(frozen=True)
@@ -124,6 +240,18 @@ class CommandResult:
 
     accepted: bool
     detail: str | None = None
+
+
+class AuthenticationObserver(Protocol):
+    """What the SAT boundary has actually answered, as of now.
+
+    A read-only seam over a real authentication result: the adapter that talks to SAT
+    records the outcome and a surface may ask for it. Nothing here can *create* a
+    ``VERIFIED`` — only an authentication operation can, which is why the default
+    implementation answers ``NOT_ATTEMPTED`` forever.
+    """
+
+    def sat_authentication(self) -> SatAuthentication: ...
 
 
 @runtime_checkable

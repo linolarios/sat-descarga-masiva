@@ -59,8 +59,9 @@ from sat_descarga_masiva.application.ports.desktop import (
     AppState,
     ClientSummary,
     CommandResult,
-    CredentialReadiness,
+    CredentialState,
     CredentialSummary,
+    SatAuthentication,
 )
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
 
@@ -82,7 +83,7 @@ def state(
     ready: bool = True,
     detail: str | None = None,
     client: ClientSummary | None = ACME,
-    readiness: CredentialReadiness = CredentialReadiness.READY,
+    credentials: CredentialSummary | None = None,
     commands: tuple[AppCommand, ...] = ALL_COMMANDS,
 ) -> AppState:
     """An application state built from the port's own types, never from raw dicts."""
@@ -90,7 +91,10 @@ def state(
         ready=ready,
         detail=detail,
         client=client,
-        credentials=CredentialSummary(readiness=readiness),
+        credentials=credentials
+        or CredentialSummary(
+            state=CredentialState.CONFIGURED, authentication=SatAuthentication.VERIFIED
+        ),
         available_commands=commands,
     )
 
@@ -229,11 +233,43 @@ def test_an_arrow_key_moves_the_selection_and_asks_nothing(tmp_path: Path) -> No
     assert provider.calls == [], "moving the selection is not asking for anything"
 
 
-def test_escape_selects_the_exit_row_and_leaves(tmp_path: Path) -> None:
-    """The footer says `Esc · Salir`, so `Esc` must do what `S` does."""
+def test_escape_at_the_menu_never_leaves_the_application(tmp_path: Path) -> None:
+    """`Esc` dismisses the topmost layer; at the menu there is none, so it does nothing.
+
+    The window closing is an explicit action (`S`), and this is the assertion that keeps
+    it that way: one keypress too many must not end a session.
+    """
     provider = FixedProvider(state())
     with serving(provider, tmp_path) as handle:
-        seen = recorded(handle, "escape", 'api.key("Escape"); api.mark("selected", api.current());')
+        seen = recorded(
+            handle,
+            "escape-idle",
+            """
+  api.key("Escape");
+  setTimeout(function () {
+    api.mark("selected", api.current());
+    api.mark("focused", api.focused());
+  }, 60);
+""",
+        )
+
+        deadline = time.monotonic() + 2
+        while not handle.bridge.closed and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        assert handle.bridge.closed is False, "Escape must never ask for a shutdown"
+        assert handle.shutdown_requested.is_set() is False
+
+    assert seen["selected"] == "D", "Escape does not walk the selection to the exit row"
+    assert seen["focused"] == "design-surface", "the keyboard stays on the menu"
+    assert provider.calls == []
+
+
+def test_s_still_leaves_the_window(tmp_path: Path) -> None:
+    """The explicit exit is unchanged: `S` answers `exit` and the shutdown follows."""
+    provider = FixedProvider(state())
+    with serving(provider, tmp_path) as handle:
+        seen = recorded(handle, "exit", 'api.key("S"); api.mark("selected", api.current());')
 
         assert seen["selected"] == "S"
         deadline = time.monotonic() + 10
@@ -316,7 +352,7 @@ def test_a_not_ready_surface_is_pinned_and_says_why(tmp_path: Path) -> None:
         state(
             ready=False,
             detail="FALTA CARGAR LA FIEL",
-            readiness=CredentialReadiness.NOT_READY,
+            credentials=CredentialSummary(state=CredentialState.NOT_CONFIGURED),
         )
     )
     body = """
@@ -331,8 +367,9 @@ def test_a_not_ready_surface_is_pinned_and_says_why(tmp_path: Path) -> None:
         photographed(handle, "notready-frame", 'api.mark("label", api.label());', frame)
 
     assert seen["label"] == "FALTA CARGAR LA FIEL"
-    assert seen["fiel"] == "NO LISTA"
-    assert seen["check"] == "\u2717"
+    assert seen["fiel"] == "NO CONFIGURADA"
+    # No credential, no check mark: a cross would be a claim about SAT this state never made.
+    assert seen["check"] == ""
     assert "is-not-ready" in seen["styled"]
     gate("candidate_notready.png", frame)
 
@@ -347,7 +384,7 @@ def test_a_state_without_a_client_claims_no_client(tmp_path: Path) -> None:
             handle, "noclient-frame", 'api.mark("client", api.text(".client-value"));', frame
         )
 
-    assert seen["client"] == "SIN CLIENTE"
+    assert seen["client"] == "SIN CONTRIBUYENTE"
     gate("candidate_noclient.png", frame)
 
 
@@ -362,7 +399,7 @@ def test_a_lost_backend_is_never_a_healthy_surface(tmp_path: Path) -> None:
     for healthy in ("SISTEMA LISTO", "ACME SA DE CV", "LISTA"):
         assert healthy not in dom, f"a lost backend still showed {healthy}"
     assert "SIN CONEXI\u00d3N" in dom, "the status line never said the bridge was gone"
-    assert "SIN CLIENTE" in dom, "a lost backend still claimed a client"
+    assert "SIN CONTRIBUYENTE" in dom, "a lost backend still claimed a client"
 
 
 def test_the_deferred_notice_is_pinned(tmp_path: Path) -> None:

@@ -30,7 +30,9 @@ browser:
 	@$(BIN)/pytest -o addopts= -q \
 	  tests/integration_offline/test_desktop_browser_flow.py \
 	  tests/integration_offline/test_desktop_browser_states.py \
-	  tests/integration_offline/test_desktop_browser_screens.py > $(BROWSER_P0_LOG) 2>&1 \
+	  tests/integration_offline/test_desktop_browser_screens.py \
+	  tests/integration_offline/test_desktop_escape_layers.py \
+	  tests/integration_offline/test_desktop_localization.py > $(BROWSER_P0_LOG) 2>&1 \
 	  || { cat $(BROWSER_P0_LOG); exit 1; }
 	@tail -2 $(BROWSER_P0_LOG)
 	@! grep -q skipped $(BROWSER_P0_LOG) \

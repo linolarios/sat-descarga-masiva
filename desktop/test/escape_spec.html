@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8" />
+  <title>spec · escape layers</title>
+  <style>
+    body { font-family: monospace; background: #111; color: #ddd; }
+    .pass { color: #7f7; } .fail { color: #f77; }
+    #screen { display: none; } #screen.is-open { display: block; }
+  </style>
+</head>
+<body>
+  <h1>escape: one keypress, one layer, never the window</h1>
+  <!-- The shipped modules against a scripted bridge: app.js owns the keyboard,
+       screens.js owns the layers, menu-actions.js owns the bridge. What is asserted is
+       the ladder — detail, then panel, then the menu — and the one thing `Esc` may never
+       do, which is leave the application. -->
+  <div id="stage">
+    <div id="design-surface" tabindex="0">
+      <div class="status-square"></div>
+      <div class="status-label">SISTEMA LISTO</div>
+      <div class="client-label">Cliente:</div>
+      <div class="client-value"></div>
+      <div class="fiel-label">FIEL:</div>
+      <div class="fiel-value" id="fiel-value"></div>
+      <div class="fiel-check" id="fiel-check"></div>
+      <ul class="menu" id="menu">
+        <li class="row selected" data-key="D"><span class="ptr">▶</span><span class="key">[D]</span><span class="label">Descargar del SAT</span></li>
+        <li class="row" data-key="P"><span class="ptr"></span><span class="key">[P]</span><span class="label">Procesar periodo</span></li>
+        <li class="row" data-key="H"><span class="ptr"></span><span class="key">[H]</span><span class="label">Historial y estado</span></li>
+        <li class="row" data-key="V"><span class="ptr"></span><span class="key">[V]</span><span class="label">Verificar sistema</span></li>
+        <li class="row" data-key="C"><span class="ptr"></span><span class="key">[C]</span><span class="label">Configuración</span></li>
+        <li class="row" data-key="S"><span class="ptr"></span><span class="key">[S]</span><span class="label">Salir</span></li>
+      </ul>
+      <div id="screen" data-screen="" aria-hidden="true" role="dialog" aria-modal="false">
+        <div class="screen-head">
+          <span class="screen-title" id="screen-title"></span>
+          <span class="screen-hint" id="screen-hint"></span>
+        </div>
+        <div class="screen-body" id="screen-body"></div>
+        <div class="screen-foot" id="screen-foot"></div>
+      </div>
+      <div class="keycap kc1">↑↓</div><div class="cap-label l1">Mover</div>
+      <div class="keycap kc2">Enter</div><div class="cap-label l2">Seleccionar</div>
+      <div class="keycap kc3">Esc</div><div class="cap-label l3">Volver</div>
+    </div>
+  </div>
+  <div id="results"></div>
+  <div id="summary"></div>
+
+  <script>
+    window.__SAT_TRANSPORT__ = { mode: "stub" };
+    window.__shutdowns = 0;
+    window.__calls = [];
+    function envelope(id, result) { return { id: id, ok: true, result: result }; }
+    var RECORD = {
+      run_id: "process-2026-11",
+      period: { year: 2026, month: 11 },
+      outcome: "completed",
+      documents: 2,
+      packages: 1,
+      detail: null
+    };
+    window.__SAT_STUB__ = function (method, id, params) {
+      params = params || {};
+      window.__calls.push(method);
+      if (method === "get_app_state") {
+        return envelope(id, {
+          ready: true,
+          detail: null,
+          client: { name: "ACME SA DE CV", rfc: null },
+          credentials: { state: "configured", authentication: "verified", expires_on: null },
+          commands: ["download_from_sat", "process_period", "history_and_status", "verify_system", "configure"]
+        });
+      }
+      if (method === "activate_menu") {
+        if (params.key === "S") return envelope(id, { action: "exit" });
+        return envelope(id, { action: "deferred", message: null });
+      }
+      if (method === "shutdown") {
+        window.__shutdowns += 1;
+        return envelope(id, { closing: true });
+      }
+      if (method === "screen_query") {
+        if (params.screen === "history") {
+          if (params.record) {
+            return envelope(id, { screen: "history", records: [RECORD], record: RECORD, detail: null });
+          }
+          return envelope(id, { screen: "history", records: [RECORD], record: null, detail: null });
+        }
+        if (params.screen === "configure") {
+          return envelope(id, {
+            screen: "configure",
+            fields: [{ field: "cliente", value: "ACME SA DE CV" }]
+          });
+        }
+        return envelope(id, {
+          screen: params.screen,
+          periods: [{ year: 2026, month: 11 }],
+          available: true,
+          detail: null
+        });
+      }
+      if (method === "screen_action") {
+        return envelope(id, {
+          accepted: true, detail: null, stages: [], result: null, errors: [], view: null
+        });
+      }
+      if (method === "get_progress") {
+        return envelope(id, {
+          running: false, activity: null, completed: null, total: null, sequence: 1, report: null
+        });
+      }
+      return envelope(id, {});
+    };
+  </script>
+  <script src="../bridge.js"></script>
+  <script src="../render.js"></script>
+  <script src="../screens.js"></script>
+  <script src="../menu-actions.js"></script>
+  <script src="../app.js"></script>
+  <script src="spec.js"></script>
+
+
+  <script>
+    function panel() { return document.getElementById("screen"); }
+    function selected() {
+      var row = document.querySelector("#menu .row.selected");
+      return row ? row.getAttribute("data-key") : null;
+    }
+    function status() { return document.querySelector(".status-label").textContent; }
+    function cap() { return document.querySelector(".cap-label.l3").textContent; }
+    function focused() { return document.activeElement ? document.activeElement.id : null; }
+    function bodyText() { return document.getElementById("screen-body").textContent; }
+
+    //: A keypress as the window receives it: on the document, or on the element a person
+    //: is typing into. `Esc` at the menu is what app.js routes; `Esc` in the input is the
+    //: case that used to leave the application.
+    function press(name, target) {
+      var node = target || document;
+      node.dispatchEvent(
+        new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })
+      );
+    }
+    function settle() {
+      return new Promise(function (resolve) { setTimeout(resolve, 250); });
+    }
+    function until(test, ticks) {
+      ticks = ticks || 0;
+      return new Promise(function (resolve) {
+        if (test() || ticks > 40) { resolve(); return; }
+        setTimeout(function () { until(test, ticks + 1).then(resolve); }, 50);
+      });
+    }
+  </script>
+  <script>
+    window.Spec.run([
+      // Test C, first half — the window is up and nothing is open.
+      function () {
+        return until(function () {
+          return document.documentElement.getAttribute("data-sat-bridge") === "ready";
+        }).then(function () {
+          window.Spec.record("the surface booted over the stub transport", selected() === "D");
+          window.Spec.record("the footer's Esc promises a step back", cap() === "Volver");
+        });
+      },
+      // Test C — nothing is open, so there is nothing to dismiss.
+      function () {
+        press("Escape");
+        return settle().then(function () {
+          window.Spec.record("Esc at the menu asks for nothing", window.__shutdowns === 0);
+          window.Spec.record("Esc at the menu does not walk to the exit row", selected() === "D");
+          window.Spec.record("Esc at the menu keeps the window focused", focused() === "design-surface");
+          window.Spec.record("the panel is still closed", panel().getAttribute("data-screen") === "");
+        });
+      },
+      // Test A — a submenu (the screen panel) closes, the menu survives.
+      function () {
+        press("D");
+        return until(function () { return panel().getAttribute("data-screen") === "download"; })
+          .then(function () {
+            window.Spec.record(
+              "a menu key opens its screen",
+              panel().getAttribute("data-screen") === "download"
+            );
+            press("Escape");
+            return until(function () { return panel().getAttribute("data-screen") === ""; });
+          })
+          .then(function () {
+            window.Spec.record("Esc closes the open screen", panel().getAttribute("data-screen") === "");
+            window.Spec.record("Esc on a screen never shuts down", window.__shutdowns === 0);
+            window.Spec.record("the menu keeps its selection", selected() === "D");
+            window.Spec.record("the keyboard goes back to the menu", focused() === "design-surface");
+          });
+      },
+
+      // Test B — two layers, two presses: detail, then panel, then nothing.
+      function () {
+        press("H");
+        return until(function () { return panel().getAttribute("data-screen") === "history"; })
+          .then(function () {
+            press("Enter");
+            return until(function () {
+              return document.querySelectorAll("[data-run]").length === 0 &&
+                bodyText().indexOf("PROCESO") >= 0;
+            });
+          })
+          .then(function () {
+            window.Spec.record("Enter opens the record the list pointed at", bodyText().indexOf("PROCESO") >= 0);
+            press("Escape");
+            return settle();
+          })
+          .then(function () {
+            window.Spec.record(
+              "the first Esc closes only the record",
+              panel().getAttribute("data-screen") === "history" &&
+                document.querySelectorAll("[data-run]").length === 1
+            );
+            press("Escape");
+            return settle();
+          })
+          .then(function () {
+            window.Spec.record("the second Esc closes the panel", panel().getAttribute("data-screen") === "");
+            window.Spec.record("two layers, still no shutdown", window.__shutdowns === 0);
+            press("Escape");
+            return settle();
+          })
+          .then(function () {
+            window.Spec.record("a third Esc at the menu is harmless", window.__shutdowns === 0);
+          });
+      },
+      // The regression: `Esc` typed into the form field used to close the panel *and* the
+      // window, because the same keypress reached the menu after the panel was gone.
+      function () {
+        press("C");
+        return until(function () { return document.querySelectorAll(".screen-input").length === 1; })
+          .then(function () {
+            var input = document.querySelector(".screen-input");
+            input.focus();
+            window.Spec.record("the form takes the focus", document.activeElement === input);
+            press("Escape", input);
+            return settle();
+          })
+          .then(function () {
+            window.Spec.record("Esc in a field closes the panel once", panel().getAttribute("data-screen") === "");
+            window.Spec.record("Esc in a field never shuts down", window.__shutdowns === 0);
+            window.Spec.record("the menu, not the field, holds the keyboard", focused() === "design-surface");
+          });
+      },
+      // Test D — the explicit exit still exits, exactly once.
+      function () {
+        press("S");
+        return settle().then(function () {
+          window.Spec.record("S still asks the window to close", window.__shutdowns === 1);
+          window.Spec.record("S went through the adapter", window.__calls.indexOf("activate_menu") >= 0);
+          window.Spec.record("the exit leaves a live status line", status().length > 0);
+        });
+      }
+    ]);
+  </script>
+</body>
+</html>
+
+

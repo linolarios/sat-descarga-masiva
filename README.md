@@ -49,23 +49,29 @@ run, so `[P]` and the CLI report them like any other stage:
 .venv/bin/pytest tests/integration_offline/test_tier2_reports_chain.py
 ```
 
-## Desktop surface (M6-DESKTOP-P1)
+## Desktop surface (M6-DESKTOP-P2)
 
 A second presentation surface over the same ports: a retro terminal-style window
-(`desktop/index.html`) driven by `application/ports/desktop.py`. It is **demo-only** in
-this milestone — the provider returns the P0 mock's own facts, so nothing is
-downloaded, processed or posted, and both launch modes say so on stderr.
+(`desktop/index.html`) driven by `application/ports/desktop.py`. The menu runs the real
+use cases; only the external boundaries (the SAT gateway, the sleeper, the credential
+source) are doubled. The header, too, is real: it names the taxpayer the installation
+holds and reports its certificate, and says so when there is neither.
 
 ```bash
 # one-time: the desktop extra (pywebview); GTK/WebKit come from the system
 .venv/bin/uv sync --extra desktop
 
 # native window (Linux/GTK; Windows gets WebView2 via platform_backend.select_backend)
+# SAT_DESCARGA_DATA_ROOT names the installation whose clients and certificates the
+# header reports (§7); unset, it reports that no taxpayer is configured.
 PYTHONPATH=/usr/lib/python3/dist-packages \
   .venv/bin/python -m sat_descarga_masiva.composition.desktop
 
 # loopback dev server: the same staged page over http://127.0.0.1:<port>/
 .venv/bin/python -m sat_descarga_masiva.composition.desktop --dev-server
+
+# the P0 design with fabricated facts, announced on stderr — tests and design work only
+.venv/bin/python -m sat_descarga_masiva.composition.desktop --demo
 
 # the browser specs (readiness races, transport isolation, rendering,
 # state feedback, the exit chain)
@@ -86,6 +92,18 @@ M6-DESKTOP-UI adds the five screens (`desktop/screens.js`) and the one clock
 the menu's `deferred` answer, reads itself through `screen_query`, runs its one action
 through `screen_action` and polls `get_progress` while the operation is live — so what a
 panel shows is what the use case reported, never a value the page composed.
+
+The surface speaks one language: Spanish, es-MX, accents included. The wire carries facts
+and short codes (`assets_unavailable`, `onboarding`, `parsed`); the words a person reads
+are the page's, from the tables in `screens.js`/`render.js`, and an internal identifier is
+never painted (`tests/integration_offline/test_desktop_localization.py` reads the rendered
+text of every screen to hold that).
+
+`Esc` dismisses the topmost layer and nothing else: a record detail goes back to its list,
+a panel closes back onto the menu, and at the menu — where there is nothing above — the key
+only returns the focus. Leaving the application is the `S` row, by key or by click, through
+the one shutdown handshake; the footer's third keycap reads `Esc · Volver` accordingly
+(`tests/integration_offline/test_desktop_escape_layers.py`).
 
 The Process flow keeps what it read (the constancia, the raw package, the extracted XML) in
 a directory the launch owns: `SourceWorkspace` creates it, the provider attaches it, and the

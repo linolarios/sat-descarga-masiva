@@ -17,7 +17,7 @@
   <div id="design-surface">
     <span class="cap-label l1">Mover</span>
     <span class="cap-label l2">Seleccionar</span>
-    <span class="cap-label l3">Salir</span>
+    <span class="cap-label l3">Volver</span>
     <div id="screen" data-screen="" aria-hidden="true">
       <div class="screen-head">
         <span class="screen-title" id="screen-title"></span>
@@ -45,7 +45,7 @@
           ready: true,
           detail: null,
           client: { name: "ACME SA DE CV", rfc: null },
-          credentials: { readiness: "ready", detail: null },
+          credentials: { state: "configured", authentication: "verified", expires_on: null },
           commands: ["download_from_sat", "process_period", "history_and_status", "verify_system", "configure"]
         });
       }

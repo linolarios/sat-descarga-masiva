@@ -21,10 +21,13 @@ import pytest
 from sat_descarga_masiva.application.ports.desktop import (
     AppCommand,
     AppState,
+    ClientSource,
     ClientSummary,
     CommandResult,
-    CredentialReadiness,
+    CredentialState,
     CredentialSummary,
+    PersistenceScope,
+    SatAuthentication,
 )
 from sat_descarga_masiva.desktop import contract
 
@@ -32,8 +35,13 @@ _STATE = AppState(
     ready=True,
     detail=None,
     client=ClientSummary(name="ACME SA DE CV", rfc=None),
-    credentials=CredentialSummary(readiness=CredentialReadiness.READY),
+    credentials=CredentialSummary(
+        state=CredentialState.CONFIGURED,
+        authentication=SatAuthentication.VERIFIED,
+        expires_on="2027-11-28",
+    ),
     available_commands=(AppCommand.DOWNLOAD, AppCommand.CONFIGURE),
+    persistence=PersistenceScope.PERSISTED,
 )
 
 
@@ -77,8 +85,15 @@ def test_the_state_projection_is_json_plain() -> None:
     assert wire == {
         "ready": True,
         "detail": None,
-        "client": {"name": "ACME SA DE CV", "rfc": None},
-        "credentials": {"readiness": "ready", "detail": None},
+        "client": {"name": "ACME SA DE CV", "rfc": None, "source": "profile"},
+        "credentials": {
+            "readiness": "ready",
+            "state": "configured",
+            "authentication": "verified",
+            "expires_on": "2027-11-28",
+            "detail": None,
+        },
+        "persistence": "persisted",
         "commands": ["download_from_sat", "configure"],
     }
 
@@ -89,30 +104,70 @@ def test_an_absent_client_is_null_not_an_empty_object() -> None:
             ready=False,
             detail="sin cliente configurado",
             client=None,
-            credentials=CredentialSummary(readiness=CredentialReadiness.UNKNOWN),
+            credentials=CredentialSummary(state=CredentialState.NOT_CONFIGURED),
             available_commands=(),
         )
     )
 
     assert wire["client"] is None
     assert wire["commands"] == []
-    assert wire["credentials"] == {"readiness": "unknown", "detail": None}
+    assert wire["credentials"] == {
+        "readiness": "not_ready",
+        "state": "not_configured",
+        "authentication": "not_attempted",
+        "expires_on": None,
+        "detail": None,
+    }
 
 
-def test_the_credential_detail_travels_with_the_readiness() -> None:
+def test_the_credential_detail_travels_with_the_state() -> None:
     wire = contract.state_to_wire(
         AppState(
             ready=False,
             detail=None,
             client=None,
             credentials=CredentialSummary(
-                readiness=CredentialReadiness.NOT_READY, detail="la FIEL no está cargada"
+                state=CredentialState.CERTIFICATE_EXPIRED, detail="la FIEL no está cargada"
             ),
             available_commands=(),
         )
     )
 
-    assert wire["credentials"] == {"readiness": "not_ready", "detail": "la FIEL no está cargada"}
+    assert wire["credentials"] == {
+        "readiness": "not_ready",
+        "state": "certificate_expired",
+        "authentication": "not_attempted",
+        "expires_on": None,
+        "detail": "la FIEL no está cargada",
+    }
+
+
+def test_the_wire_carries_no_credential_material() -> None:
+    """The page gets facts; a key, a password or a certificate can never cross here."""
+    wire = contract.state_to_wire(_STATE)
+    serialised = json.dumps(wire)
+
+    for forbidden in ("password", "private", ".cer", ".key", "secret", "vault", "base64"):
+        assert forbidden not in serialised
+
+
+def test_the_client_says_where_its_identity_came_from() -> None:
+    assert contract.state_to_wire(_STATE)["client"]["source"] == "profile"
+    certificate = contract.state_to_wire(
+        AppState(
+            ready=True,
+            detail=None,
+            client=ClientSummary(name="", rfc="AAA010101AAA", source=ClientSource.CERTIFICATE),
+            credentials=CredentialSummary(),
+            available_commands=(),
+        )
+    )
+
+    assert certificate["client"] == {
+        "name": "",
+        "rfc": "AAA010101AAA",
+        "source": "certificate",
+    }
 
 
 def test_an_accepted_command_is_deferred_never_done() -> None:

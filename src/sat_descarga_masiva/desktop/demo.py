@@ -1,14 +1,13 @@
-"""The P1 provider: a fixed, honest snapshot of the P0 mock's state.
+"""The demo provider: the P0 mock's facts, and only for a launch that asked for them.
 
-There is no SAT, no credential and no accounting wiring in M6-DESKTOP-P1, so the
-surface is given a read model that is *true about the demo* rather than a fake
-backend: the client name the mock shows, a credential reported ready because the
-mock shows ``LISTA``, and every command available because the mock offers every
-command. ``execute`` accepts and says nothing more — the wire answer is
-``deferred``, not "done", precisely because nothing happens yet.
+``DemoAppStateProvider`` exists so the approved design can be looked at — and gated
+pixel by pixel — without an installation to read. Its taxpayer and its credential are
+*fabricated*, and the module says so in one constant so the composition root can say it
+out loud on stderr: a window that shows ``ACME SA DE CV`` and ``FIEL: LISTA`` is
+showing a drawing, not a fact.
 
-A window that looks real but does nothing must say so out loud, so the composition
-root prints ``DEMO_WARNING`` on stderr in both modes.
+That is also why production never reaches this class: ``build_provider()`` returns the
+real read model and ``--demo`` is the only way here (M6-DESKTOP-P2).
 
 ``_conforms`` is AGENT.md §12's pattern: mypy proves the structural conformance of
 ``src`` against the port, so a provider that drifts from it fails ``make check``
@@ -23,10 +22,13 @@ from sat_descarga_masiva.application.ports.desktop import (
     AppCommand,
     AppState,
     AppStateProvider,
+    ClientSource,
     ClientSummary,
     CommandResult,
-    CredentialReadiness,
+    CredentialState,
     CredentialSummary,
+    PersistenceScope,
+    SatAuthentication,
 )
 
 __all__ = [
@@ -37,11 +39,16 @@ __all__ = [
     "DemoAppStateProvider",
 ]
 
-#: The client the P0 mock shows. That mock shows no RFC, so neither does the state.
-DEMO_CLIENT = ClientSummary(name="ACME SA DE CV", rfc=None)
+#: The client the P0 mock draws. That mock shows no RFC, so neither does the state.
+DEMO_CLIENT = ClientSummary(name="ACME SA DE CV", rfc=None, source=ClientSource.PROFILE)
 
-#: The mock's FIEL strip reads ``LISTA``, so the demo reports a ready credential.
-DEMO_CREDENTIALS = CredentialSummary(readiness=CredentialReadiness.READY)
+#: The mock's FIEL strip reads ``LISTA`` with a check mark, so the demo claims a
+#: *verified* authentication. Nothing authenticated; this is the drawing's claim, and it
+#: is confined to this module precisely so no real provider can borrow it.
+DEMO_CREDENTIALS = CredentialSummary(
+    state=CredentialState.CONFIGURED,
+    authentication=SatAuthentication.VERIFIED,
+)
 
 #: Every command, in the order the surface presents them.
 DEMO_STATE = AppState(
@@ -50,11 +57,13 @@ DEMO_STATE = AppState(
     client=DEMO_CLIENT,
     credentials=DEMO_CREDENTIALS,
     available_commands=tuple(AppCommand),
+    persistence=PersistenceScope.SESSION,
 )
 
 DEMO_WARNING = (
-    "desktop: demo provider — this window shows the M6-DESKTOP-P1 surface with no SAT, "
-    "credential or accounting wiring; nothing is downloaded, processed or posted"
+    "desktop: demo provider — the taxpayer and the FIEL status on this screen are "
+    "fabricated so the design can be seen without an installation; the flows behind the "
+    "menu still run for real over the committed demo package"
 )
 
 
@@ -74,7 +83,8 @@ class DemoAppStateProvider:
 
     def execute(self, command: AppCommand) -> CommandResult:
         if command not in self._state.available_commands:
-            return CommandResult(accepted=False, detail="command not available")
+            # Spanish: this refusal is painted on the status line, not logged.
+            return CommandResult(accepted=False, detail="COMANDO NO DISPONIBLE")
         return CommandResult(accepted=True)
 
 

@@ -129,7 +129,10 @@
     function () {
       window.Spec.record("escape closes the screen", window.SatScreens.key("Escape") === true);
       window.Spec.record("the panel is closed", window.SatScreens.isOpen() === false);
-      window.Spec.record("the footer promises exit again", row(".cap-label.l3") === "Salir");
+      window.Spec.record(
+        "the footer promises the same thing at every layer",
+        row(".cap-label.l3") === "Volver"
+      );
       return Promise.resolve();
     }
   ];

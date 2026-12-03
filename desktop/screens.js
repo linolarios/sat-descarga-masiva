@@ -44,7 +44,7 @@
     process: "PROCESAR PERIODO",
     history: "HISTORIAL DE PROCESOS",
     verify: "VERIFICAR SISTEMA",
-    configure: "CONFIGURACION"
+    configure: "CONFIGURACIÓN"
   };
 
   //: Field labels for the configuration screen, and the reason codes a save can answer.
@@ -52,7 +52,7 @@
     cliente: "CLIENTE",
     carpeta_descargas: "CARPETA DE DESCARGAS",
     ejercicio: "EJERCICIO",
-    regimen: "REGIMEN"
+    regimen: "RÉGIMEN"
   };
   var REASONS = {
     required: "OBLIGATORIO",
@@ -74,14 +74,107 @@
   var LEVELS = { ready: "LISTO", degraded: "DEGRADADO", failed: "FALLIDO" };
   var OUTCOMES = { running: "EN CURSO", completed: "COMPLETADA", failed: "FALLO" };
 
+  //: The verification screen's seven probes, in Spanish. Each code is one local question
+  //: the provider actually asked (``composition/providers/desktop.py``); a code this
+  //: build does not ship is shown as itself rather than guessed at.
+  var CHECKS = {
+    credentials: "CREDENCIALES",
+    settings: "CONFIGURACIÓN",
+    storage: "ALMACENAMIENTO",
+    assets: "RECURSOS",
+    package: "PAQUETE",
+    mapping: "CATÁLOGO DE CUENTAS",
+    fiscal: "FISCAL"
+  };
+
+  //: The reason codes a *view* or a *report* can carry. One table because it is one
+  //: vocabulary: `view.detail` explains why a screen will not run and `report.detail`
+  //: explains how a run ended, and both are the provider's own short words — never a
+  //: sentence it composed for this panel (§7b keeps the words here).
+  var DETAILS = {
+    operation_running: "OPERACIÓN EN CURSO",
+    assets_unavailable: "RECURSOS NO DISPONIBLES",
+    credentials_unavailable: "CREDENCIALES NO DISPONIBLES",
+    credentials_rejected: "EL SAT RECHAZÓ LA CREDENCIAL",
+    one_check_failed: "UNA COMPROBACIÓN FALLÓ",
+    sat_timeout: "EL SAT NO RESPONDIÓ A TIEMPO",
+    sat_request_failed: "LA SOLICITUD AL SAT FALLÓ",
+    unexpected_sat_response: "RESPUESTA DEL SAT INESPERADA",
+    operation_failed: "ERROR AL PROCESAR",
+    // §7's error classifications, which a download report carries as its outcome.
+    ok: "COMPLETADA",
+    retry: "REINTENTO",
+    partition: "PARTICIÓN",
+    quota_wait: "ESPERA DE CUOTA",
+    duplicate: "DUPLICADO",
+    not_found: "SIN DOCUMENTOS",
+    authentication: "CREDENCIALES RECHAZADAS",
+    fatal: "ERROR FATAL",
+    unknown: "ESTADO DESCONOCIDO"
+  };
+
+  //: §7's pipeline stages and §9's DIOT conclusions: the identifiers the use cases name,
+  //: in the words a person reads.
+  var STAGES = {
+    onboarding: "REGISTRO",
+    ingestion: "INGESTA",
+    fiscal: "FISCAL",
+    accounting: "CONTABILIDAD",
+    export: "EXPORTACIÓN",
+    diot: "DIOT"
+  };
+  var MESSAGES = {
+    file_written: "ARCHIVO GENERADO",
+    no_operations: "SIN OPERACIONES",
+    not_obligated: "NO OBLIGADO",
+    obligation_undetermined: "OBLIGACIÓN NO DETERMINADA",
+    refused: "RECHAZADO"
+  };
+
+  //: A stage's counters, named. The keys are the use cases' own (`parsed`, `packages`,
+  //: `postings`); the label is the panel's.
+  var COUNTS = {
+    packages: "PAQUETES",
+    artifacts: "ARCHIVOS",
+    parsed: "PROCESADOS",
+    quarantined: "EN CUARENTENA",
+    failed: "CON ERROR",
+    conflicted: "EN CONFLICTO",
+    posted: "CONTABILIZADOS",
+    proposed: "PROPUESTOS",
+    skipped: "OMITIDOS",
+    refused: "RECHAZADOS",
+    postings: "ASIENTOS",
+    sheets: "HOJAS",
+    rows: "FILAS",
+    findings: "HALLAZGOS",
+    files: "ARCHIVOS"
+  };
+
+  //: The four transport codes (`contract.py`), in words. A code is a diagnostic, so an
+  //: unknown one is shown as itself — never swallowed, never dressed as a success.
+  var ERRORS = {
+    UNKNOWN_METHOD: "MÉTODO NO DISPONIBLE",
+    INVALID_PARAMS: "PARÁMETROS INVÁLIDOS",
+    OPERATION_FAILED: "ERROR AL PROCESAR",
+    BRIDGE_CLOSED: "COMUNICACIÓN CERRADA"
+  };
+
+  //: §7b's three unmeasurable waits (`Activity`), as the progress line names them.
+  var ACTIVITIES = {
+    "checking-credentials": "REVISANDO CREDENCIALES",
+    "submitting-request": "ENVIANDO SOLICITUD",
+    polling: "CONSULTANDO AL SAT"
+  };
+
   var COPY = {
     loading: "CONSULTANDO...",
     refused: "NO DISPONIBLE",
-    running: "OPERACION EN CURSO",
+    running: "OPERACIÓN EN CURSO",
     noPeriods: "SIN PERIODOS",
-    noRuns: "SIN EJECUCIONES EN ESTA SESION",
+    noRuns: "SIN EJECUCIONES EN ESTA SESIÓN",
     noChecks: "SIN COMPROBACIONES",
-    saved: "GUARDADO PARA ESTA SESION",
+    saved: "GUARDADO PARA ESTA SESIÓN",
     downloads: "PAQUETES",
     documents: "DOCUMENTOS",
     nothing: "\u2014"
@@ -93,11 +186,9 @@
   var bodyNode = document.getElementById("screen-body");
   var footNode = document.getElementById("screen-foot");
   var surface = document.getElementById("design-surface");
-  var caps = {
-    move: document.querySelector(".cap-label.l1"),
-    act: document.querySelector(".cap-label.l2"),
-    back: document.querySelector(".cap-label.l3")
-  };
+  //: The one keycap whose promise changes with the layer: `Enter` selects at the menu
+  //: and runs inside a screen. `Esc` and the arrows read the same everywhere.
+  var actCap = document.querySelector(".cap-label.l2");
 
   //: The open screen, or `null`. Everything the panel draws is read from here.
   var current = null;
@@ -171,6 +262,54 @@
     return Object.prototype.hasOwnProperty.call(FIELD_NAMES, code) ? FIELD_NAMES[code] : String(code).toUpperCase();
   }
 
+  //: A code from a closed table. The fallbacks differ on purpose: a stage or a check is a
+  //: *label* the panel must show, so an unknown one is written as itself; a reason or a
+  //: sentence is something the panel may not invent, so an unknown one yields `null` and
+  //: the caller falls back to its own Spanish wording.
+  function codeText(table, code) {
+    return Object.prototype.hasOwnProperty.call(table, code) ? table[code] : null;
+  }
+
+  function checkText(code) {
+    if (codeText(CHECKS, code) !== null) return CHECKS[code];
+    // `{probe}_unavailable` is the provider's own shape for a failed probe.
+    var suffix = "_unavailable";
+    if (typeof code === "string" && code.length > suffix.length &&
+        code.slice(-suffix.length) === suffix) {
+      var name = codeText(CHECKS, code.slice(0, -suffix.length));
+      if (name !== null) return name + " NO DISPONIBLES";
+    }
+    return String(code).toUpperCase();
+  }
+
+  function detailText(code) {
+    return typeof code === "string" ? codeText(DETAILS, code) : null;
+  }
+
+  function stageText(code) {
+    var name = codeText(STAGES, code);
+    return name !== null ? name : String(code).toUpperCase();
+  }
+
+  function messageText(code) {
+    return typeof code === "string" ? codeText(MESSAGES, code) : null;
+  }
+
+  function activityText(code) {
+    var name = codeText(ACTIVITIES, code);
+    return name !== null ? name : String(code).toUpperCase();
+  }
+
+  function countLabel(code) {
+    var name = codeText(COUNTS, code);
+    return name !== null ? name : String(code).toUpperCase();
+  }
+
+  function errorText(code) {
+    var name = codeText(ERRORS, code);
+    return name !== null ? name : String(code);
+  }
+
   //: The panel's own state, in the DOM: what the specs and the pixel probes read.
   function publish(state) {
     if (!panel) return;
@@ -181,10 +320,10 @@
   // --- opening and closing --------------------------------------------------
 
   function paintCaps(opened) {
-    // The footer keycaps promise what the keys do; inside a screen `Esc` goes back to the
-    // menu instead of closing the window, and `Enter` runs instead of selecting.
-    if (caps.act) caps.act.textContent = opened ? "Ejecutar" : "Seleccionar";
-    if (caps.back) caps.back.textContent = opened ? "Volver" : "Salir";
+    // The footer keycaps promise what the keys do: inside a screen `Enter` runs the
+    // screen's one action, at the menu it selects. `Esc` keeps its single word — it
+    // dismisses the topmost layer, here and everywhere — so it is not repainted.
+    if (actCap) actCap.textContent = opened ? "Ejecutar" : "Seleccionar";
   }
 
   function stopPolling() {
@@ -290,7 +429,7 @@
     if (!current || !bodyNode) return;
     clear(bodyNode);
     if (state === "error") {
-      bodyNode.appendChild(note("ERROR: " + code));
+      bodyNode.appendChild(note("ERROR: " + errorText(code)));
       if (footNode) footNode.textContent = "ESC · VOLVER";
       publish("error");
       return;
@@ -321,8 +460,11 @@
     if (!current.period && periods.length) current.period = periods[current.index] || periods[0];
     bodyNode.appendChild(rule());
     if (view.available !== true) {
-      // The provider's own answer: an unavailable screen is not a hidden one.
-      bodyNode.appendChild(note(COPY.refused + (view.detail ? ": " + view.detail : "")));
+      // The provider's own answer: an unavailable screen is not a hidden one. Its reason
+      // is a code, so the sentence is the panel's — and a code this build does not know
+      // says "no disponible" rather than echoing an identifier at a person.
+      var why = detailText(view.detail);
+      bodyNode.appendChild(note(why === null ? COPY.refused : COPY.refused + ": " + why));
     }
     drawOperation();
   }
@@ -331,7 +473,7 @@
     if (!bodyNode) return;
     if (current.running) {
       bodyNode.appendChild(line("", "ESTADO", COPY.running));
-      if (current.activity) bodyNode.appendChild(line("", "ACTIVIDAD", String(current.activity)));
+      if (current.activity) bodyNode.appendChild(line("", "ACTIVIDAD", activityText(current.activity)));
       if (typeof current.completed === "number" && typeof current.total === "number") {
         bodyNode.appendChild(line("", "AVANCE", current.completed + " DE " + current.total));
       }
@@ -356,15 +498,14 @@
       bodyNode.appendChild(line("", COPY.documents, countText(report.documents)));
     }
     if (report.failed_stage) {
-      bodyNode.appendChild(line("", "ETAPA FALLIDA", String(report.failed_stage)));
+      bodyNode.appendChild(line("", "ETAPA FALLIDA", stageText(report.failed_stage)));
     }
     if (Array.isArray(report.stages) && report.stages.length) {
       bodyNode.appendChild(rule());
       report.stages.forEach(function (stage) {
-        bodyNode.appendChild(
-          line("", String(stage.stage).toUpperCase(), countsText(stage.counts))
-        );
-        if (stage.message) bodyNode.appendChild(note(String(stage.message).toUpperCase()));
+        bodyNode.appendChild(line("", stageText(stage.stage), countsText(stage.counts)));
+        var said = messageText(stage.message);
+        if (said !== null) bodyNode.appendChild(note(said));
       });
     }
     if (Array.isArray(report.outputs) && report.outputs.length) {
@@ -373,16 +514,17 @@
         bodyNode.appendChild(line("", "ARCHIVO", String(name)));
       });
     }
-    if (report.detail) bodyNode.appendChild(note(String(report.detail).toUpperCase()));
+    var detail = detailText(report.detail);
+    if (detail !== null) bodyNode.appendChild(note(detail));
     if (footNode) footNode.textContent = "ENTER · EJECUTAR    ESC · VOLVER";
   }
 
-  //: A stage's counters, in the order the stage wrote them: `parsed=1 quarantined=1`.
+  //: A stage's counters, in the order the stage wrote them: `PAQUETES=1  ARCHIVOS=2`.
   function countsText(counts) {
     if (!counts || typeof counts !== "object") return COPY.nothing;
     return Object.keys(counts)
       .map(function (key) {
-        return key + "=" + counts[key];
+        return countLabel(key) + "=" + counts[key];
       })
       .join("  ");
   }
@@ -403,7 +545,7 @@
       var row = line(
         "[" + (index + 1) + "]",
         periodText(record.period),
-        outcomeText(record.outcome) + " · " + countText(record.documents) + " DOC",
+        outcomeText(record.outcome) + " · " + countText(record.documents) + " " + COPY.documents,
         selected
       );
       row.setAttribute("data-run", String(record.run_id));
@@ -415,7 +557,7 @@
       bodyNode.appendChild(row);
     });
     bodyNode.appendChild(rule());
-    bodyNode.appendChild(note("HISTORIAL DE PROCESOS DE ESTA SESION"));
+    bodyNode.appendChild(note("HISTORIAL DE PROCESOS DE ESTA SESIÓN"));
     if (footNode) footNode.textContent = "ENTER · ABRIR    ESC · VOLVER";
   }
 
@@ -429,7 +571,8 @@
     bodyNode.appendChild(line("", "ESTADO", outcomeText(record.outcome)));
     bodyNode.appendChild(line("", COPY.documents, countText(record.documents)));
     bodyNode.appendChild(line("", COPY.downloads, countText(record.packages)));
-    if (record.detail) bodyNode.appendChild(note(String(record.detail).toUpperCase()));
+    var why = detailText(record.detail);
+    if (why !== null) bodyNode.appendChild(note(why));
     if (footNode) footNode.textContent = "ESC · VOLVER A LA LISTA";
   }
 
@@ -443,16 +586,24 @@
     checks.forEach(function (check) {
       var row = line(
         check.ok ? "\u2713" : "\u2717",
-        String(check.check).toUpperCase(),
-        check.ok ? "OK" : String(check.detail || "FALLO").toUpperCase()
+        checkText(check.check),
+        check.ok ? "OK" : checkDetail(check)
       );
       row.setAttribute("data-check", String(check.check));
       row.setAttribute("data-ok", check.ok ? "true" : "false");
       if (!check.ok) row.classList.add("is-quiet");
       bodyNode.appendChild(row);
     });
-    if (view.detail) bodyNode.appendChild(note(String(view.detail).toUpperCase()));
+    var why = detailText(view.detail);
+    if (why !== null) bodyNode.appendChild(note(why));
     if (footNode) footNode.textContent = "ENTER · REVISAR DE NUEVO    ESC · VOLVER";
+  }
+
+  //: What a failed probe's own detail says, in Spanish; a probe that gave no reason gets
+  //: the panel's word rather than an empty cell.
+  function checkDetail(check) {
+    if (typeof check.detail === "string" && check.detail) return checkText(check.detail);
+    return STATUS.failed;
   }
 
   // --- configuration --------------------------------------------------------
@@ -481,8 +632,15 @@
       });
       input.addEventListener("keydown", function (event) {
         if (event.key === "Escape") {
+          // One keypress, one layer: the field consumes the key so the menu above it
+          // never reads the same `Esc` as its own (app.js drops a handled keypress).
+          if (event.repeat) {
+            event.preventDefault();
+            return;
+          }
           back();
           event.preventDefault();
+          event.stopPropagation();
           return;
         }
         var handled = formKey(event.key);
@@ -587,6 +745,12 @@
       function (outcome) {
         if (!current || current.screen !== screen) return null;
         settle(outcome);
+        // Whatever the screen just did may have changed the application's state (a
+        // contributor onboarded, a configuration saved), so the header is told to read
+        // again. Only an *accepted* action changed anything; a refusal did not.
+        if (outcome && outcome.accepted === true) {
+          document.dispatchEvent(new CustomEvent("sat:state-changed"));
+        }
         return outcome;
       },
       function (error) {

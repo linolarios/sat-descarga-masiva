@@ -240,7 +240,7 @@ class FixedProvider:
     def execute(self, command: AppCommand) -> CommandResult:
         self.calls.append(command)
         if command not in self.state.available_commands:
-            return CommandResult(accepted=False, detail="command not available")
+            return CommandResult(accepted=False, detail="COMANDO NO DISPONIBLE")
         return self.refusal or CommandResult(accepted=True)
 
 

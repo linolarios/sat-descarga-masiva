@@ -356,7 +356,7 @@ def test_the_state_round_trips_as_plain_json(handle: DevServerHandle) -> None:
 
     result = envelope["result"]
     assert result["ready"] is True
-    assert result["client"] == {"name": "ACME SA DE CV", "rfc": None}
+    assert result["client"] == {"name": "ACME SA DE CV", "rfc": None, "source": "profile"}
     assert result["commands"] == [
         "download_from_sat",
         "process_period",

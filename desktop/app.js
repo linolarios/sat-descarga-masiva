@@ -1,10 +1,12 @@
 // M6-DESKTOP-P0 — surface scaling + pointer model (presentation only).
 //
-// P1.1 adds the rest of the pointer: the mouse, the boot focus, and an `Esc` that does
-// what the footer promises. Everything here is *input*; no module in this file knows a
-// command, a bridge method or a status message — it moves a selection and dispatches
-// `menu:activate`, exactly as P0 shipped, so keyboard and mouse reach the application
-// through one event and one path.
+// P1.1 adds the rest of the pointer: the mouse, the boot focus, and `Esc` as "dismiss the
+// topmost layer" — a screen panel closes, a record detail goes back to its list, and at
+// the menu there is nothing left to dismiss, so the key only returns the focus. Leaving
+// the application is the `S` row and nothing else (M6-DESKTOP-UI.1). Everything here is
+// *input*; no module in this file knows a command, a bridge method or a status message —
+// it moves a selection and dispatches `menu:activate`, exactly as P0 shipped, so keyboard
+// and mouse reach the application through one event and one path.
 (function () {
   "use strict";
 
@@ -54,11 +56,18 @@
   }
 
   function activate() {
-    // The single activation event. Keyboard, mouse and `Esc` all arrive here.
+    // The single activation event. Keyboard, mouse and the click delegation all arrive
+    // here; `Esc` deliberately does not — it dismisses a layer, it does not activate one.
     document.dispatchEvent(new CustomEvent("menu:activate", { detail: { key: keyOf(current) } }));
   }
 
   document.addEventListener("keydown", function (e) {
+    // A layer that already used this keypress owns it. `Esc` typed into a form field is
+    // consumed there (`preventDefault`) to close the panel, and without this guard the
+    // *same* keypress would bubble on to the menu, find no panel left to close and be
+    // read as the menu's own `Esc` — which used to leave the application. One keypress,
+    // one layer, always.
+    if (e.defaultPrevented) return;
     var k = e.key;
     // A screen owns the keyboard while it is open: it may use the key (moving a
     // selection, running, typing) or swallow it, but the menu behind a panel never acts
@@ -80,13 +89,11 @@
       return;
     }
     if (k === "Escape") {
-      // The footer reads `Esc · Salir`, so Esc does what `S` does: move to the exit row
-      // and request it. `S` carries no command — the adapter answers `exit` and the
-      // window closes through the same shutdown handshake as before.
-      var exit = rows.findIndex(function (row) { return row.getAttribute("data-key") === "S"; });
-      if (exit >= 0) select(exit);
-      if (!e.repeat) activate();
-      e.preventDefault();
+      // Nothing is open above the menu, so there is no layer left to dismiss: the key
+      // returns the keyboard to the menu and stops there. Closing the window is an
+      // explicit action — the `S` row, by key or by click — and never a side effect of
+      // pressing `Esc` one time too many.
+      if (surface && typeof surface.focus === "function") surface.focus();
       return;
     }
     var upper = (k || "").toUpperCase();

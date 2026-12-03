@@ -109,10 +109,18 @@ def test_the_page_boots_over_the_http_transport(server: Any) -> None:
 
 
 def test_the_p0_appearance_is_unchanged(server: Any, tmp_path: Path) -> None:
+    import os
+
     rendered = tmp_path / "rendered.png"
     # The frame is only taken once the boot has settled: P1.1 paints a checking skeleton
     # ahead of the state, and `capture` refuses to shoot before `ready`.
     capture(_url(server), rendered, expect='data-sat-bridge="ready"')
+
+    # A *deliberate* copy change is pinned explicitly (`SAT_UPDATE_REFERENCES=1`), exactly
+    # as the per-state references in `test_desktop_browser_states.py` are; an ordinary run
+    # has no way to accept a drift. The thresholds are never relaxed.
+    if os.environ.get("SAT_UPDATE_REFERENCES") == "1":
+        _CANDIDATE.write_bytes(rendered.read_bytes())
 
     mae, hard, size = compare(_CANDIDATE, rendered)
 

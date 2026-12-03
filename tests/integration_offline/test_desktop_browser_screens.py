@@ -230,8 +230,12 @@ def test_a_process_run_reports_the_stages_and_lands_in_history(tmp_path: Path) -
     body = seen.get("body", "")
     assert "COMPLETADA" in body
     assert "DOCUMENTOS" in body
-    assert "parsed=1" in body
-    assert "quarantined=1" in body
+    assert "PROCESADOS=1" in body
+    assert "EN CUARENTENA=1" in body
+    for stage in ("REGISTRO", "INGESTA", "FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
+        assert stage in body, stage
+    for identifier in ("parsed=", "quarantined=", "onboarding", "ingestion"):
+        assert identifier not in body, f"{identifier} is an internal identifier"
     # The run the screen listed is the run the orchestrator persisted.
     assert seen.get("run") == "process-2026-11"
     assert provider.runs.get("process-2026-11") is not None
@@ -288,7 +292,7 @@ def test_history_is_empty_before_any_run_and_says_so(tmp_path: Path) -> None:
     with serving(tmp_path) as (handle, _provider_, _gateway):
         seen = recorded(handle, "history-empty", _HISTORY_EMPTY)
 
-    assert "SIN EJECUCIONES EN ESTA SESION" in seen.get("empty", "")
+    assert "SIN EJECUCIONES EN ESTA SESIÓN" in seen.get("empty", "")
     assert seen.get("runs") == "0"
 
 
@@ -321,7 +325,7 @@ def test_escape_returns_to_the_menu_and_keeps_the_selection(tmp_path: Path) -> N
 
     assert seen.get("open") == "false"
     assert seen.get("selected") == "D", "the menu remembers where the person was"
-    assert seen.get("caps") == "Salir"
+    assert seen.get("caps") == "Volver"
     assert seen.get("focused") == "design-surface", "the keyboard goes back to the menu"
 
 
@@ -410,7 +414,8 @@ def test_a_failed_run_is_drawn_as_a_failure_with_its_stage(tmp_path: Path) -> No
     assert gateway.authentications == 0, "the process flow never touches the SAT"
     assert "FALLO" in body
     assert "ETAPA FALLIDA" in body
-    assert "ingestion" in body
+    assert "INGESTA" in body, "the failed stage is named in Spanish"
+    assert "ingestion" not in body, "an internal stage identifier never reaches a person"
 
 
 _REFUSED = """
@@ -435,5 +440,6 @@ def test_a_screen_without_its_inputs_says_so_and_does_not_run(tmp_path: Path) ->
 
     body = seen.get("body", "")
     assert "NO DISPONIBLE" in body
-    assert "assets_unavailable" in body
+    assert "RECURSOS NO DISPONIBLES" in body, "the provider's code, in Spanish"
+    assert "assets_unavailable" not in body, "the code itself is not the message"
     assert "FALLO" not in body, "nothing ran, so nothing failed"

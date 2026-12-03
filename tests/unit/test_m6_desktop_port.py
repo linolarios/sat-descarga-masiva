@@ -40,10 +40,15 @@ _EXPECTED_NAMES = {
     "AppCommand",
     "AppState",
     "AppStateProvider",
+    "AuthenticationObserver",
+    "ClientSource",
     "ClientSummary",
     "CommandResult",
     "CredentialReadiness",
+    "CredentialState",
     "CredentialSummary",
+    "PersistenceScope",
+    "SatAuthentication",
 }
 
 #: Words that would mean a presentation concern leaked into the application.
@@ -73,7 +78,7 @@ def _state(**overrides: object) -> port.AppState:
         "ready": True,
         "detail": None,
         "client": port.ClientSummary(name="ACME SA DE CV"),
-        "credentials": port.CredentialSummary(readiness=port.CredentialReadiness.READY),
+        "credentials": port.CredentialSummary(state=port.CredentialState.CONFIGURED),
         "available_commands": (port.AppCommand.DOWNLOAD,),
     }
     values.update(overrides)
@@ -150,16 +155,57 @@ def test_the_state_fields_are_the_agreed_ones() -> None:
         "client",
         "credentials",
         "available_commands",
+        "persistence",
     ]
-    assert [field.name for field in dataclasses.fields(port.ClientSummary)] == ["name", "rfc"]
+    assert [field.name for field in dataclasses.fields(port.ClientSummary)] == [
+        "name",
+        "rfc",
+        "source",
+    ]
     assert [field.name for field in dataclasses.fields(port.CredentialSummary)] == [
-        "readiness",
+        "state",
+        "authentication",
+        "expires_on",
         "detail",
     ]
     assert [field.name for field in dataclasses.fields(port.CommandResult)] == [
         "accepted",
         "detail",
     ]
+
+
+def test_the_credential_vocabulary_separates_the_material_from_the_session() -> None:
+    """Four facts a surface must never be able to collapse into one "ready" (§7)."""
+    assert [state.value for state in port.CredentialState] == [
+        "not_configured",
+        "configured",
+        "certificate_expired",
+        "certificate_not_yet_valid",
+        "certificate_unavailable",
+        "certificate_mismatch",
+        "access_error",
+        "unknown",
+    ]
+    assert [authentication.value for authentication in port.SatAuthentication] == [
+        "not_attempted",
+        "verified",
+        "failed",
+    ]
+    assert [source.value for source in port.ClientSource] == ["profile", "certificate"]
+    assert [scope.value for scope in port.PersistenceScope] == ["session", "persisted"]
+
+
+def test_readiness_is_derived_and_only_a_real_authentication_makes_it_ready() -> None:
+    configured = port.CredentialSummary(state=port.CredentialState.CONFIGURED)
+    verified = port.CredentialSummary(
+        state=port.CredentialState.CONFIGURED,
+        authentication=port.SatAuthentication.VERIFIED,
+    )
+    expired = port.CredentialSummary(state=port.CredentialState.CERTIFICATE_EXPIRED)
+
+    assert configured.readiness is port.CredentialReadiness.UNKNOWN
+    assert verified.readiness is port.CredentialReadiness.READY
+    assert expired.readiness is port.CredentialReadiness.NOT_READY
 
 
 def test_a_client_without_an_rfc_says_none_rather_than_empty() -> None:

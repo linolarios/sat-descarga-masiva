@@ -1,20 +1,23 @@
-// M6-DESKTOP-P1.1 — the wire state, drawn. The only module that turns an application
+// M6-DESKTOP-P2 — the wire state, drawn. The only module that turns an application
 // fact into something a person reads.
 //
-// Three rules keep it honest:
+// Four rules keep it honest:
 //
-// - **The markup is the happy path.** Every value written here is byte-identical to the
-//   literal `index.html` already carries, so a ready demo repaints the P0 design and the
-//   pixel gate stays at zero. A write is skipped when it would not change the node.
-// - **Doubt is drawn as doubt.** A state that cannot be read, a credential state that is
-//   not one of the three, a client that is not an object: none of them may produce a
-//   check mark or `SISTEMA LISTO`. The pessimistic branch is the default.
+// - **The markup is the happy path.** A *verified* credential paints exactly the
+//   literals `index.html` carries (`LISTA`, `✓`, `SISTEMA LISTO`), so the approved
+//   design is repainted unchanged and the pixel gate stays meaningful.
+// - **Doubt is drawn as doubt.** A state that cannot be read, a credential state that
+//   is not one of the known ones, a client that is not an object: none of them may
+//   produce a check mark or `SISTEMA LISTO`. The pessimistic branch is the default.
+// - **Four facts, never one verdict.** The strip shows the *credential* (a certificate
+//   in force, expired, absent) and the status line says what that means for the day's
+//   work — including that SAT has not been asked yet. A certificate is not a session,
+//   so a check mark means "SAT authenticated this" and nothing weaker.
 // - **No policy.** Which commands are available is the caller's answer (`available`);
 //   this module only reflects it. It knows no menu key, no command and no bridge.
 //
-// `detail` is shown only where the port defines it as presentation-safe: the system
-// line. The credential's own detail and the client's RFC are deliberately not drawn —
-// the strip has no room for them and a status line is not an audit log.
+// Copy is Spanish and lives here because copy is the presentation layer's business
+// (§7b); the wire carries facts plus the short codes that name a reason.
 (function () {
   "use strict";
 
@@ -23,14 +26,49 @@
   var NOT_READY = "SISTEMA NO LISTO";
   var CHECKING = "VERIFICANDO SISTEMA";
   var DISCONNECTED = "SIN CONEXI\u00d3N";
-  var NO_CLIENT = "SIN CLIENTE";
+  var NO_CLIENT = "SIN CONTRIBUYENTE";
+  var CHECK = "\u2713";
 
-  //: `readiness` → what the strip shows. `unknown` is a dash on purpose: "we have not
-  //: looked" is neither a check nor a cross, and a surface that guessed would lie.
+  //: `credentials.state` → what the FIEL field shows. `long` shrinks the type the way
+  //: the design already does for a multi-word status (`.is-not-ready`), so a real state
+  //: still fits the strip; `say` is the sentence the status line carries, and doubles as
+  //: the field's tooltip.
   var CREDENTIALS = {
-    ready: { value: "LISTA", check: "\u2713" },
-    not_ready: { value: "NO LISTA", check: "\u2717" },
-    unknown: { value: NOTHING, check: NOTHING }
+    not_configured: { value: "NO CONFIGURADA", long: true, say: "FIEL NO CONFIGURADA" },
+    configured: { value: "VIGENTE", long: false, say: null },
+    certificate_expired: { value: "VENCIDO", long: true, say: "CERTIFICADO VENCIDO" },
+    certificate_not_yet_valid: {
+      value: "NO VIGENTE",
+      long: true,
+      say: "CERTIFICADO A\u00daN NO VIGENTE"
+    },
+    certificate_unavailable: {
+      value: "ILEGIBLE",
+      long: true,
+      say: "CERTIFICADO NO DISPONIBLE"
+    },
+    certificate_mismatch: {
+      value: "OTRO RFC",
+      long: true,
+      say: "FIEL DE OTRO CONTRIBUYENTE"
+    },
+    access_error: { value: "SIN ACCESO", long: true, say: "FIEL NO DISPONIBLE" },
+    unknown: { value: NOTHING, long: false, say: "ESTADO DE FIEL DESCONOCIDO" }
+  };
+
+  //: What a credential *in force* still does not say: whether SAT ever accepted it.
+  var AUTHENTICATION = {
+    verified: null,
+    failed: "AUTENTICACI\u00d3N SAT RECHAZADA",
+    not_attempted: "SIN VALIDAR AUTENTICACI\u00d3N SAT"
+  };
+
+  //: The provider's reason codes, in words. A code this build does not know is drawn as
+  //: itself — never swallowed, and never turned into a healthy sentence.
+  var REASONS = {
+    no_taxpayer: "SIN CONTRIBUYENTE SELECCIONADO",
+    ambiguous_taxpayer: "VARIOS CONTRIBUYENTES: ELIGE UNO",
+    state_unavailable: "ESTADO NO DISPONIBLE"
   };
 
   var statusLine = document.querySelector(".status-label");
@@ -47,6 +85,12 @@
     if (node && node.textContent !== value) node.textContent = value;
   }
 
+  function title(node, value) {
+    if (!node) return;
+    if (value === null) node.removeAttribute("title");
+    else if (node.getAttribute("title") !== value) node.setAttribute("title", value);
+  }
+
   function words(value) {
     return typeof value === "string" && value.trim() ? value.trim() : null;
   }
@@ -55,33 +99,73 @@
     return Boolean(value) && typeof value === "object";
   }
 
+  function known(table, key) {
+    return Object.prototype.hasOwnProperty.call(table, key);
+  }
+
   function credentialOf(state) {
     var credentials = plain(state) ? state.credentials : null;
-    var readiness = plain(credentials) ? credentials.readiness : null;
-    var known = Object.prototype.hasOwnProperty.call(CREDENTIALS, readiness);
-    return known ? CREDENTIALS[readiness] : CREDENTIALS.unknown;
+    var name = plain(credentials) ? credentials.state : null;
+    return known(CREDENTIALS, name) ? CREDENTIALS[name] : CREDENTIALS.unknown;
   }
 
+  function authenticationOf(state) {
+    var credentials = plain(state) ? state.credentials : null;
+    var name = plain(credentials) ? credentials.authentication : null;
+    return known(AUTHENTICATION, name) ? name : "not_attempted";
+  }
+
+  function reasonOf(value) {
+    var code = words(value);
+    if (code === null) return null;
+    return known(REASONS, code) ? REASONS[code] : code;
+  }
+
+  //: The taxpayer: the registered name when the CSF gave one, the RFC when that is all
+  //: the installation knows, and an explicit "nobody" when there is neither.
   function clientOf(state) {
     var client = plain(state) ? state.client : null;
-    if (!plain(client)) return NO_CLIENT;
-    return words(client.name) || NO_CLIENT;
+    if (!plain(client)) return { text: NO_CLIENT, title: null };
+    var name = words(client.name);
+    var rfc = words(client.rfc);
+    if (name && rfc) {
+      return { text: name + " \u00b7 " + rfc, title: name + " \u2014 RFC " + rfc };
+    }
+    if (name) return { text: name, title: name + " \u2014 sin RFC configurado" };
+    if (rfc) return { text: "RFC " + rfc, title: "nombre del contribuyente no disponible" };
+    return { text: NO_CLIENT, title: null };
   }
 
-  //: `ready` is the only truth here: a `detail` may explain a refusal, never turn one
-  //: into a success, and an unreadable state is not evidence of readiness.
+  //: `detail` is the provider's reason, and it wins while it is present: a surface may
+  //: explain a refusal but never turn one into a success. Otherwise the sentence is
+  //: derived from the facts, in the order of what a person must fix first.
   function statusOf(state) {
     if (!plain(state)) return DISCONNECTED;
-    if (state.ready !== true) return words(state.detail) || NOT_READY;
-    return words(state.detail) || READY;
+    if (state.ready !== true) return reasonOf(state.detail) || words(state.detail) || NOT_READY;
+    var reason = reasonOf(state.detail);
+    if (reason) return reason;
+
+    var client = plain(state) ? state.client : null;
+    if (!plain(client)) return REASONS.no_taxpayer;
+    if (!words(client.name)) return "CONFIGURACI\u00d3N INCOMPLETA";
+
+    var credential = credentialOf(state);
+    if (credential.say) return credential.say;
+    var authentication = authenticationOf(state);
+    if (authentication === "verified") return READY;
+    return AUTHENTICATION[authentication] || AUTHENTICATION.not_attempted;
   }
 
-  function paintCredentials(credential) {
-    text(fielValue, credential.value);
-    text(fielCheck, credential.check);
-    if (fielValue) {
-      fielValue.classList.toggle("is-not-ready", credential === CREDENTIALS.not_ready);
-    }
+  function paintCredentials(state) {
+    var credential = credentialOf(state);
+    var verified =
+      credential === CREDENTIALS.configured && authenticationOf(state) === "verified";
+    text(fielValue, verified ? "LISTA" : credential.value);
+    // A check mark is a claim about SAT, so it is drawn only when SAT answered: the
+    // dash for "not looked at" and nothing at all for "looked at, and it is not that".
+    text(fielCheck, verified ? CHECK : credential === CREDENTIALS.unknown ? NOTHING : "");
+    title(fielValue, verified ? "AUTENTICACI\u00d3N SAT VERIFICADA" : credential.say);
+    if (fielValue) fielValue.classList.toggle("is-not-ready", credential.long);
   }
 
   function paintAvailability(available) {
@@ -93,11 +177,12 @@
     });
   }
 
-  function paint(label, client, credential, available) {
+  function paint(label, client, state, available) {
     resting = label;
     text(statusLine, label);
-    text(clientLine, client);
-    paintCredentials(credential);
+    text(clientLine, client.text);
+    title(clientLine, client.title);
+    paintCredentials(state);
     paintAvailability(available);
   }
 
@@ -105,19 +190,23 @@
     return true;
   }
 
+  //: Nothing is known, and nothing is claimed: the same shape the port uses for an
+  //: unread state, so `checking` and `disconnected` need no second code path.
+  var NOTHING_KNOWN = { credentials: { state: "unknown", authentication: "not_attempted" } };
+
   function render(state, available) {
-    paint(statusOf(state), clientOf(state), credentialOf(state), available || anything);
+    paint(statusOf(state), clientOf(state), state, available || anything);
   }
 
   //: Nothing is known yet, and saying so is the point: a window must never show
   //: `SISTEMA LISTO` / `LISTA` for the moment before the first answer arrives.
   function checking(available) {
-    paint(CHECKING, NOTHING, CREDENTIALS.unknown, available || anything);
+    paint(CHECKING, { text: NOTHING, title: null }, NOTHING_KNOWN, available || anything);
   }
 
   //: The bridge never answered. Nothing on this surface is known to be true.
   function disconnected(available) {
-    paint(DISCONNECTED, NO_CLIENT, CREDENTIALS.unknown, available || anything);
+    paint(DISCONNECTED, { text: NO_CLIENT, title: null }, NOTHING_KNOWN, available || anything);
   }
 
   //: A transient message on the existing status line. The resting label is remembered
