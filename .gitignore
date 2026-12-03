@@ -24,3 +24,4 @@ dist/
 htmlcov/
 .idea/
 sat-descarga-masiva/
+!src/sat_descarga_masiva/composition/demo_assets/paquete.zi
