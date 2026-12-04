@@ -8,10 +8,13 @@ concurrency:
   cancel-in-progress: true
 env:
   PYTHONUNBUFFERED: "1"
-  # The application writes `configuracion.conf` to the platform's config directory unless it is
-  # told otherwise. Pinning it to the runner's temp directory keeps every job hermetic: no job
-  # can pick up a developer's settings, and no job can leave any behind.
-  SAT_DESCARGA_INSTALL_DIR: ${{ runner.temp }}/sat-descarga-install
+  # `configuracion.conf` goes to the platform's config directory unless this names another one, so
+  # it names a scratch directory: no job can pick up a developer's settings, and no job leaves any.
+  # It is a **literal**, not `${{ runner.temp }}`: a workflow-level `env` may not reference the
+  # job-scoped `runner` context, and a value that cannot be evaluated makes the whole file fail to
+  # load ("Unrecognized named-value: 'runner'"). Isolation does not depend on the expression —
+  # every job runs in its own fresh `ubuntu-latest` VM, so this path is per-job either way.
+  SAT_DESCARGA_INSTALL_DIR: /tmp/sat-descarga-install
 jobs:
   check:
     name: check (python ${{ matrix.python-version }})
