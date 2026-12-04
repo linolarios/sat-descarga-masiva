@@ -60,6 +60,22 @@ def launch_directories() -> set[Path]:
 
 
 @pytest.fixture(autouse=True)
+def installation_directory_is_hermetic(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """No test may write into the real user's configuration directory.
+
+    ``configuracion.conf`` lives in the *installation* directory (``composition.desktop``),
+    which defaults to ``~/.config/sat-descarga``. A launch built in a test would therefore
+    read — and, on a save, write — the developer's own configuration, which is both a side
+    effect and a source of flakiness. Every test gets its own, set before any listener runs.
+    """
+    monkeypatch.setenv(
+        "SAT_DESCARGA_INSTALL_DIR", str(tmp_path_factory.mktemp("instalacion-config"))
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_launch_directory_survives_a_test() -> Iterator[None]:
     """A launch's workspace is the owner's to remove, and a test is a launch.
 

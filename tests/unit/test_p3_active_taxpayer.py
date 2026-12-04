@@ -51,6 +51,7 @@ from sat_descarga_masiva.infrastructure.persistence.memory import (
     InMemoryContributorProfileRepository,
 )
 from sat_descarga_masiva.infrastructure.runtime import SystemClock
+from support.installation import build_installation
 
 #: The taxpayer the committed demo package belongs to (``DemoAssets.client_rfc``).
 CLIENT_A = "AAA010101AAA"
@@ -70,11 +71,16 @@ FORM = {"carpeta_descargas": "descargas"}
 
 
 def _installation(tmp_path: Path, *clients: str) -> Path:
-    """A data root holding the folders a person created, as §7 says they do."""
+    """A data root holding the folders a person created, as §7 says they do.
+
+    Each folder is a *complete* installation — its constancia, its own evidence and its own
+    chart — because ``[P]`` refuses a taxpayer that lacks any of the three, and a test of
+    "which taxpayer is active" must not fail for a reason that is not about selection.
+    """
     root = tmp_path / "instalacion"
     root.mkdir(exist_ok=True)
     for name in clients:
-        (root / name / "identidad").mkdir(parents=True, exist_ok=True)
+        build_installation(root, name)
     return root
 
 
@@ -216,8 +222,10 @@ def test_two_clients_without_a_selection_select_nobody(tmp_path: Path) -> None:
     provider = _launch(tmp_path, root)
     try:
         assert provider.settings.values()["cliente"] == DEMO_CLIENT
-        assert provider.query(ScreenName.DOWNLOAD).detail == "no_taxpayer"
-        assert provider.query(ScreenName.PROCESS).detail == "no_taxpayer"
+        # Two taxpayers and no selection is *ambiguous*, not "none": the answer names the
+        # state a person can fix (choose one), and the header says the same word.
+        assert provider.query(ScreenName.DOWNLOAD).detail == "ambiguous_taxpayer"
+        assert provider.query(ScreenName.PROCESS).detail == "ambiguous_taxpayer"
     finally:
         provider.close()
 
@@ -278,13 +286,19 @@ def test_the_configuration_offers_exactly_the_installed_clients(tmp_path: Path) 
 
 
 def test_a_session_launch_offers_no_choice_and_keeps_its_client(tmp_path: Path) -> None:
-    """No installation, no folders: the session client is who the screens act for."""
+    """No installation, no folders: the session client is who the screens act for.
+
+    Processing is *not* offered here, and that is the honest answer: the session client has
+    no folder of its own, so it has no constancia and no evidence to read. Downloading is
+    still available — it is the operation that would create that evidence.
+    """
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
     provider = build_screen_provider(workdir=tmp_path / "source", gateway=gateway)
     try:
         fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
         assert fields["cliente"].options == ()
-        assert provider.query(ScreenName.PROCESS).available is True
+        process = provider.query(ScreenName.PROCESS)
+        assert (process.available, process.detail) == (False, "csf_unavailable")
 
         _download(provider)
 
@@ -320,7 +334,7 @@ def test_the_store_refuses_a_client_the_installation_does_not_hold(tmp_path: Pat
     errors = store.save({"cliente": NEITHER, **FORM})
 
     assert [(error.field, error.reason) for error in errors] == [("cliente", "unknown_client")]
-    assert store.values()["cliente"] != NEITHER
+    assert store.view().fields[0].field != "cliente"  # the form is a view, not a dump
 
 
 def test_a_selection_whose_folder_is_gone_selects_nobody(tmp_path: Path) -> None:
@@ -333,7 +347,7 @@ def test_a_selection_whose_folder_is_gone_selects_nobody(tmp_path: Path) -> None
 
         shutil.rmtree(root / CLIENT_A)
 
-        assert provider.query(ScreenName.DOWNLOAD).detail == "no_taxpayer"
+        assert provider.query(ScreenName.DOWNLOAD).detail == "ambiguous_taxpayer"
     finally:
         provider.close()
 
@@ -368,8 +382,9 @@ def test_a_saved_selection_no_folder_answers_to_is_dropped_on_load(tmp_path: Pat
 
     provider = _launch(tmp_path, root, settings_path=settings)
     try:
-        assert provider.settings.values()["cliente"] != NEITHER
-        assert provider.query(ScreenName.DOWNLOAD).detail == "no_taxpayer"
+        fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
+        assert fields["cliente"].value == "", "the form drops a name no folder answers to"
+        assert provider.query(ScreenName.DOWNLOAD).detail == "ambiguous_taxpayer"
     finally:
         provider.close()
 
@@ -419,18 +434,21 @@ def test_a_run_of_another_taxpayer_cannot_be_opened_by_id(tmp_path: Path) -> Non
 # --- the operations a taxpayer gates ----------------------------------------
 
 
-def test_process_refuses_a_taxpayer_the_committed_package_does_not_belong_to(
-    tmp_path: Path,
-) -> None:
-    """The demo package is one taxpayer's evidence; Process says so instead of pretending."""
-    root = _installation(tmp_path, CLIENT_B)
-    provider = _launch(tmp_path, root)
+def test_process_refuses_a_taxpayer_that_has_no_evidence_of_its_own(tmp_path: Path) -> None:
+    """Evidence is per taxpayer: a folder with no package is refused, not filled with another's."""
+    root = tmp_path / "instalacion"
+    root.mkdir()
+    build_installation(root, CLIENT_A)
+    build_installation(root, CLIENT_B, evidence=False)
+    settings = tmp_path / "configuracion.conf"
+    settings.write_text(f"cliente={CLIENT_B}\n", encoding="utf-8")
+    provider = _launch(tmp_path, root, settings_path=settings)
     try:
         view = provider.query(ScreenName.PROCESS)
         outcome = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
 
-        assert (view.available, view.detail) == (False, "assets_unavailable")
-        assert (outcome.accepted, outcome.detail) == (False, "assets_unavailable")
+        assert (view.available, view.detail) == (False, "no_evidence")
+        assert (outcome.accepted, outcome.detail) == (False, "no_evidence")
         assert provider.runs.for_client(Rfc(CLIENT_B)) == (), "a refusal writes nothing"
     finally:
         provider.close()
@@ -444,8 +462,8 @@ def test_without_a_taxpayer_nothing_is_sent_and_nothing_is_written(tmp_path: Pat
         download = provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
         process = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
 
-        assert (download.accepted, download.detail) == (False, "no_taxpayer")
-        assert (process.accepted, process.detail) == (False, "no_taxpayer")
+        assert (download.accepted, download.detail) == (False, "ambiguous_taxpayer")
+        assert (process.accepted, process.detail) == (False, "ambiguous_taxpayer")
         assert gateway.authentications == 0, "no request leaves this machine"
         assert gateway.requests_seen == []
         assert gateway.submissions == 0
@@ -474,7 +492,7 @@ def test_the_field_shows_the_saved_choice_and_never_a_stale_one(tmp_path: Path) 
 
         fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
         assert (fields["cliente"].value, fields["cliente"].options) == ("", (CLIENT_B, CLIENT_C))
-        assert provider.query(ScreenName.DOWNLOAD).detail == "no_taxpayer"
+        assert provider.query(ScreenName.DOWNLOAD).detail == "ambiguous_taxpayer"
     finally:
         provider.close()
 
@@ -520,6 +538,8 @@ def test_a_lone_remaining_client_is_the_one_selected(tmp_path: Path) -> None:
         shutil.rmtree(root / CLIENT_A)
 
         assert provider.query(ScreenName.DOWNLOAD).available is True
-        assert provider.query(ScreenName.PROCESS).detail == "assets_unavailable"
+        assert provider.query(ScreenName.PROCESS).available is True, (
+            "the remaining client is a complete installation of its own"
+        )
     finally:
         provider.close()

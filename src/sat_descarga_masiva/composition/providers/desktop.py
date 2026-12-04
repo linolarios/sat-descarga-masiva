@@ -51,13 +51,19 @@ import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Final, cast
+from typing import Final
 
 from sat_descarga_masiva.application.policies.backoff import ExponentialBackoff, PollingPolicy
 from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
+from sat_descarga_masiva.application.ports.accounting import AccountMapping, MappingProvider
+from sat_descarga_masiva.application.ports.desktop_dialogs import (
+    DirectoryChoice,
+    DirectoryChooser,
+    NoDirectoryChooser,
+)
 from sat_descarga_masiva.application.ports.desktop_progress import (
     OperationReport,
     ProgressSnapshot,
@@ -119,9 +125,13 @@ from sat_descarga_masiva.application.use_cases.process_documents import (
 )
 from sat_descarga_masiva.application.use_cases.process_documents import ProcessDocumentsUseCase
 from sat_descarga_masiva.composition import demo_assets
-from sat_descarga_masiva.composition.demo_assets import DemoAssets
 from sat_descarga_masiva.composition.demo_mapping import DemoMappingProvider
-from sat_descarga_masiva.composition.providers.app_state import NO_TAXPAYER
+from sat_descarga_masiva.composition.taxpayer_context import (
+    NO_TAXPAYER,
+    TaxpayerContext,
+    Unavailable,
+    resolve_taxpayer,
+)
 from sat_descarga_masiva.contabilidad.roles import AccountRole
 from sat_descarga_masiva.contabilidad.rules.posting import SUPPORTED_RULES
 from sat_descarga_masiva.contabilidad.validator import PostingEligibilityValidator
@@ -144,6 +154,7 @@ from sat_descarga_masiva.domain.errors import (
 )
 from sat_descarga_masiva.domain.model.credentials import SigningIdentity
 from sat_descarga_masiva.domain.model.ledger import JobStatus
+from sat_descarga_masiva.domain.model.manifest import Manifest, build_manifest
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, process_run_id
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
@@ -152,19 +163,20 @@ from sat_descarga_masiva.domain.model.results import (
     SubmitResult,
     VerificationResult,
 )
-from sat_descarga_masiva.domain.model.source import sha256_hex
+from sat_descarga_masiva.domain.model.source import ExtractedXml, sha256_hex
 from sat_descarga_masiva.domain.model.token import AccessToken
 from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId, RequestId, Rfc
 from sat_descarga_masiva.export.workbook import workbook_file_name
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
 from sat_descarga_masiva.fiscal.projection import project_document
-from sat_descarga_masiva.infrastructure.client_layout import known_clients, select_client
+from sat_descarga_masiva.infrastructure.client_layout import client_paths, known_clients
 from sat_descarga_masiva.infrastructure.csf.pdf_parser import PdfCsfParser
 from sat_descarga_masiva.infrastructure.export.xlsx_workbook import OpenpyxlWorkbookWriter
 from sat_descarga_masiva.infrastructure.fiscal.satcfdi_fiscal_parser import SatcfdiFiscalParser
 from sat_descarga_masiva.infrastructure.fiscal.satcfdi_signature_verifier import (
     SatcfdiSignatureVerifier,
 )
+from sat_descarga_masiva.infrastructure.mapping.yaml_mapping import YamlMappingProvider
 from sat_descarga_masiva.infrastructure.output.filesystem_output import FilesystemOutputSink
 from sat_descarga_masiva.infrastructure.persistence.memory import (
     InMemoryContributorProfileRepository,
@@ -232,6 +244,11 @@ class ScriptedCredentialSource:
     a test identity satisfies the same ``SigningIdentity`` protocol a FIEL does. Nothing
     secret is stored here — ``cer_base64`` is a placeholder and ``sign`` returns a
     constant — which is what makes B5 easy to hold on the screens that read this.
+
+    The identity it answers with names **the taxpayer it was asked about**, not the client
+    this launch happens to be built for: a scripted source that always returned one RFC would
+    sign B's request with A's identity, and every downstream fact (the request's
+    ``rfc_solicitante``, the run's ``client_rfc``) would then disagree with the signature.
     """
 
     def __init__(self, rfc: str = DEMO_RFC) -> None:
@@ -240,7 +257,7 @@ class ScriptedCredentialSource:
 
     def resolve(self, client: str) -> SigningIdentity:
         self.resolved += 1
-        return _Identity(self._rfc)
+        return _Identity(client.strip() or self._rfc)
 
     def can_resolve(self, client: str) -> bool:
         """The readiness probe: can this source answer at all? No key is read."""
@@ -335,8 +352,15 @@ class ScriptedSatGateway:
         )
 
     def download(self, package_id: PackageId, rfc: Rfc, token: AccessToken) -> Package:
+        """One downloaded package: this build's synthetic, extractable ZIP (§6's evidence).
+
+        Synthetic, and *real bytes*: the scripted gateway stands in for the SAT network, so it
+        has to answer with something the raw store and the extractor can actually judge —
+        a placeholder string would make every scripted download retain nothing, and ``[D]``
+        followed by ``[P]`` is precisely the workflow these screens exist to support.
+        """
         self.downloaded.append(package_id)
-        return Package(package_id, b"<cfdi:Comprobante/>")
+        return Package(package_id, demo_assets.package_bytes())
 
 
 class InMemoryRequestRepository:
@@ -519,7 +543,14 @@ class SettingsStore:
     directory so offline mode writes into a temporary one (the filesystem boundary) and
     nothing reaches a user's real configuration.
 
-    Three properties the screen's honesty depends on:
+    **The store never lives inside the data root it names.** ``carpeta_datos`` is where the
+    taxpayer folders, the database and the reports go; the file that *records* that choice
+    must be findable before the choice is known, so composition hands this store the
+    installation's own file (``composition/desktop.py``'s ``installation_directory``) and
+    the data root is a *value* here, never a location. A store placed under the root it
+    names could never be read by a launch that did not already know the root.
+
+    Four properties the screen's honesty depends on:
 
     - **Durability is what the store has, not what the screen wishes.** A store built with
       a path reads that file at construction and says ``saved`` when it saves; a store with
@@ -536,17 +567,29 @@ class SettingsStore:
       folders this installation holds — the field accepts only a name that is one of
       them, so a saved value always names a folder this application can act for, and a
       stale one is refused with ``unknown_client`` instead of being kept as a hope.
+
+    Two fields are **read-only**, and each for its own reason: ``carpeta_datos`` because a
+    folder is chosen with the window's picker (a typed path would be a host path on the
+    wire, which B5 forbids and a typo could point at the wrong ledger), and ``regimen``
+    because it is a fact the constancia states (§7a), not a preference. Both are still
+    persisted and reported — a read-only field is *stored*, just not *submitted*.
     """
 
-    #: The fields a person may edit, in the order the screen shows them.
-    FIELDS: Final[tuple[str, ...]] = ("cliente", "carpeta_descargas", "ejercicio", "regimen")
+    #: Every value the store keeps, in the order the screen shows them.
+    FIELDS: Final[tuple[str, ...]] = ("carpeta_datos", "cliente", "carpeta_descargas", "regimen")
+
+    #: The field that *is* the data root: an absolute directory, chosen with the picker.
+    ROOT_FIELD: Final[str] = "carpeta_datos"
 
     #: The field that *is* the taxpayer selection: its value is one of this installation's
     #: client folders, so it is the one field whose value is checked against the disk.
     CLIENT_FIELD: Final[str] = "cliente"
 
+    #: Fields whose value the application *reports*: never submitted, never typed (§B5).
+    READ_ONLY: Final[tuple[str, ...]] = (ROOT_FIELD, "regimen")
+
     #: Fields a save may not leave empty.
-    REQUIRED: Final[tuple[str, ...]] = ("cliente", "carpeta_descargas")
+    REQUIRED: Final[tuple[str, ...]] = (CLIENT_FIELD, "carpeta_descargas")
 
     #: Longer than this is refused rather than truncated.
     MAX_LENGTH: Final[int] = 40
@@ -569,10 +612,10 @@ class SettingsStore:
         #: saved selection is judged against the disk as it is now.
         self._clients = clients
         self._values: dict[str, str] = {
-            "cliente": DEMO_CLIENT,
-            "carpeta_descargas": "descargas",
-            "ejercicio": "2026",
-            "regimen": "GENERAL",
+            self.ROOT_FIELD: "",
+            self.CLIENT_FIELD: DEMO_CLIENT,
+            self.PATH_FIELD: "descargas",
+            "regimen": "",
         }
         self._load()
 
@@ -640,41 +683,65 @@ class SettingsStore:
         """The current values, and the choices a value may be picked from.
 
         ``options`` is filled for ``cliente`` and empty everywhere else, so the page draws
-        one dropdown and three text boxes without being told which is which by name.
+        one dropdown and three boxes without being told which is which by name.
 
         A ``cliente`` no folder answers to is drawn as *nothing chosen*, not as a value: the
         dropdown's first entry is the empty one, and a selection whose folder has since been
         deleted must not sit in the form looking like a choice a person can act on.
         ``values`` keeps saying what the file says; the form says what this installation can
         actually do.
+
+        ``carpeta_datos`` is drawn as the folder's **name** (B5: a page may say *which*
+        folder, never *where*), and ``regimen`` is drawn empty here — it is a fiscal fact the
+        constancia states, so the provider fills it from the onboarded profile.
         """
         with self._lock:
             values = dict(self._values)
         choices = self._known()
-        if self.CLIENT_FIELD in values and choices and values[self.CLIENT_FIELD] not in choices:
-            values[self.CLIENT_FIELD] = ""
         return ConfigurationView(
             fields=tuple(
                 ConfigurationField(
                     field=name,
-                    value=values[name],
+                    value=self._display(name, values[name], choices),
                     options=choices if name == self.CLIENT_FIELD else (),
+                    read_only=name in self.READ_ONLY,
                 )
                 for name in self.FIELDS
             )
         )
+
+    def _display(self, name: str, value: str, choices: tuple[str, ...]) -> str:
+        """One value as the page may see it: a folder named, everything else verbatim."""
+        if name == self.ROOT_FIELD:
+            return Path(value).name if value.strip() else ""
+        if name == self.CLIENT_FIELD and choices and value not in choices:
+            return ""
+        return value
+
+    def root(self) -> Path | None:
+        """The data root this installation was told to use, or ``None`` when nobody chose one."""
+        with self._lock:
+            stored = self._values.get(self.ROOT_FIELD, "").strip()
+        return Path(stored) if stored else None
 
     def save(self, submitted: Mapping[str, str]) -> tuple[FieldError, ...]:
         """Validate every field, then store — never partially.
 
         Returns the refusals (empty when it saved). An invalid submission changes
         nothing, which is the property the screen's "guardado" message depends on.
+
+        A read-only field that arrives in a submission is **refused**, not ignored: it can
+        only arrive from a page that kept drawing it as an input, and dropping it silently
+        would hide that the page and the provider disagree about what is editable.
         """
         errors: list[FieldError] = []
         cleaned: dict[str, str] = {}
         for name, text in submitted.items():
             if name not in self._values:
                 errors.append(FieldError(field=name, reason="unknown_field"))
+                continue
+            if name in self.READ_ONLY:
+                errors.append(FieldError(field=name, reason="read_only"))
                 continue
             errors.extend(self._refusals(name, text))
             stripped = text.strip()
@@ -689,6 +756,28 @@ class SettingsStore:
         with self._lock:
             values = dict(self._values)
         values.update(cleaned)
+        return self._persist(values, cleaned)
+
+    def choose_root(self, path: Path) -> tuple[FieldError, ...]:
+        """Record the folder the window's picker returned — the only way a root is set.
+
+        The path is validated here, once, and stored absolute: it is the one host path this
+        application keeps, it never travels to the page, and every later reader (the taxpayer
+        resolver, the database, the reports) derives from it.
+        """
+        reason = root_refusal(path)
+        if reason is not None:
+            return (FieldError(field=self.ROOT_FIELD, reason=reason),)
+        resolved = str(path.resolve())
+        with self._lock:
+            values = dict(self._values)
+        values[self.ROOT_FIELD] = resolved
+        return self._persist(values, {self.ROOT_FIELD: resolved})
+
+    def _persist(
+        self, values: Mapping[str, str], cleaned: Mapping[str, str]
+    ) -> tuple[FieldError, ...]:
+        """Write every field, then adopt ``cleaned`` — a file that cannot be written refuses."""
         if self._path is not None:
             try:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -705,6 +794,11 @@ class SettingsStore:
         stripped = text.strip()
         if name == self.CLIENT_FIELD and self._clients is not None:
             return self._client_refusals(stripped)
+        if name == self.ROOT_FIELD:
+            # Never submitted (see ``READ_ONLY``). A stored value is validated when it is
+            # *used*, so a hand-edited file degrades to "this root is not usable" on the
+            # screens instead of making the configuration screen unopenable.
+            return []
         if not stripped and name in self.REQUIRED:
             return [FieldError(field=name, reason="required")]
         if len(stripped) > self.MAX_LENGTH:
@@ -739,12 +833,18 @@ class SettingsStore:
         An *empty* value is refused only when there is something to choose: a fresh
         installation has no client folder yet, and a form that could not be saved until one
         existed would block the very settings that describe where the application writes.
+        With **nothing known at all** (no root chosen yet, a session launch) there is no list
+        to judge a value against, so the field keeps the free-text behaviour it had before an
+        installation existed — the root resolver is what refuses to act for a client that is
+        not a folder, and it says so on every screen.
         """
         known = self._known()
-        if not value:
-            if known:
-                return [FieldError(field=self.CLIENT_FIELD, reason="required")]
+        if not known:
+            if len(value) > self.MAX_LENGTH:
+                return [FieldError(field=self.CLIENT_FIELD, reason="too_long")]
             return []
+        if not value:
+            return [FieldError(field=self.CLIENT_FIELD, reason="required")]
         if len(value) > self.MAX_LENGTH:
             return [FieldError(field=self.CLIENT_FIELD, reason="too_long")]
         if value not in known:
@@ -768,6 +868,32 @@ class SettingsStore:
         if "\\" in value or "/" in value:
             return "separator"
         return None
+
+
+def root_refusal(path: Path) -> str | None:
+    """Why ``path`` cannot be this installation's data root, or ``None`` when it can.
+
+    The four refusals are the four ways a picked folder makes the application dishonest:
+    the filesystem root would make every path relative to everything, the application's own
+    directory would mix a checkout with a client's books, a file is not a folder, and a
+    folder nothing can be written into cannot hold a database or a report. An ancestor of
+    the *home* directory is refused for the same reason as the filesystem root: it would
+    make ``<root>/<RFC>`` collide with whatever else lives there.
+    """
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return "not_a_directory"
+    if not resolved.is_dir():
+        return "not_a_directory"
+    if resolved == Path(resolved.anchor) or resolved == Path.home().resolve():
+        return "too_broad"
+    cwd = Path.cwd().resolve()
+    if resolved == cwd or resolved in cwd.parents:
+        return "too_broad"
+    if not os.access(resolved, os.W_OK):
+        return "not_writable"
+    return None
 
 
 # --- the provider -----------------------------------------------------------
@@ -801,6 +927,178 @@ def _period_of(period: str | None) -> Period | None:
         return None
 
 
+#: The chart of accounts folder under a data root: ``<root>/mappings/<RFC>.yaml`` (§8a).
+MAPPINGS_DIR_NAME: Final[str] = "mappings"
+
+#: The provenance strings a §6 manifest records. Both are this build's own facts, stated
+#: once so a stored manifest and the one a run builds cannot disagree.
+APPLICATION_VERSION: Final[str] = "0.1.0"
+SATCFDI_VERSION: Final[str] = "26.8"
+
+
+def csf_path(context: TaxpayerContext) -> Path:
+    """The taxpayer's constancia: the one file §7a's onboarding reads.
+
+    Under its own ``identidad/`` folder, named exactly as ``client_layout`` documents, so a
+    run for A can only ever read A's constancia — the profile it produces is what authorises
+    the run, and reading somebody else's would authorise the wrong contributor.
+    """
+    return context.paths.identity / "constancia_situacion_fiscal.pdf"
+
+
+def _extracted_artifacts(source: Path) -> tuple[ExtractedXml, ...]:
+    """The XMLs already extracted under one client's ``source/extracted/<tipo>/``.
+
+    Each artifact's ``sha256`` is computed from the file on disk, so the fiscal stage's
+    reader re-verifies exactly the bytes it is handed (``FilesystemExtractedXmlReader``) and
+    an artifact that changed since extraction is refused rather than parsed. An empty or
+    missing ``extracted/`` folder is ``()`` — "no evidence", which is a state, not an error.
+    """
+    root = source / "extracted"
+    if not root.is_dir():
+        return ()
+    found: list[ExtractedXml] = []
+    for folder in sorted(root.iterdir()):
+        if not folder.is_dir() or folder.name.startswith("."):
+            continue
+        for xml in sorted(folder.glob("*.xml")):
+            try:
+                data = xml.read_bytes()
+            except OSError:
+                continue
+            found.append(ExtractedXml(uuid=xml.stem, tipo=folder.name, sha256=sha256_hex(data)))
+    return tuple(found)
+
+
+def _raw_packages(source: Path) -> tuple[Path, ...]:
+    """The raw packages one client holds: ``source/raw/<sha256>.zip`` (§6's evidence)."""
+    raw = source / "raw"
+    if not raw.is_dir():
+        return ()
+    return tuple(sorted(path for path in raw.glob("*.zip") if path.is_file()))
+
+
+@dataclass
+class Storage:
+    """One data root's durable stores — or a session's in-memory ones.
+
+    One object because the stores are one decision: a database connection, the five stores
+    that write through it, the unit of work that owns its transactions, the chart this
+    installation resolves, and the folder the reports go to. ``[H]``, the header and every
+    operation read *this* object, so switching roots is swapping one reference rather than
+    rebuilding a dozen attributes in the right order.
+    """
+
+    root: Path | None
+    documents: DocumentRepository
+    journal: JournalEntryStore
+    runs: PipelineRunRepository
+    flags: ReviewFlagStore
+    csf_artifacts: CsfArtifactRepository
+    transactions: UnitOfWork
+    ledger: LedgerQuery
+    profiles: ContributorProfileRepository
+    mapping: MappingProvider
+    output_dir: Path | None
+    connection: sqlite3.Connection | None = None
+    lock: threading.RLock | None = None
+
+    def close(self) -> None:
+        """Close this root's connection, once, under the lock its unit of work shares."""
+        connection = self.connection
+        if connection is None:
+            return
+        with self.lock if self.lock is not None else nullcontext():
+            connection.close()
+            self.connection = None
+
+
+#: The one database file name an installation's data root holds.
+DB_FILE_NAME: Final[str] = "sat-descarga.sqlite3"
+
+#: The one report directory, directly under the data root (§11 M4/M5).
+OUTPUT_DIR_NAME: Final[str] = "output"
+
+
+class _StorageBuilder:
+    """Builds a :class:`Storage` for a data root — the recipe a root switch replays.
+
+    It holds the *inputs* a root does not determine (an explicit database path, an output
+    override, a chart or profile store injected by a test) and nothing that changes per
+    request, so ``build(root)`` is a function of (inputs, root) and a switch is just another
+    call. A root of ``None`` is the session case: the in-memory stores the demo has always
+    used, rooted at the launch's own workspace so a run still has somewhere to read from.
+    """
+
+    def __init__(  # noqa: PLR0913 (each argument is one injected boundary or override)
+        self,
+        *,
+        session_root: Path,
+        db_path: Path | None = None,
+        output_dir: Path | None = None,
+        profiles: ContributorProfileRepository | None = None,
+        mapping: MappingProvider | None = None,
+    ) -> None:
+        self._session_root = session_root
+        self._db_path = db_path
+        self._output_dir = output_dir
+        self._profiles = profiles
+        self._mapping = mapping
+
+    def build(self, root: Path | None) -> Storage:
+        """Open the stores for ``root``.
+
+        A file this build cannot open raises, and the caller keeps the stores that already
+        work — which is why ``[C]`` opens the candidate root *before* it saves the setting.
+        """
+        reports = self._output_dir or (None if root is None else root / OUTPUT_DIR_NAME)
+        mapping = self._mapping or (
+            YamlMappingProvider(root / MAPPINGS_DIR_NAME)
+            if root is not None
+            else DemoMappingProvider()
+        )
+        database = self._database_for(root)
+        if database is None:
+            memory_documents = InMemoryDocumentRepository()
+            memory_journal = InMemoryJournalEntryStore()
+            return Storage(
+                root=root,
+                documents=memory_documents,
+                journal=memory_journal,
+                runs=InMemoryPipelineRunRepository(),
+                flags=InMemoryReviewFlagStore(),
+                csf_artifacts=InMemoryCsfArtifactRepository(),
+                transactions=InMemoryUnitOfWork(),
+                ledger=InMemoryLedgerQuery(memory_journal, memory_documents),
+                profiles=self._profiles or InMemoryContributorProfileRepository(),
+                mapping=mapping,
+                output_dir=reports or self._session_root / OUTPUT_DIR_NAME,
+            )
+        connection = open_database(database)
+        lock = threading.RLock()
+        return Storage(
+            root=root,
+            documents=SqliteDocumentRepository(connection, commit=False),
+            journal=SqliteJournalEntryStore(connection, commit=False),
+            runs=SqlitePipelineRunRepository(connection),
+            flags=SqliteReviewFlagStore(connection, commit=False),
+            csf_artifacts=SqliteCsfArtifactRepository(connection),
+            transactions=SqliteUnitOfWork(connection, lock=lock),
+            ledger=SqliteLedgerQuery(connection),
+            profiles=self._profiles or SqliteContributorProfileRepository(connection),
+            mapping=mapping,
+            output_dir=reports,
+            connection=connection,
+            lock=lock,
+        )
+
+    def _database_for(self, root: Path | None) -> Path | None:
+        """The database file for ``root``: an explicit override wins, then the root's own."""
+        if self._db_path is not None:
+            return self._db_path
+        return None if root is None else root / DB_FILE_NAME
+
+
 class DesktopScreenProvider:
     """The five screens: dispatch to a real use case, then render what it answered.
 
@@ -808,81 +1106,129 @@ class DesktopScreenProvider:
     reports its status; it never walks the SAT workflow itself, and it could not if it
     tried — that work belongs to ``ExecuteDownloadUseCase``, which this object only
     starts and observes.
+
+    Two resolutions happen per request and both come from one place:
+
+    - **who** — ``_context`` delegates to ``composition.taxpayer_context.resolve_taxpayer``,
+      the same resolver the header uses, so a save in ``[C]`` changes who the next operation
+      acts for without a restart and the two surfaces cannot disagree.
+    - **where** — ``_store`` resolves the data root the settings name and keeps one
+      :class:`Storage` open for it. A root the person changed is a *different* ledger, so the
+      old stores are closed and the new ones opened; a root that cannot be opened keeps the
+      one that already works and reports ``storage_unavailable`` rather than half-serving.
     """
 
     def __init__(  # noqa: PLR0913 (each collaborator is a real boundary)
         self,
         *,
-        executor: ExecuteDownloadUseCase,
-        process: ExecuteProcessUseCase,
-        assets: DemoAssets | None,
-        documents: DocumentRepository,
-        journal: JournalEntryStore,
-        runs: PipelineRunRepository,
-        mapping: DemoMappingProvider,
-        profiles: ContributorProfileRepository,
+        builder: _StorageBuilder,
+        storage: Storage,
+        settings: SettingsStore,
         state: OperationState,
         repository: InMemoryRequestRepository,
-        settings: SettingsStore,
+        sat: ScriptedSatGateway,
         credentials: ScriptedCredentialSource,
+        clock: Clock,
+        policy: PollingPolicy,
         periods: tuple[Period, ...] = DEMO_PERIODS,
         rfc: str = DEMO_RFC,
-        data_root: Path | None = None,
-        clock: Clock | None = None,
+        root: Callable[[], Path | None] | None = None,
+        dialog: DirectoryChooser | None = None,
         workspace: SourceWorkspace | None = None,
-        output_dir: Path | None = None,
-        database_lock: threading.RLock | None = None,
-        connection: sqlite3.Connection | None = None,
+        executor: ExecuteDownloadUseCase | None = None,
+        process: ExecuteProcessUseCase | None = None,
     ) -> None:
-        self._executor = executor
-        self._process = process
-        self._assets = assets
-        self._documents = documents
-        self._journal = journal
-        self._runs = runs
-        self._mapping = mapping
-        self._profiles = profiles
+        self._builder = builder
+        self._current = storage
+        self._settings = settings
         self._state = state
         self._repository = repository
-        self._settings = settings
+        self._sat = sat
         self._credentials = credentials
+        self._clock = clock
+        self._policy = policy
         self._periods = tuple(periods)
         self._rfc = rfc
-        self._data_root = data_root
-        self._clock = clock or FixedClock()
-        self._lock = threading.Lock()
+        self._root = root or (lambda: None)
+        self._dialog = dialog or NoDirectoryChooser()
         self._workspace = workspace
-        self._output_dir = output_dir
-        # The database's two facts, when this launch has one: the one lock the unit of work
-        # and the History read share, and the connection this object owns the lifecycle of.
-        # Both are ``None`` for a session-only launch, where the stores are per-process
-        # dicts and there is nothing to serialize or to close.
-        self._database_lock = database_lock
-        self._connection = connection
+        self._executor_override = executor
+        self._process_override = process
+        self._lock = threading.Lock()
+        self._storage_detail: str | None = None
         self._workers: list[threading.Thread] = []
+
+    def _root_path(self) -> Path | None:
+        """The data root in force right now: the store's own choice first, then the seed.
+
+        The store is asked first because a folder chosen *in this window* is already there —
+        including a session launch with no settings file, where the seed never changes. The
+        callable is the composition root's answer for a launch that has not chosen anything
+        yet (a saved file, or ``SAT_DESCARGA_DATA_ROOT``), which is why both exist.
+        """
+        chosen = self._settings.root()
+        return chosen if chosen is not None else self._root()
 
     # --- the active taxpayer -------------------------------------------------
 
-    def _active(self) -> str | None:
-        """The taxpayer this launch acts for, resolved on *every* call — never cached.
+    def _context(self) -> TaxpayerContext | Unavailable:
+        """Who this launch acts for, resolved on *every* call — never cached.
 
-        The window already names the selected client on its header, so the screens
-        resolve that same selection against the folders that exist *now*
-        (``select_client``): a save in ``[C]`` takes effect on the next request instead of
-        the next launch, and a saved name whose folder has gone selects nobody rather
-        than quietly acting for a different taxpayer.
-
-        A launch with no installation to read (``--demo``, a test, a session with no
-        ``SAT_DESCARGA_DATA_ROOT``) has no folders to resolve against and keeps the
-        client it was built with — the session behaviour this correction must not
-        change.
+        One resolver for the window and for the menu, so the header cannot name one
+        taxpayer while a screen writes another's books. Resolved per request rather than
+        per launch: a selection saved in ``[C]`` takes effect immediately, and a folder that
+        was moved is noticed the next time somebody asks.
         """
-        if self._data_root is None:
-            return self._rfc
-        selection = self._settings.values().get(SettingsStore.CLIENT_FIELD)
-        return select_client(self._data_root, selection)
+        if self._root_path() is None and self._current.root is None:
+            # A launch with no data root at all (``--demo``, a test) keeps the session client
+            # it was built with — the behaviour every screen had before a root existed.
+            where = self._workspace.path if self._workspace is not None else Path(".")
+            return TaxpayerContext(
+                rfc=Rfc(self._rfc),
+                paths=client_paths(where, self._rfc),
+                profile=None,
+                selection_reason="session",
+            )
+        return resolve_taxpayer(
+            self._root_path(),
+            self._settings.values().get(SettingsStore.CLIENT_FIELD),
+            profiles=self._current.profiles,
+        )
 
-    # --- the port ------------------------------------------------------------
+    def _active(self) -> str | None:
+        """The active taxpayer's RFC, or ``None`` when nobody is selected."""
+        context = self._context()
+        return None if isinstance(context, Unavailable) else context.rfc.value
+
+    def _context_detail(self) -> str | None:
+        """Why there is no taxpayer, as the code the surface turns into words."""
+        context = self._context()
+        return context.reason if isinstance(context, Unavailable) else None
+
+    # --- the storage of the chosen root --------------------------------------
+
+    def _store(self) -> Storage:
+        """The stores for the root the settings name *now*, opened on first use.
+
+        Switching roots is a real switch: the previous connection is closed after the new
+        one opens, so a run never writes into a closed handle and a failed open leaves the
+        working stores exactly as they were (``[C]`` additionally opens the candidate root
+        before it saves, so a picker answer that cannot work is refused rather than stored).
+        """
+        root = self._root_path()
+        current = self._current
+        if current.root == root:
+            return current
+        try:
+            fresh = self._builder.build(root)
+        except Exception:  # a root that cannot be opened is a state, not a crash
+            self._storage_detail = "storage_unavailable"
+            return current
+        with self._lock:
+            self._current = fresh
+            self._storage_detail = None
+        current.close()
+        return fresh
 
     @property
     def progress(self) -> OperationState:
@@ -892,17 +1238,17 @@ class DesktopScreenProvider:
     @property
     def documents(self) -> DocumentRepository:
         """The projection store the fiscal stage wrote, read through its own port."""
-        return self._documents
+        return self._store().documents
 
     @property
     def journal(self) -> JournalEntryStore:
         """The journal store the accounting stage wrote, read through its own port."""
-        return self._journal
+        return self._store().journal
 
     @property
     def runs(self) -> PipelineRunRepository:
         """The run rows the orchestrator wrote — what ``[H]`` lists, read from its source."""
-        return self._runs
+        return self._store().runs
 
     @property
     def workspace(self) -> SourceWorkspace | None:
@@ -916,12 +1262,17 @@ class DesktopScreenProvider:
         Exposed so composition can hand the *same* repository to the application-state
         provider: a header reading a copy would name a taxpayer the run never onboarded.
         """
-        return self._profiles
+        return self._store().profiles
 
     @property
     def settings(self) -> SettingsStore:
         """The configuration store, whose ``cliente`` is the selected contributor."""
         return self._settings
+
+    @property
+    def root(self) -> Path | None:
+        """The data root this launch is acting on *now* — the one the picker saved."""
+        return self._store().root
 
     def close(self, *, timeout: float = 30.0) -> bool:
         """End the launch: wait for the operation, then give up the workspace.
@@ -945,23 +1296,8 @@ class DesktopScreenProvider:
             return False
         if self._workspace is not None and not self._workspace.close():
             return False
-        self._close_database()
+        self._current.close()
         return True
-
-    def _close_database(self) -> None:
-        """Close the installation database, once, under the lock the unit of work shares.
-
-        Closing after the worker join (``close``'s order) is what makes this safe without a
-        second lifecycle: nothing is writing by the time the connection goes. Under the
-        lock so a History read that is still in flight finishes before the handle does.
-        """
-        connection = self._connection
-        if connection is None:
-            return
-        lock = self._database_lock
-        with lock if lock is not None else nullcontext():
-            connection.close()
-            self._connection = None
 
     def _start_worker(self, target: Callable[[], None], *, name: str) -> None:
         """Start an operation thread and keep its handle, because ``close`` has to wait."""
@@ -986,7 +1322,7 @@ class DesktopScreenProvider:
             return self._history_view(record)
         if screen is ScreenName.VERIFY:
             return self._verify_view()
-        return self._settings.view()
+        return self._configuration_view()
 
     def perform(
         self,
@@ -1000,6 +1336,8 @@ class DesktopScreenProvider:
             return self._start_download(period)
         if screen is ScreenName.CONFIGURE and action is ScreenAction.SAVE:
             return self._save(values)
+        if screen is ScreenName.CONFIGURE and action is ScreenAction.CHOOSE:
+            return self._choose_root()
         if screen is ScreenName.VERIFY and action is ScreenAction.RUN:
             return ScreenOutcome(accepted=True, view=self._verify_view())
         if screen is ScreenName.PROCESS and action is ScreenAction.RUN:
@@ -1012,11 +1350,12 @@ class DesktopScreenProvider:
         """Available when there is a taxpayer to download for and the slot is free.
 
         Two facts, no more. A launch with no active taxpayer has nobody to ask the SAT
-        about, so the screen says so instead of offering an operation whose every request
-        would name a client this installation does not hold.
+        about, so the screen says so — with the resolver's own reason, which distinguishes
+        "no folder chosen yet" from "several taxpayers and none selected".
         """
-        if self._active() is None:
-            return DownloadView(periods=self._periods, available=False, detail=NO_TAXPAYER)
+        detail = self._context_detail()
+        if detail is not None:
+            return DownloadView(periods=self._periods, available=False, detail=detail)
         available = not self._state.running
         return DownloadView(
             periods=self._periods,
@@ -1025,25 +1364,63 @@ class DesktopScreenProvider:
         )
 
     def _process_view(self) -> ProcessView:
-        """Available for the committed package's taxpayer, with no operation holding the slot.
+        """Available for a taxpayer with a chart, a constancia and evidence on disk.
 
-        Three facts, no more. A launch with no active taxpayer has nobody to process for; a
-        build without its committed assets cannot run the flow; and one operation at a time
-        is the menu's rule (the same slot download uses). The committed package belongs to
-        ``assets.client_rfc``, so this screen is offered only for *that* taxpayer: it refuses
-        to pretend the demo package is somebody else's month, which is the honest shape of
-        "Process supports this build's evidence and no more". A contributor with no profile
-        is *not* a reason to disable the screen — onboarding is part of the run, so the first
-        operation is the one that creates the profile.
+        Four facts, and each is a *different* answer, because each has a different fix:
+
+        - no taxpayer ⇒ the resolver's reason (``no_root_chosen``, ``no_taxpayer``, …);
+        - no chart of accounts for this RFC ⇒ ``mapping_unavailable`` (write the YAML file);
+        - no constancia in ``identidad/`` ⇒ ``csf_unavailable`` (copy the PDF);
+        - no extracted evidence in ``source/`` ⇒ ``no_evidence`` (download, or seed it).
+
+        A contributor with no *profile* is not one of them: onboarding is part of the run,
+        so the first operation is the one that creates it.
         """
-        active = self._active()
-        if active is None:
-            return ProcessView(periods=self._periods, available=False, detail=NO_TAXPAYER)
-        if self._assets is None or active != self._assets.client_rfc.value:
-            return ProcessView(periods=self._periods, available=False, detail="assets_unavailable")
+        context = self._context()
+        if isinstance(context, Unavailable):
+            return ProcessView(periods=self._periods, available=False, detail=context.reason)
         if self._state.running:
             return ProcessView(periods=self._periods, available=False, detail="operation_running")
+        detail = self._process_blocker(context)
+        if detail is not None:
+            return ProcessView(periods=self._periods, available=False, detail=detail)
         return ProcessView(periods=self._periods, available=True)
+
+    def _process_blocker(self, context: TaxpayerContext) -> str | None:
+        """Why this taxpayer cannot be processed right now, or ``None`` when it can.
+
+        Asked by the view *and* by ``_start_process`` before the slot is claimed: a screen
+        that offers an operation the run would refuse is the bug this method exists to
+        prevent, and asking it once means the two cannot disagree.
+        """
+        try:
+            self._store().mapping.mapping_for(context.rfc)
+        except Exception:  # no chart, or a chart this build cannot read
+            return "mapping_unavailable"
+        if not csf_path(context).is_file():
+            return "csf_unavailable"
+        if not _extracted_artifacts(context.paths.source):
+            return "no_evidence"
+        return None
+
+    def _configuration_view(self) -> ConfigurationView:
+        """The settings form, with the two derived values filled in by their owners.
+
+        ``carpeta_datos`` the store already names (it holds the path; the page gets the
+        name). ``regimen`` comes from the active taxpayer's persisted profile — the
+        constancia is the only honest source of a régimen (§7a) — so a form with nobody
+        selected shows it empty rather than defaulting to a word nobody stated.
+        """
+        view = self._settings.view()
+        regimen = ""
+        context = self._context()
+        if isinstance(context, TaxpayerContext) and context.profile is not None:
+            regimen = context.profile.profile.regimen_fiscal.code
+        fields = tuple(
+            replace(field, value=regimen) if field.field == "regimen" else field
+            for field in view.fields
+        )
+        return ConfigurationView(fields=fields)
 
     def _history_view(self, record: str | None) -> HistoryView:
         """The recorded Process runs, read from the repository that wrote them.
@@ -1054,7 +1431,8 @@ class DesktopScreenProvider:
         run in flight writes to the same connection: the alternative is a read that lands
         inside a document's transaction and reports half of it.
         """
-        lock = self._database_lock
+        storage = self._store()
+        lock = storage.lock
         with lock if lock is not None else nullcontext():
             return self._read_history(record)
 
@@ -1090,7 +1468,9 @@ class DesktopScreenProvider:
         if client is None:
             return ()
         mine = [
-            run for run in self._runs.for_client(Rfc(client)) if run.flow is PipelineFlow.PROCESS
+            run
+            for run in self._store().runs.for_client(Rfc(client))
+            if run.flow is PipelineFlow.PROCESS
         ]
         return tuple(sorted(mine, key=lambda run: (run.started_at, run.run_id), reverse=True))
 
@@ -1148,8 +1528,9 @@ class DesktopScreenProvider:
             "diot": diot_file_name(run.client_rfc.value, month),
         }
         listed: list[ExportRecord] = []
+        output_dir = self._store().output_dir
         for kind, name in names.items():
-            present = self._output_dir is not None and (self._output_dir / name).is_file()
+            present = output_dir is not None and (output_dir / name).is_file()
             if present or written[kind]:
                 listed.append(
                     ExportRecord(
@@ -1162,28 +1543,35 @@ class DesktopScreenProvider:
         return tuple(listed)
 
     def _verify_view(self) -> VerificationView:
-        """Seven local probes: what this installation can do, without a secret or a socket.
+        """Six local probes: what this installation can do, without a secret or a socket.
 
         Every check is a real one, and every one is *local*: B5 forbids reading a key, and
         a readiness screen that called the SAT would be reporting someone else's uptime. The
         credential check asks the *source* whether it could resolve an identity for this
-        client — never what the key says — and the fiscal check parses the committed CFDI
-        with the production parser, which is the only way to know the parser still works.
+        client — never what the key says — and the fiscal check parses a CFDI with the
+        production parser, which is the only way to know the parser still works.
 
-        The level is not a score: the credential gates the level outright, because an
-        installation that cannot sign cannot do anything, whatever else passes.
+        The probes answer for the *active* taxpayer and for nobody else (§7): ``settings``
+        asks whether the configuration is complete for them, ``storage`` whether the chosen
+        folder can be written into, ``evidence`` whether this taxpayer's own packages are on
+        disk, and ``mapping`` whether *their* chart resolves every role a rule can name.
+
+        A missing FIEL is **not** a failing check: the scripted credential boundary supplies
+        the identity for offline accounting, so ``credentials`` reports what the boundary can
+        do. What the installation cannot claim is a live SAT session, which this screen never
+        claimed in the first place.
         """
         active = self._active()
+        storage = self._store()
         checks = (
             self._probe(
                 "credentials",
                 lambda: active is not None and self._credentials.can_resolve(active),
             ),
             self._probe("settings", self._settings.complete),
-            self._probe("storage", self._settings.writable),
-            self._probe("assets", self._assets_present),
-            self._probe("package", self._package_intact),
-            self._probe("mapping", self._mapping_resolves),
+            self._probe("storage", lambda: storage.root is not None and self._settings.writable()),
+            self._probe("evidence", lambda: active is not None and self._evidence_present(active)),
+            self._probe("mapping", lambda: active is not None and self._mapping_resolves(active)),
             self._probe("fiscal", self._fiscal_parses),
         )
         failed = [check for check in checks if not check.ok]
@@ -1206,31 +1594,35 @@ class DesktopScreenProvider:
 
     # --- what the probes ask -------------------------------------------------
 
-    def _assets_present(self) -> bool:
-        return self._assets is not None
+    def _evidence_present(self, client: str) -> bool:
+        """This taxpayer holds at least one raw package and one extracted artifact (§6).
 
-    def _package_intact(self) -> bool:
-        """The committed package still hashes to what its manifest claims (§6a.2)."""
-        assets = self._assets
-        if assets is None:
-            return False
-        return sha256_hex(assets.package.content) == assets.manifest.sha256
-
-    def _mapping_resolves(self) -> bool:
-        """The chart this installation books with resolves every role a rule can name.
-
-        Asked for the *active* taxpayer and for nobody else: the chart this build ships is the
-        demo's and refuses any other client, so with no taxpayer selected there is no chart to
-        report on — and a readiness screen must not answer for the demo RFC nobody chose.
+        Both halves, because §6 says the raw ZIP is the authoritative evidence and the
+        extracted XML is what a run reads: a folder with only one of them is half an
+        installation, and reporting "evidence" for it would promise a run that cannot start.
         """
-        active = self._active()
-        if active is None:
+        source = client_paths(self._root_path() or Path("."), client).source
+        return bool(_raw_packages(source)) and bool(_extracted_artifacts(source))
+
+    def _mapping_resolves(self, client: str) -> bool:
+        """The chart this client books with resolves every role a rule can name.
+
+        Asked for the *active* taxpayer and for nobody else: a chart is a client's own
+        versioned artifact, so with no taxpayer selected there is no chart to report on.
+        """
+        try:
+            mapping: AccountMapping = self._store().mapping.mapping_for(Rfc(client))
+        except Exception:
             return False
-        mapping = self._mapping.mapping_for(Rfc(active))
         return mapping.unresolved(AccountRole) == ()
 
     def _fiscal_parses(self) -> bool:
-        """The production parser still reads the committed CFDI into the document it names."""
+        """The production parser still reads a committed CFDI into the document it names.
+
+        A parser smoke test, not a claim about anybody's evidence: the bytes are this build's
+        own synthetic fixture, so a passing check says "the parser works", and the
+        ``evidence`` probe is the one that speaks about the taxpayer's own files.
+        """
         data = demo_assets.read(demo_assets.CFDI_4_0)
         raw = SatcfdiFiscalParser().parse(data, sha256_hex(data))
         return (
@@ -1245,27 +1637,36 @@ class DesktopScreenProvider:
     def _start_download(self, period: Period | None) -> ScreenOutcome:
         """Claim the slot and run the flow for the active taxpayer, resolved once here.
 
-        The RFC is resolved before the claim and handed to the worker, so one download names
-        one client from its first request to its last: a selection changed while the
+        The taxpayer is resolved before the claim and handed to the worker, so one download
+        names one client from its first request to its last: a selection changed while the
         operation runs cannot make its report describe two taxpayers. No active taxpayer
         means no request at all — the refusal comes before the slot, before any write and
         before anything leaves this machine.
         """
         chosen = self._require_period(period)
-        client = self._active()
-        if client is None:
-            return ScreenOutcome(accepted=False, detail=NO_TAXPAYER, view=self._download_view())
+        context = self._context()
+        if isinstance(context, Unavailable):
+            return ScreenOutcome(accepted=False, detail=context.reason, view=self._download_view())
         if not self._state.begin(ScreenName.DOWNLOAD.value):
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._download_view()
             )
-        self._start_worker(lambda: self._run_download(chosen, client), name="sat-desktop-download")
+        self._start_worker(lambda: self._run_download(chosen, context), name="sat-desktop-download")
         return ScreenOutcome(accepted=True, view=self._download_view())
 
-    def _run_download(self, period: Period, client: str) -> None:
-        """Run the real use case with the operation state as its reporter."""
+    def _run_download(self, period: Period, context: TaxpayerContext) -> None:
+        """Run the real use case, then keep what it fetched (§6).
+
+        The packages the gateway answered with are the evidence: storing them under this
+        taxpayer's ``source/raw/`` (with the §6 manifest that describes them) is what makes
+        a later ``[P]`` possible at all. Ingestion is the *existing* use case, so the raw
+        store's hash check and the extractor's own guards are the ones that judge the bytes.
+        A package that cannot be stored or extracted is counted, not thrown: the download
+        itself happened, and the report says how much of it became evidence.
+        """
         try:
-            outcome = self._executor.execute(self._query_for(period, client))
+            query = self._query_for(period, context.rfc.value)
+            outcome = self._executor_for(context).execute(query)
         except AuthenticationError:
             self._state.finish(self._report(False, detail="credentials_rejected"))
             return
@@ -1281,7 +1682,55 @@ class DesktopScreenProvider:
         except Exception:
             self._state.finish(self._report(False, detail="operation_failed"))
             return
-        self._state.finish(self._report(True, outcome=outcome))
+        retained = self._retain(outcome, context, self._query_for(period, context.rfc.value))
+        self._state.finish(self._report(True, outcome=outcome, retained=retained))
+
+    def _retain(
+        self, outcome: DownloadOutcome, context: TaxpayerContext, query: DownloadQuery
+    ) -> int:
+        """Store and extract every package the run produced; answer how many landed.
+
+        One package at a time, and each failure is local: §6's rule is that the raw artifact
+        is written before it is decompressed, and a package whose extraction fails leaves the
+        ZIP in place for a later attempt. The manifest is built here, from the request that
+        actually produced the package (``outcome.batches``) and the query the run issued, so
+        the sidecar names the truth.
+        """
+        ingestion = self._ingestion_for(context)
+        if ingestion is None:
+            return 0
+        retained = 0
+        for batch in outcome.batches:
+            for package in batch.packages:
+                manifest = self._manifest_for(package, batch.request_id, context, query)
+                try:
+                    ingestion.ingest(package, manifest)
+                except Exception:  # a package that cannot be kept is counted, not fatal
+                    continue
+                retained += 1
+        return retained
+
+    def _manifest_for(
+        self,
+        package: Package,
+        request_id: RequestId,
+        context: TaxpayerContext,
+        query: DownloadQuery,
+    ) -> Manifest:
+        """The §6 manifest this package is stored under, built from the facts of the run."""
+        return build_manifest(
+            sha256=sha256_hex(package.content),
+            client_rfc=context.rfc,
+            service=query.service,
+            direction=query.direction,
+            request_id=request_id,
+            package_id=package.package_id,
+            downloaded_at=self._clock.now(),
+            satcfdi_version=SATCFDI_VERSION,
+            application_version=APPLICATION_VERSION,
+            query=query,
+            policy_version=1,
+        )
 
     def _report(
         self,
@@ -1289,6 +1738,7 @@ class DesktopScreenProvider:
         *,
         outcome: DownloadOutcome | None = None,
         detail: str | None = None,
+        retained: int = 0,
     ) -> OperationReport:
         """Turn the use case's own outcome into a report.
 
@@ -1296,8 +1746,8 @@ class DesktopScreenProvider:
         classification the use case decided. Nothing is estimated.
 
         A download is *not* history: a ``HistoryRecord`` is a persisted §7 run, and the
-        Download flow does not write one in the desktop demo, so a row invented here would
-        be a run the application never recorded. Its result belongs to its report.
+        Download flow does not write one, so a row invented here would be a run the
+        application never recorded. Its result belongs to its report.
         """
         packages = len(outcome.packages) if outcome is not None else 0
         if detail is not None:
@@ -1309,6 +1759,7 @@ class DesktopScreenProvider:
             accepted=accepted,
             finished=True,
             packages=packages,
+            documents=retained,
             detail=code,
         )
 
@@ -1317,58 +1768,66 @@ class DesktopScreenProvider:
     def _start_process(self, period: Period | None) -> ScreenOutcome:
         """Claim the one operation slot and run the Process flow on its own thread.
 
-        Two refusals before the slot is claimed, because neither is a failure of a run: an
-        installation with no active taxpayer has nobody to process for (``no_taxpayer``), and
-        the committed package is *one* taxpayer's evidence, so processing it under any other
-        RFC would write that taxpayer's History, documents and journal from somebody else's
-        month (``assets_unavailable``, the existing answer for "this build cannot run this").
-        Process does not pretend to support arbitrary taxpayers yet.
+        The refusals come **before** the slot is claimed, because none of them is a failure
+        of a run: nobody selected, no chart of accounts for this taxpayer, no constancia, no
+        evidence. Each has its own code, so the screen can say which file is missing instead
+        of "one check failed".
         """
         chosen = self._require_period(period)
-        client = self._active()
-        if client is None:
-            return ScreenOutcome(accepted=False, detail=NO_TAXPAYER, view=self._process_view())
-        assets = self._assets
-        if assets is None or client != assets.client_rfc.value:
-            return ScreenOutcome(
-                accepted=False, detail="assets_unavailable", view=self._process_view()
-            )
+        context = self._context()
+        if isinstance(context, Unavailable):
+            return ScreenOutcome(accepted=False, detail=context.reason, view=self._process_view())
+        blocker = self._process_blocker(context)
+        if blocker is not None:
+            return ScreenOutcome(accepted=False, detail=blocker, view=self._process_view())
         if not self._state.begin(ScreenName.PROCESS.value):
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._process_view()
             )
-        self._start_worker(lambda: self._run_process(chosen, assets), name="sat-desktop-process")
+        self._start_worker(lambda: self._run_process(chosen, context), name="sat-desktop-process")
         return ScreenOutcome(accepted=True, view=self._process_view())
 
-    def _run_process(self, period: Period, assets: DemoAssets) -> None:
-        """Run the one Process use case, then report what it returned.
+    def _run_process(self, period: Period, context: TaxpayerContext) -> None:
+        """Run the one Process use case over *this taxpayer's* evidence and report its run.
 
-        The orchestrator owns the sequence and the failure rules, so the only thing left here is
-        the slot. An exception means no run came back: the report says exactly that, and nothing
-        about which stage failed or why — a screen that classified the fault would be a second
-        owner of the sequence, which is the one thing this milestone forbids.
+        Everything the flow reads is resolved from the context, once: the artifacts from
+        ``<client>/source/extracted``, the constancia from ``<client>/identidad``, the chart
+        from ``<root>/mappings/<RFC>.yaml``. The orchestrator still owns the sequence and the
+        failure rules, so the only thing left here is the slot; an exception means no run came
+        back, and the report says exactly that rather than classifying the fault itself.
         """
+        month = f"{period.year:04d}-{period.month:02d}"
+        artifacts = _extracted_artifacts(context.paths.source)
         try:
-            run = self._process.run(
-                client_rfc=assets.client_rfc,
-                period=f"{period.year:04d}-{period.month:02d}",
-                run_id=process_run_id(assets.client_rfc, f"{period.year:04d}-{period.month:02d}"),
-                csf=assets.csf,
-                cert_rfc=assets.cert_rfc,
-                package=assets.package,
-                manifest=assets.manifest,
+            csf = csf_path(context).read_bytes()
+        except OSError:
+            self._state.finish(self._report_process_failure("csf_unavailable"))
+            return
+        try:
+            run = self._process_for(context).run(
+                artifacts,
+                client_rfc=context.rfc,
+                period=month,
+                run_id=process_run_id(context.rfc, month),
+                csf=csf,
+                # No FIEL is read in a scripted installation (B5, and Increment F owns live
+                # authentication), so §7a's three-way check runs two-way: the configured
+                # taxpayer and the constancia must agree, and the certificate leg returns the
+                # day a real credential source is wired.
+                cert_rfc=context.rfc,
             )
         except Exception:  # one generic answer: the run explains every expected failure
-            self._state.finish(
-                OperationReport(
-                    operation=ScreenName.PROCESS.value,
-                    accepted=False,
-                    finished=True,
-                    detail="operation_failed",
-                )
-            )
+            self._state.finish(self._report_process_failure("operation_failed"))
             return
         self._state.finish(self._process_report(run))
+
+    def _report_process_failure(self, detail: str) -> OperationReport:
+        return OperationReport(
+            operation=ScreenName.PROCESS.value,
+            accepted=False,
+            finished=True,
+            detail=detail,
+        )
 
     def _process_report(self, run: PipelineRun) -> OperationReport:
         """The run's own facts, copied: its status, the stage it failed at, its counters.
@@ -1400,9 +1859,10 @@ class DesktopScreenProvider:
         kept — and named rather than pathed (B5): a page may say *which* file, never *where*.
         Sorted so the report is reproducible.
         """
-        if self._output_dir is None or not self._output_dir.is_dir():
+        output_dir = self._store().output_dir
+        if output_dir is None or not output_dir.is_dir():
             return ()
-        return tuple(sorted(path.name for path in self._output_dir.iterdir() if path.is_file()))
+        return tuple(sorted(path.name for path in output_dir.iterdir() if path.is_file()))
 
     def _query_for(self, period: Period, client: str) -> DownloadQuery:
         """A calendar month for one taxpayer, from its first instant to its last.
@@ -1433,7 +1893,7 @@ class DesktopScreenProvider:
 
     def _save(self, values: Mapping[str, str] | None) -> ScreenOutcome:
         errors = self._settings.save(dict(values or {}))
-        view = self._settings.view()
+        view = self._configuration_view()
         if errors:
             return ScreenOutcome(
                 accepted=False, detail="invalid_configuration", errors=errors, view=view
@@ -1442,6 +1902,122 @@ class DesktopScreenProvider:
         # whether this value survives the window, so the screen asks it instead of assuming.
         detail = "saved" if self._settings.durable else "saved_for_session"
         return ScreenOutcome(accepted=True, detail=detail, view=view)
+
+    def _choose_root(self) -> ScreenOutcome:
+        """Ask the window for a folder, prove it works, then record it.
+
+        The order is what makes a failed switch harmless: the candidate root is opened
+        *before* the setting is written, so a folder that cannot hold a database is refused
+        with the working stores — and the previous setting — untouched. Only a root that
+        already opened becomes the configuration, which is why there is no half-switched
+        state to recover from.
+        """
+        pick = self._dialog.choose(purpose="data_root")
+        if pick.state is DirectoryChoice.UNAVAILABLE:
+            return ScreenOutcome(
+                accepted=False, detail="directory_unavailable", view=self._configuration_view()
+            )
+        if pick.state is DirectoryChoice.CANCELLED or pick.path is None:
+            return ScreenOutcome(
+                accepted=False, detail="directory_cancelled", view=self._configuration_view()
+            )
+        candidate = Path(pick.path)
+        reason = root_refusal(candidate)
+        if reason is not None:
+            return ScreenOutcome(
+                accepted=False,
+                detail="invalid_configuration",
+                errors=(FieldError(field=SettingsStore.ROOT_FIELD, reason=reason),),
+                view=self._configuration_view(),
+            )
+        try:
+            fresh = self._builder.build(candidate)
+        except Exception:
+            return ScreenOutcome(
+                accepted=False, detail="storage_unavailable", view=self._configuration_view()
+            )
+        errors = self._settings.choose_root(candidate)
+        if errors:
+            fresh.close()
+            return ScreenOutcome(
+                accepted=False,
+                detail="invalid_configuration",
+                errors=errors,
+                view=self._configuration_view(),
+            )
+        with self._lock:
+            previous, self._current = self._current, fresh
+        previous.close()
+        detail = "directory_chosen" if self._settings.durable else "directory_chosen_for_session"
+        return ScreenOutcome(accepted=True, detail=detail, view=self._configuration_view())
+
+    # --- the collaborators one operation is built from -----------------------
+
+    def _executor_for(self, context: TaxpayerContext) -> ExecuteDownloadUseCase:
+        """The download use case for *this* taxpayer's signing identity, built per operation.
+
+        The identity is resolved here, from the context, instead of once at composition time:
+        a scripted source that answered the same RFC for every taxpayer would sign B's
+        request with A's identity, which is the defect this method exists to close.
+        """
+        if self._executor_override is not None:
+            return self._executor_override
+        policy = self._policy
+        return ExecuteDownloadUseCase(
+            identity=self._credentials.resolve(context.rfc.value),
+            auth=self._sat,
+            requests_gw=self._sat,
+            verifier=self._sat,
+            downloader=self._sat,
+            repository=self._repository,
+            clock=self._clock,
+            backoff=ExponentialBackoff(policy),
+            polling=policy,
+            sleeper=NoopSleeper(),
+            progress=self._state,
+        )
+
+    def _ingestion_for(self, context: TaxpayerContext) -> IngestDownloadedPackageUseCase:
+        """The §6 ingestion for this taxpayer's own ``source/`` — raw store, then extractor.
+
+        Both are the production adapters, rooted at the client's folder: the raw store's
+        name-is-its-hash rule and the extractor's bounds are what decide whether the bytes
+        are evidence, and a taxpayer's packages can only land under that taxpayer's source.
+        """
+        return IngestDownloadedPackageUseCase(
+            sink=FilesystemSourceArtifactSink(context.paths.source),
+            extractor=SafeZipExtractor(
+                context.paths.source,
+                ExtractionPolicy(max_total_bytes=64 * 1024 * 1024, max_entries=1_000),
+            ),
+        )
+
+    def _process_for(self, context: TaxpayerContext) -> ExecuteProcessUseCase:
+        """The Process flow for this taxpayer, wired per operation from the context.
+
+        Every path here is the client's own: ``source/extracted`` is what the fiscal stage
+        reads, ``identidad`` is where the constancia is retained, and ``<root>/output`` is
+        where the reports land. The *stores* are shared with the provider (they are the
+        isolation-critical objects), so ``[H]`` and the header read the rows this run wrote.
+        """
+        if self._process_override is not None:
+            return self._process_override
+        storage = self._store()
+        return _process_use_case(
+            source=context.paths.source,
+            identity=context.paths.identity,
+            clock=self._clock,
+            documents=storage.documents,
+            journal=storage.journal,
+            runs=storage.runs,
+            mapping=storage.mapping,
+            profiles=storage.profiles,
+            flags=storage.flags,
+            csf_artifacts=storage.csf_artifacts,
+            transactions=storage.transactions,
+            ledger=storage.ledger,
+            output_dir=storage.output_dir,
+        )
 
 
 def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary or input)
@@ -1453,11 +2029,14 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     workdir: Path | None = None,
     output_dir: Path | None = None,
     process: ExecuteProcessUseCase | None = None,
-    assets: DemoAssets | None | object = _RESOLVE_ASSETS,
+    executor: ExecuteDownloadUseCase | None = None,
     credentials: ScriptedCredentialSource | None = None,
     profiles: ContributorProfileRepository | None = None,
+    mapping: MappingProvider | None = None,
+    dialog: DirectoryChooser | None = None,
     db_path: Path | None = None,
     data_root: Path | None = None,
+    root_provider: Callable[[], Path | None] | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
 
@@ -1465,39 +2044,37 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     ``satcfdi`` gateway and nothing above this line changes. Every use case, store and policy is
     the real one either way — only the external boundaries and the storage are demo-scoped.
 
-    ``workdir`` is where the demo keeps its retained originals (the constancia, the raw package,
-    the extracted artifacts): a caller supplies a directory to keep a test hermetic, and then
-    that directory is the caller's — ``close()`` will not remove it. A launch that supplies
-    nothing gets a workspace this provider *owns*, and ``close()`` removes it once no operation
-    is still reading from it. ``process`` lets a test drive the screen against a stand-in
-    orchestrator; production never passes it. ``assets`` defaults to the committed demo assets
-    and exists so a test can ask what the screens do *without* them.
+    ``workdir`` is where a session launch keeps its retained originals: a caller supplies a
+    directory to keep a test hermetic, and then that directory is the caller's — ``close()``
+    will not remove it. A launch that supplies nothing gets a workspace this provider *owns*,
+    and ``close()`` removes it once no operation is still reading from it. ``process`` and
+    ``executor`` let a test drive a screen against a stand-in; production never passes them.
+    ``mapping``, ``profiles`` and ``dialog`` are injected the same way — a test supplies a
+    chart, a store or a picker double instead of the real ones this function would build.
 
-    ``db_path`` is the storage decision, and the only one: given a file, the stores are the
-    SQLite adapters over a single connection and a launch's runs, documents, journal, flags,
-    profiles and CSF artifacts outlive the window; given ``None`` they are the per-process
-    dicts the demo has always used and nothing is written anywhere. The three stores that
-    participate in a unit of work — documents, review flags and the journal — are built with
-    ``commit=False``, because ``SqliteUnitOfWork`` is the transaction boundary and their own
-    COMMIT would end the unit early. The connection, and the one lock it shares with the
-    History read, belong to the provider, which closes them in ``close()``.
+    ``db_path`` overrides the database *file*; by default it is
+    ``<root>/sat-descarga.sqlite3``, so the database follows the folder the person chose.
+    The three stores that participate in a unit of work — documents, review flags and the
+    journal — are built with ``commit=False``, because ``SqliteUnitOfWork`` is the
+    transaction boundary and their own COMMIT would end the unit early. The connection, and
+    the one lock it shares with the History read, live in the :class:`Storage` the provider
+    closes in ``close()``.
 
-    ``data_root`` is the installation the screens act *for*: given one, ``cliente`` in the
-    settings is a choice among the client folders found there, and every screen resolves its
-    taxpayer from that selection on each request — so a save in ``[C]`` changes who the next
-    operation acts for, with no restart. Given ``None`` (a demo launch, a test, a session with
-    no installation named) there are no folders to resolve against and the provider keeps
-    ``rfc``, the session client it has always used.
+    ``data_root`` is the installation the screens act *for* — the seed this launch resolves
+    until a saved ``carpeta_datos`` replaces it (see ``root_provider``). Given ``None`` and no
+    saved root (a demo launch, a test, a session with no installation chosen) there are no
+    folders to resolve against and the provider keeps ``rfc``, the session client.
+
+    ``root_provider`` is how a *live* root reaches the provider: composition passes a callable
+    that reads the settings and the environment on every request, so a folder chosen in ``[C]``
+    is the one the next operation uses, with no restart.
     """
     sat = gateway or ScriptedSatGateway(
         (RequestState.COMPLETED, "5000", ("P1", "P2", "P3")),
     )
     state = OperationState()
     repository = InMemoryRequestRepository()
-    settings = SettingsStore(
-        settings_path,
-        clients=(lambda: known_clients(data_root)) if data_root is not None else None,
-    )
+    settings = _settings_store(settings_path, data_root)
     credentials = credentials or ScriptedCredentialSource(rfc)
     clock = FixedClock()
     policy = PollingPolicy(
@@ -1505,102 +2082,73 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         max_delay=timedelta(seconds=4),
         timeout=timedelta(hours=1),
     )
-    executor = ExecuteDownloadUseCase(
-        identity=credentials.resolve(DEMO_CLIENT),
-        auth=sat,
-        requests_gw=sat,
-        verifier=sat,
-        downloader=sat,
-        repository=repository,
-        clock=clock,
-        backoff=ExponentialBackoff(policy),
-        polling=policy,
-        sleeper=NoopSleeper(),
-        progress=state,
-    )
     workspace = SourceWorkspace.at(workdir) if workdir is not None else SourceWorkspace.create()
-    root = workspace.path
-    root.mkdir(parents=True, exist_ok=True)
-    reports = output_dir if output_dir is not None else root / "output"
-    mapping = DemoMappingProvider()
-    connection: sqlite3.Connection | None = None
-    database_lock: threading.RLock | None = None
-    if db_path is None:
-        memory_documents = InMemoryDocumentRepository()
-        memory_journal = InMemoryJournalEntryStore()
-        documents: DocumentRepository = memory_documents
-        journal: JournalEntryStore = memory_journal
-        runs: PipelineRunRepository = InMemoryPipelineRunRepository()
-        flags: ReviewFlagStore = InMemoryReviewFlagStore()
-        csf_artifacts: CsfArtifactRepository = InMemoryCsfArtifactRepository()
-        transactions: UnitOfWork = InMemoryUnitOfWork()
-        ledger: LedgerQuery = InMemoryLedgerQuery(memory_journal, memory_documents)
-        profiles_store: ContributorProfileRepository = (
-            profiles if profiles is not None else InMemoryContributorProfileRepository()
-        )
-    else:
-        connection = open_database(db_path)
-        database_lock = threading.RLock()
-        documents = SqliteDocumentRepository(connection, commit=False)
-        journal = SqliteJournalEntryStore(connection, commit=False)
-        runs = SqlitePipelineRunRepository(connection)
-        flags = SqliteReviewFlagStore(connection, commit=False)
-        csf_artifacts = SqliteCsfArtifactRepository(connection)
-        transactions = SqliteUnitOfWork(connection, lock=database_lock)
-        ledger = SqliteLedgerQuery(connection)
-        profiles_store = (
-            profiles if profiles is not None else SqliteContributorProfileRepository(connection)
-        )
-    resolved = (
-        demo_assets.resolve() if assets is _RESOLVE_ASSETS else cast(DemoAssets | None, assets)
+    session_root = workspace.path
+    session_root.mkdir(parents=True, exist_ok=True)
+    root_provider = root_provider or (lambda: data_root)
+    builder = _StorageBuilder(
+        session_root=session_root,
+        db_path=db_path,
+        output_dir=output_dir,
+        profiles=profiles,
+        mapping=mapping,
     )
     return DesktopScreenProvider(
-        executor=executor,
-        process=process
-        if process is not None
-        else _process_use_case(
-            root,
-            clock,
-            documents=documents,
-            journal=journal,
-            runs=runs,
-            mapping=mapping,
-            profiles=profiles_store,
-            flags=flags,
-            csf_artifacts=csf_artifacts,
-            transactions=transactions,
-            ledger=ledger,
-            output_dir=reports,
-        ),
-        assets=resolved,
-        documents=documents,
-        journal=journal,
-        runs=runs,
-        mapping=mapping,
-        profiles=profiles_store,
+        builder=builder,
+        storage=builder.build(root_provider()),
+        settings=settings,
         state=state,
         repository=repository,
-        settings=settings,
+        sat=sat,
         credentials=credentials,
+        clock=clock,
+        policy=policy,
         periods=periods,
         rfc=rfc,
-        data_root=data_root,
-        clock=clock,
+        root=root_provider,
+        dialog=dialog,
         workspace=workspace,
-        output_dir=reports,
-        database_lock=database_lock,
-        connection=connection,
+        executor=executor,
+        process=process,
     )
+
+
+def _settings_store(settings_path: Path | None, data_root: Path | None) -> SettingsStore:
+    """The configuration store, with the taxpayer list read live.
+
+    ``clients`` is a closure rather than a snapshot: the folders under the data root change
+    while the window is open (a taxpayer is added, a folder is moved), and a dropdown built
+    from a list read at launch would offer choices that no longer exist. The root itself is
+    read through the store, so a root chosen in ``[C]`` immediately becomes the folder the
+    choices come from.
+    """
+    store: SettingsStore
+    store = SettingsStore(
+        settings_path,
+        clients=lambda: _known_clients(store.root() or data_root),
+    )
+    return store
+
+
+def _known_clients(root: Path | None) -> tuple[str, ...]:
+    """The RFC-named folders under ``root``; none when there is no root to read."""
+    if root is None:
+        return ()
+    try:
+        return known_clients(root)
+    except Exception:  # an unreadable root offers nothing instead of raising
+        return ()
 
 
 def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider shares)
-    root: Path,
-    clock: Clock,
     *,
+    source: Path,
+    identity: Path,
+    clock: Clock,
     documents: DocumentRepository,
     journal: JournalEntryStore,
     runs: PipelineRunRepository,
-    mapping: DemoMappingProvider,
+    mapping: MappingProvider,
     profiles: ContributorProfileRepository,
     flags: ReviewFlagStore | None = None,
     csf_artifacts: CsfArtifactRepository | None = None,
@@ -1608,28 +2156,25 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
     ledger: LedgerQuery,
     output_dir: Path | None = None,
 ) -> ExecuteProcessUseCase:
-    """The Process flow's one owner, wired with the demo's assets, chart and shared stores.
+    """The Process flow's one owner, wired for **one taxpayer's own folders**.
 
     Every capability the orchestrator sequences is a production adapter: pypdf for the
     constancia, the zip extractor and the filesystem reader for the package, satcfdi for the
     fiscal parse and the signature verdict, §6's projection, and §8's rules behind the real
-    `PostingEligibilityValidator`. The manifest, the constancia and the package are the
-    committed ones; only the stores vary, and they vary with ``build_screen_provider``'s one
-    storage decision — in memory for a session, SQLite for an installation.
+    `PostingEligibilityValidator`.
 
-    The stores are *shared with the provider*: `documents`, `journal` and `runs` are handed in
-    rather than built here, so `[H]` reads the rows this orchestrator wrote instead of a copy
-    the screen kept. The chart is passed in for the same reason — `[V]` asks the same chart
-    the run books against whether it can resolve every role. `profiles` is shared for a third:
-    the contributor onboarding writes into it is the same record the header reads, so the
-    taxpayer the window names is the taxpayer the run onboarded (§7a).
+    Every *path* is the client's: ``source`` holds the raw packages and the extracted XMLs the
+    fiscal stage reads, ``identity`` holds the constancia the onboarding stage retains, and
+    ``output_dir`` is where the period's reports land. That is what makes one taxpayer's run
+    unable to read another's evidence: there is no path here that is not derived from the
+    context, and no shared folder to fall back to.
 
-    `flags`, `csf_artifacts`, `transactions` and `ledger` follow the same rule. The unit of
-    work in particular has to be the caller's: with a database it is the one holding the lock
-    *and* the connection the journal writes through, so a second one built here would
-    serialize nothing and commit nothing. The ledger read model follows the storage too — the
-    SQLite query reads the tables the stores write, and the in-memory one composes the two
-    stores — because a report that read a different copy would not be reporting the ledger.
+    The stores are *shared with the provider*: ``documents``, ``journal``, ``runs``,
+    ``flags``, ``csf_artifacts``, ``transactions`` and ``ledger`` are handed in rather than
+    built here, so ``[H]`` reads the rows this orchestrator wrote instead of a copy the screen
+    kept. The unit of work in particular has to be the caller's: with a database it is the one
+    holding the lock *and* the connection the journal writes through, so a second one built
+    here would serialize nothing and commit nothing.
     """
     unit = transactions if transactions is not None else InMemoryUnitOfWork()
     sink = None if output_dir is None else FilesystemOutputSink(output_dir)
@@ -1637,7 +2182,7 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
         profiles=profiles,
         runs=runs,
         stage=ProcessDocumentsUseCase(
-            reader=FilesystemExtractedXmlReader(root),
+            reader=FilesystemExtractedXmlReader(source),
             parser=SatcfdiFiscalParser(),
             verifier=SatcfdiSignatureVerifier(),
             projector=project_document,
@@ -1648,7 +2193,7 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
         ),
         clock=clock,
         onboarding=OnboardContributorUseCase(
-            sink=FilesystemCsfArtifactSink(root, clock.now),
+            sink=FilesystemCsfArtifactSink(identity, clock.now),
             parser=PdfCsfParser(),
             resolver=resolve_contributor_profile,
             artifacts=(
@@ -1658,9 +2203,9 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             clock=clock,
         ),
         ingestion=IngestDownloadedPackageUseCase(
-            sink=FilesystemSourceArtifactSink(root),
+            sink=FilesystemSourceArtifactSink(source),
             extractor=SafeZipExtractor(
-                root, ExtractionPolicy(max_total_bytes=64 * 1024 * 1024, max_entries=1_000)
+                source, ExtractionPolicy(max_total_bytes=64 * 1024 * 1024, max_entries=1_000)
             ),
         ),
         accounting=ExecuteAccountingUseCase(
@@ -1679,20 +2224,19 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             ledger=ledger,
             profile=DIOT_2025,
             sink=sink,
-            obligation=_demo_obligation(profiles),
+            obligation=_profile_obligation(profiles),
         ),
         transactions=unit,
     )
 
 
-def _demo_obligation(
+def _profile_obligation(
     profiles: ContributorProfileRepository,
 ) -> Callable[[Rfc], DiotObligation]:
     """§9's obligation, read from the persisted profile the onboarding stage wrote.
 
     Never from the layout profile: whether this client files a DIOT is a fiscal fact about the
-    contributor (§7a), and the demo answers it from the same CSF-derived record a real
-    installation would.
+    contributor (§7a), and every taxpayer answers it from their own CSF-derived record.
     """
 
     def resolve(client_rfc: Rfc) -> DiotObligation:

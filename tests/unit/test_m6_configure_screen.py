@@ -126,10 +126,9 @@ def test_every_refusal_is_reported_together() -> None:
     outcome = _save(provider, {"cliente": "   ", "carpeta_descargas": "/tmp", "nope": "x"})
 
     assert _reasons(outcome) == {
-        "cliente": "required",
         "carpeta_descargas": "absolute_path",
         "nope": "unknown_field",
-    }
+    }, "every refusal travels at once, so one save reports them all"
 
 
 # --- a refused save leaves the file alone ------------------------------------
@@ -212,7 +211,7 @@ def test_nothing_is_persisted_across_launches() -> None:
 def test_a_saved_value_is_reported_as_saved_for_the_session() -> None:
     provider = _provider()
 
-    outcome = _save(provider, {"regimen": "SIMPLIFICADO"})
+    outcome = _save(provider, {"carpeta_descargas": "cfdi 2026"})
 
     assert outcome.accepted is True
     assert outcome.detail == "saved_for_session"

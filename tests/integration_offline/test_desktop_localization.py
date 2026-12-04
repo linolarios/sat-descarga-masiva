@@ -1,7 +1,7 @@
 """The production surface speaks Spanish — rendered, not grepped (M6-DESKTOP-UI.1).
 
 A search for English in `desktop/*.js` would drown in the commentary and still miss the
-identifiers that only exist at runtime (`assets_unavailable`, `parsed=`, `onboarding`).
+identifiers that only exist at runtime (`no_evidence`, `parsed=`, `onboarding`).
 So this module reads the page the way a person does: it drives the real staged surface in
 a real browser, walks every screen and every layer, publishes what the renderer actually
 painted (`document.body.innerText`, which contains no script text and no hidden node) and
@@ -13,7 +13,7 @@ Three things it holds:
   the footer keycaps, the panel's titles, the verification probes, the form fields, the
   empty states, the stage names and the counters;
 - no internal identifier reaches a screen: the codes the application uses to *name* a
-  reason (`operation_running`, `assets_unavailable`, `parsed=`) are never the words on the
+  reason (`operation_running`, `no_evidence`, `parsed=`) are never the words on the
   panel, and the four transport codes are named in Spanish too;
 - the two launch modes the milestone must preserve are untouched: the static snapshot
   still paints the approved design's own literals, and `--demo` still shows the demo's.
@@ -41,6 +41,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
 from sat_descarga_masiva.domain.enums.request_state import RequestState
+from support.installation import build_installation
 
 pytestmark = pytest.mark.skipif(CHROME is None, reason="no headless Chrome available")
 
@@ -71,7 +72,7 @@ _ENGLISH = (
 #: The wire vocabulary: codes and counter keys. A person may see the *labels* they stand
 #: for, never the tokens.
 _IDENTIFIERS = (
-    "assets_unavailable",
+    "no_evidence",
     "operation_running",
     "one_check_failed",
     "credentials_unavailable",
@@ -124,7 +125,11 @@ def surface(tmp_path: Path, provider: Any = None) -> Iterator[Any]:
     handle = provider
     if handle is None:
         gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
-        screens = build_screen_provider(workdir=tmp_path / "source", gateway=gateway)
+        screens = build_screen_provider(
+            workdir=tmp_path / "source",
+            data_root=build_installation(tmp_path / "datos"),
+            gateway=gateway,
+        )
         assert isinstance(screens, DesktopScreenProvider)
         handle = launch(
             DemoAppStateProvider(), tmp_path, screens=screens, progress=screens.progress
@@ -263,8 +268,7 @@ def test_the_verification_screen_names_its_probes_in_spanish(tmp_path: Path) -> 
         "CREDENCIALES",
         "CONFIGURACIÓN",
         "ALMACENAMIENTO",
-        "RECURSOS",
-        "PAQUETE",
+        "EVIDENCIA",
         "CATÁLOGO DE CUENTAS",
         "FISCAL",
     ):
@@ -278,7 +282,7 @@ def test_the_configuration_form_names_its_fields_in_spanish(tmp_path: Path) -> N
     with surface(tmp_path) as handle:
         text = screen_text(handle, "C", "configure")
 
-    for field in ("CLIENTE", "CARPETA DE DESCARGAS", "EJERCICIO", "RÉGIMEN"):
+    for field in ("CARPETA DE DATOS", "CLIENTE", "CARPETA DE DESCARGAS", "RÉGIMEN"):
         assert field in text, field
     assert "GUARDAR" in text
     assert_spanish(text, "the configuration screen")
@@ -298,7 +302,7 @@ def test_a_running_and_a_finished_process_are_described_in_spanish(tmp_path: Pat
 
     text = seen.get("body", "")
     assert "COMPLETADA" in text
-    for stage in ("REGISTRO", "INGESTA", "FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
+    for stage in ("REGISTRO", "FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
         assert stage in text, stage
     assert "PROCESADOS=" in text and "EN CUARENTENA=" in text
     assert_spanish(text, "a finished run")

@@ -354,6 +354,24 @@ html, body {
   letter-spacing: 1px;
 }
 .screen-input.is-focused { background: var(--fg); color: var(--dark); }
+/* A reported value: the folder the picker returned, the régimen the constancia states. Read
+   as text rather than as an empty box waiting for input. */
+.screen-input.is-readonly { opacity: 0.7; border-style: dashed; }
+.screen-button {
+  flex: 0 0 auto;
+  height: 32px;
+  margin-left: 12px;
+  padding: 0 12px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--fg);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 20px;
+  letter-spacing: 1px;
+  cursor: pointer;
+}
+.screen-button:hover { background: var(--fg); color: var(--dark); }
 .screen-rule { height: 2px; margin: 8px 0; background: var(--fg); opacity: 0.6; }
 
 /* ---------- client strip ---------- */

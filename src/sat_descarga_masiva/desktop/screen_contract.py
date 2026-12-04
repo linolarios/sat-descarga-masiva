@@ -136,8 +136,16 @@ def screen_view_to_wire(view: ScreenView) -> dict[str, Any]:
             # ``options`` travels with the field: a value that must be one of a closed
             # set is a choice the page draws as a dropdown, and dropping the set here
             # would leave it drawing a text box for a value only the folder can name.
+            # ``read_only`` travels for the same reason: a value the application reports
+            # rather than accepts (the chosen folder, the régimen from the constancia)
+            # must not be drawn as something a person can type into.
             "fields": [
-                {"field": field.field, "value": field.value, "options": list(field.options)}
+                {
+                    "field": field.field,
+                    "value": field.value,
+                    "options": list(field.options),
+                    "read_only": field.read_only,
+                }
                 for field in view.fields
             ],
         }

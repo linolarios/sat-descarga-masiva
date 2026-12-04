@@ -39,6 +39,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
 from sat_descarga_masiva.domain.enums.request_state import RequestState
+from support.installation import build_installation
 
 pytestmark = pytest.mark.skipif(CHROME is None, reason="no headless Chrome available")
 
@@ -81,7 +82,11 @@ def observations(dom: str) -> dict[str, str]:
 def surface(tmp_path: Path) -> Iterator[tuple[Any, DesktopScreenProvider]]:
     """The staged surface with the real screen provider behind it, served over loopback."""
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
-    provider = build_screen_provider(workdir=tmp_path / "source", gateway=gateway)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source",
+        data_root=build_installation(tmp_path / "datos"),
+        gateway=gateway,
+    )
     assert isinstance(provider, DesktopScreenProvider)
     handle = launch(DemoAppStateProvider(), tmp_path, screens=provider, progress=provider.progress)
     try:

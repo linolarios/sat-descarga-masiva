@@ -107,7 +107,7 @@ class Pipeline:
         return self.use_case.process(artifacts, contributor_rfc=RFC, run_id=run_id)
 
     def record(self, uuid: str) -> DocumentRecord | None:
-        return SqliteDocumentRepository(self.conn).get(Uuid(uuid))
+        return SqliteDocumentRepository(self.conn).get(RFC, Uuid(uuid))
 
     def open_flags(self, uuid: str) -> tuple[ReviewFlagRecord, ...]:
         return SqliteReviewFlagStore(self.conn).open_flags(

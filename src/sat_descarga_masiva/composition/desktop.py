@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import cast
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider, PersistenceScope
+from sat_descarga_masiva.application.ports.desktop_dialogs import DirectoryChooser
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.composition.providers.app_state import RealAppStateProvider
@@ -58,73 +59,94 @@ USAGE = (
     f"usage: python -m sat_descarga_masiva.composition.desktop [{DEV_SERVER_FLAG}] [{DEMO_FLAG}]"
 )
 
-#: The environment variable naming the installation the header reports (§7).
+#: The environment variable naming the installation this launch reports on. It is a
+#: **first-run seed** and a test hook, never an override: once a folder is chosen in ``[C]``
+#: the saved value wins and this variable is not consulted again.
 DATA_ROOT_ENV = "SAT_DESCARGA_DATA_ROOT"
 
 #: The environment variable naming the database file explicitly — an operator override
 #: for the one file whose location a deployment may need to choose for itself.
 DB_PATH_ENV = "SAT_DESCARGA_DB_PATH"
 
-#: The installation's file names, all relative to :func:`storage_directory`.
+#: The environment variable naming the directory this installation keeps **its own**
+#: configuration in. Set by CI and by a portable install; otherwise the platform's own place
+#: for application state.
+INSTALL_DIR_ENV = "SAT_DESCARGA_INSTALL_DIR"
+
+#: This application's directory name inside the platform's configuration directory.
+APP_DIR_NAME = "sat-descarga"
+
+#: The installation's file names.
 DB_FILE_NAME = "sat-descarga.sqlite3"
 SETTINGS_FILE_NAME = "configuracion.conf"
 
+_OUTPUT_DIR_NAME = OUTPUT_DIR_NAME
 
-def data_root() -> Path | None:
-    """The installation this launch reports on, or ``None`` when it was not named.
 
-    ``None`` is a fact and not a default: a header that guessed a directory would
-    announce a taxpayer nobody configured.
+def installation_directory() -> Path:
+    """Where this installation keeps ``configuracion.conf`` — **never** under the data root.
+
+    The bootstrap problem this function exists for: the settings file records *which folder*
+    holds the taxpayer data, so it cannot live in that folder — a launch that did not already
+    know the root could never find the file that tells it. So the file lives at a location that
+    is knowable before any choice is made and always answers:
+
+    - ``SAT_DESCARGA_INSTALL_DIR`` when set (CI, a hermetic test, a portable install);
+    - ``%APPDATA%\\sat-descarga`` on Windows;
+    - ``$XDG_CONFIG_HOME/sat-descarga``, falling back to ``~/.config/sat-descarga``.
+
+    No new dependency: three branches and an environment lookup, in the same explicit style as
+    ``desktop/platform_backend.py``. The directory is created lazily on the first save, so
+    reading the path is never a write.
     """
+    named = os.environ.get(INSTALL_DIR_ENV)
+    if named:
+        return Path(named).expanduser()
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / APP_DIR_NAME
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".config"
+    return base / APP_DIR_NAME
+
+
+def settings_path() -> Path:
+    """``configuracion.conf`` in the installation directory — the one durable setting file."""
+    return installation_directory() / SETTINGS_FILE_NAME
+
+
+def data_root(saved: str | None = None) -> Path | None:
+    """The data folder this launch uses: the saved choice, else the seed, else nothing.
+
+    Order is the whole rule. A folder chosen with the picker is a decision the person made and
+    it always wins; ``SAT_DESCARGA_DATA_ROOT`` only seeds a first run (CI, a demo, a test), so
+    exporting a different variable can never silently redirect a configured installation. With
+    neither, ``None`` is the honest answer and the screens say *no folder chosen yet*.
+    """
+    stored = (saved or "").strip()
+    if stored:
+        return Path(stored).expanduser()
     named = os.environ.get(DATA_ROOT_ENV)
     return Path(named).expanduser() if named else None
 
 
-def storage_directory() -> Path | None:
-    """The one directory this launch keeps durable state in, or ``None`` for a session.
+def database_path(root: Path | None) -> Path | None:
+    """The database file for ``root``: an explicit ``SAT_DESCARGA_DB_PATH`` wins, else the root.
 
-    One resolver, because three paths must agree: the database, ``configuracion.conf`` and
-    ``output/`` are three halves of one decision, and deriving them independently is how a
-    launch ends up with a durable database and session-only settings — reporting itself as
-    persistent while quietly forgetting the configuration.
-
-    ``SAT_DESCARGA_DATA_ROOT`` names it (§7: the folder a person configured). Failing that,
-    an explicitly named database file names it by implication — its parent directory — so an
-    operator override cannot desynchronize the other two. Neither set: ``None``, and this
-    launch persists nothing.
-    """
-    named = os.environ.get(DATA_ROOT_ENV)
-    if named:
-        return Path(named).expanduser()
-    database = os.environ.get(DB_PATH_ENV)
-    if database:
-        return Path(database).expanduser().parent
-    return None
-
-
-def database_path() -> Path | None:
-    """The database file, or ``None`` when this launch keeps nothing.
-
-    An explicit ``SAT_DESCARGA_DB_PATH`` wins (that is what *explicit* means); otherwise the
-    file is :data:`DB_FILE_NAME` inside :func:`storage_directory`.
+    The database follows the chosen folder, so switching folders switches ledgers — which is
+    what a person who picks a different data set means. The override names a *file* only: it
+    does not imply a root any more, so the two decisions cannot desynchronize.
     """
     named = os.environ.get(DB_PATH_ENV)
     if named:
         return Path(named).expanduser()
-    directory = storage_directory()
-    return None if directory is None else directory / DB_FILE_NAME
+    return None if root is None else root / DB_FILE_NAME
 
 
-def settings_path() -> Path | None:
-    """``configuracion.conf`` beside the database, so a saved setting outlives the window."""
-    directory = storage_directory()
-    return None if directory is None else directory / SETTINGS_FILE_NAME
-
-
-def output_directory() -> Path | None:
-    """The ``output/`` folder §11 M4/M5 write into, under the same directory as the rest."""
-    directory = storage_directory()
-    return None if directory is None else directory / OUTPUT_DIR_NAME
+def output_directory(root: Path | None) -> Path | None:
+    """The ``output/`` folder §11 M4/M5 write into, beside the taxpayer folders."""
+    return None if root is None else root / _OUTPUT_DIR_NAME
 
 
 def build_provider(
@@ -140,49 +162,73 @@ def build_provider(
     if demo:
         return DemoAppStateProvider()
     wiring = screens if screens is not None else build_screen_provider()
-    persisted = database_path() is not None
     return RealAppStateProvider(
         profiles=wiring.profiles,
         clock=SystemClock(),
-        data_root=data_root(),
+        # The root is read *through the store* on every call, so a folder chosen in ``[C]``
+        # is the one the header reports on without a restart.
+        data_root=data_root(wiring.settings.values().get("carpeta_datos")),
         selected=lambda: wiring.settings.values().get("cliente"),
-        # Said out loud because it is a property of the storage, not a promise: a launch
-        # with a database says its state survives, and one without says it does not.
-        persistence=PersistenceScope.PERSISTED if persisted else PersistenceScope.SESSION,
+        # Said out loud because it is a property of the storage, not a promise: the settings
+        # file is what survives a window, and it always exists (the installation directory).
+        persistence=(
+            PersistenceScope.PERSISTED if wiring.settings.durable else PersistenceScope.SESSION
+        ),
     )
 
 
-def build_screen_provider(*, demo: bool = False) -> DesktopScreenProvider:
+def build_screen_provider(
+    *, demo: bool = False, dialog: DirectoryChooser | None = None
+) -> DesktopScreenProvider:
     """The menu's data source: the real provider, wired with the flows it dispatches to.
 
     The screens run the application's own use cases; only the external boundaries (the
-    SAT gateway, the sleeper, the credential source) are doubled, and only here. P2
-    replaces the scripted gateway with the live one and nothing above this line changes.
+    SAT gateway, the sleeper, the credential source) are doubled, and only here.
 
-    The storage comes from :func:`storage_directory`, so the database, the configuration file
-    and the reports all follow the same decision. A ``--demo`` launch asks for none of them:
-    it shows a drawing, keeps nothing, and writes its reports into the workspace it removes
-    when the window closes.
+    Two locations, two decisions, and neither is derived from the other:
+
+    - the **installation directory** holds ``configuracion.conf`` — it is knowable before any
+      folder is chosen, which is the only way the chosen folder can be remembered;
+    - the **data root** is the folder that file names, or the first-run seed; the database and
+      ``output/`` follow it, and the root is re-read on every request so a folder chosen in
+      ``[C]`` takes effect immediately.
 
     The concrete type is returned because the caller owns the launch's lifecycle: it closes
-    the provider, which is what releases the directory the retained originals live in — and
-    the database connection. The cast is the composition root acknowledging that it knows
-    what it asked composition for; everything above this line still sees only the port.
+    the provider, which is what releases the workspace and the database connection. The cast
+    is the composition root acknowledging that it knows what it asked composition for;
+    everything above this line still sees only the port.
     """
     if demo:
         return cast(DesktopScreenProvider, build_desktop_screen_provider())
+    path = settings_path()
     return cast(
         DesktopScreenProvider,
         build_desktop_screen_provider(
-            db_path=database_path(),
-            settings_path=settings_path(),
-            output_dir=output_directory(),
-            # The installation whose client folders are the choices in ``[C]`` and whose
-            # selection every screen resolves per request: the same directory the header
-            # reads, so the two cannot name different taxpayers.
+            settings_path=path,
+            # The seed and the saved choice, read on every request: this callable is what
+            # makes a chosen folder the *current* one without a restart.
+            root_provider=lambda: data_root(_saved_root(path)),
             data_root=data_root(),
+            dialog=dialog,
         ),
     )
+
+
+def _saved_root(path: Path) -> str | None:
+    """The folder a previous launch recorded, read from the installation's own file.
+
+    Read through the store's tolerant parser rather than a second one: a hand-edited or
+    truncated file must degrade to "no folder chosen", never to a crash at launch.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name.strip() == "carpeta_datos" and value.strip():
+            return value.strip()
+    return None
 
 
 def run_dev_server(
@@ -218,7 +264,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     demo = DEMO_FLAG in args
-    screens = build_screen_provider(demo=demo)
+    # The picker is built before the provider and *resolved* after the window exists: the
+    # screen asking for a folder is what opens the dialog, and the host owns the window.
+    opened: list[host.Surface] = []
+    dialog = host.PywebviewDirectoryChooser(lambda: opened[0].window if opened else None)
+    screens = build_screen_provider(demo=demo, dialog=None if demo else dialog)
     provider = build_provider(demo=demo, screens=screens)
     progress = screens.progress
     if demo:
@@ -227,8 +277,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(DEMO_WARNING, file=sys.stderr)
     try:
         if DEV_SERVER_FLAG in args:
+            # The dev server has no window to open a native dialog on: the picker answers
+            # ``directory_unavailable`` there, which is the honest answer for a browser tab.
             return run_dev_server(provider, screens, progress)
-        return host.run(provider, screens=screens, progress=progress)
+        return host.run(
+            provider,
+            screens=screens,
+            progress=progress,
+            on_open=opened.append,
+        )
     finally:
         # One owner, one lifecycle: the launch that created the workspace is the one that
         # removes it — after the window's loop returned, or after it raised. `close` waits for

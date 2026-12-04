@@ -18,10 +18,7 @@ implies the list survived a restart.
 
 from __future__ import annotations
 
-import io
 import time
-import zipfile
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -35,22 +32,32 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     ScreenRequestError,
 )
 from sat_descarga_masiva.composition import demo_assets
-from sat_descarga_masiva.composition.demo_assets import DemoAssets
 from sat_descarga_masiva.composition.providers.desktop import (
     DEMO_RFC,
     DesktopScreenProvider,
     build_screen_provider,
 )
-from sat_descarga_masiva.domain.model.results import Package
-from sat_descarga_masiva.domain.model.source import sha256_hex
+from support.installation import build_installation
 
 PERIOD = Period(2026, 11)
 #: §7's run identity: the taxpayer *and* the month, so two clients never share a row.
 RUN_ID = f"process-{DEMO_RFC}-2026-11"
 
 
-def _provider(tmp_path: Path, **kwargs: object) -> DesktopScreenProvider:
-    provider = build_screen_provider(workdir=tmp_path / "source", **kwargs)  # type: ignore[arg-type]
+def _provider(tmp_path: Path, *, broken_evidence: bool = False) -> DesktopScreenProvider:
+    """A launch over a complete installation inside ``tmp_path``.
+
+    ``broken_evidence`` keeps only the CFDI 3.3 the package carries: a document §11 says is
+    never a partial parse, so the fiscal stage quarantines it and §7's rule makes the run a
+    client error at that stage — a real failure with a real run row, not a defect.
+    """
+    root = build_installation(tmp_path)
+    if broken_evidence:
+        extracted = root / DEMO_RFC / "source" / "extracted"
+        for path in extracted.rglob("*.xml"):
+            if path.stem == demo_assets.PROJECTED_UUID:
+                path.unlink()
+    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
     assert isinstance(provider, ScreenProvider)
     assert isinstance(provider, DesktopScreenProvider)
     return provider
@@ -68,26 +75,6 @@ def _run(provider: DesktopScreenProvider) -> None:
     started = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
     assert started.accepted is True
     _settle(provider)
-
-
-def _hostile_assets() -> DemoAssets:
-    """The demo's real inputs with one hostile member: extraction refuses it, for real.
-
-    The manifest hashes *this* package, so the only thing wrong is the member path — which
-    is exactly what §6a's traversal guard exists to refuse, and an ``ExtractionError`` is an
-    expected operational failure rather than a defect.
-    """
-    assets = demo_assets.resolve()
-    assert assets is not None
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("../fuera.xml", b"<cfdi:Comprobante/>")
-    content = buffer.getvalue()
-    return replace(
-        assets,
-        package=Package(assets.package.package_id, content),
-        manifest=replace(assets.manifest, sha256=sha256_hex(content)),
-    )
 
 
 # --- the empty state is a real state ----------------------------------------
@@ -118,7 +105,9 @@ def test_a_run_is_listed_with_the_counters_the_stages_wrote(tmp_path: Path) -> N
     assert record.period == PERIOD
     assert record.outcome is OperationStatus.COMPLETED
     assert record.documents == 1, "the fiscal stage parsed one document"
-    assert record.packages == 1, "the ingestion stage retained one package"
+    # The evidence was already extracted when the run started (a download put it there), so
+    # this run ingested no package: the counter says 0 because nothing was ingested.
+    assert record.packages == 0
     assert record.detail is None
     assert view.detail is None
 
@@ -135,7 +124,8 @@ def test_the_listed_row_is_the_row_the_orchestrator_persisted(tmp_path: Path) ->
     assert listed.run_id == persisted.run_id
     counts = {report.stage: dict(report.counts) for report in persisted.per_stage}
     assert listed.documents == counts["fiscal"]["parsed"]
-    assert listed.packages == counts["ingestion"]["packages"]
+    assert "ingestion" not in counts, "artifacts were supplied, so no package was ingested"
+    assert listed.packages == 0
     assert listed.detail == persisted.failed_stage
 
 
@@ -163,8 +153,8 @@ def test_an_unknown_record_is_a_caller_error(tmp_path: Path) -> None:
 
 
 def test_a_failed_run_is_listed_with_the_stage_it_failed_at(tmp_path: Path) -> None:
-    """A package whose member escapes the extraction root: a real stage failure, persisted."""
-    provider = _provider(tmp_path, assets=_hostile_assets())
+    """Evidence the fiscal stage cannot parse: a real stage failure, persisted as a row."""
+    provider = _provider(tmp_path, broken_evidence=True)
 
     _run(provider)
     report = provider.progress.report
@@ -174,45 +164,21 @@ def test_a_failed_run_is_listed_with_the_stage_it_failed_at(tmp_path: Path) -> N
     assert view.records, "a failed run is still a run"
     record = view.records[0]
     assert record.outcome is OperationStatus.FAILED
-    assert record.detail == "ingestion"
+    assert record.detail == "fiscal", "§7: nothing parsed is a client error at that stage"
     assert record.documents == 0
 
 
-def _tampered_assets() -> DemoAssets:
-    """The demo's package with one byte changed, under the manifest that describes the original.
-
-    §6a.2's other edge: the bytes are not the artifact the manifest records. That used to
-    escape as a bare ``ValueError`` — a defect the stage boundary re-raises — so the corrupt
-    package left no run behind and the screen could only answer ``operation_failed``.
-    """
-    assets = demo_assets.resolve()
-    assert assets is not None
-    return replace(
-        assets,
-        package=Package(assets.package.package_id, assets.package.content + b"\x00"),
-    )
-
-
-def test_a_package_that_fails_its_hash_is_persisted_as_an_ingestion_failure(
+def test_an_empty_evidence_folder_is_refused_before_any_run_row_exists(
     tmp_path: Path,
 ) -> None:
-    """The failure reaches the run record and the screen, with the stage §6a.2 names."""
-    provider = _provider(tmp_path, assets=_tampered_assets())
+    """No evidence is not a failed run: nothing was attempted, so nothing is recorded."""
+    root = build_installation(tmp_path, evidence=False)
+    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
 
-    _run(provider)
-    report = provider.progress.report
-    view = provider.query(ScreenName.HISTORY)
+    outcome = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
 
-    assert report is not None
-    assert report.accepted is True, "the orchestrator returned a run: it recorded the failure"
-    assert report.status == "failed"
-    assert report.failed_stage == "ingestion"
-    assert report.detail == "ingestion"
-    assert view.records, "the corrupt package is a run, not a silence"
-    assert view.records[0].outcome is OperationStatus.FAILED
-    assert view.records[0].detail == "ingestion"
-    assert view.records[0].packages == 0, "nothing was retained for an unverified package"
-    assert not (tmp_path / "source" / "raw").exists()
+    assert (outcome.accepted, outcome.detail) == (False, "no_evidence")
+    assert provider.query(ScreenName.HISTORY).records == ()
 
 
 # --- the download is not history --------------------------------------------

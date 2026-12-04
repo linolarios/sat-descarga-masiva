@@ -412,7 +412,7 @@ def _related_document(
         for record in store.for_source(contributor_rfc, uuid)
     )
     metodo_pago, total, moneda = _original_facts(
-        uuid, sources.documents, sources.xml_reader, sources.parser
+        contributor_rfc, uuid, sources.documents, sources.xml_reader, sources.parser
     )
     return RelatedDocument(
         uuid=uuid,
@@ -425,6 +425,7 @@ def _related_document(
 
 
 def _original_facts(
+    contributor_rfc: Rfc,
     uuid: Uuid,
     documents: DocumentRepository | None,
     xml_reader: ExtractedXmlReader | None,
@@ -436,11 +437,15 @@ def _original_facts(
     stored artifact and not from the related document's header: `CfdiRelacionados` states a
     UUID, never what the original said. `build_fiscal_document` is the one translation M2 has,
     so a Total this stage hands on is normalized exactly as the posting rules see one.
+
+    ``contributor_rfc`` is the taxpayer whose books are being written: a related document is
+    looked up in *that* contributor's projection, because the same UUID may also exist in
+    somebody else's books and reading theirs would describe a document this run never saw.
     """
     if documents is None or xml_reader is None or parser is None:
         return None, None, None
     try:
-        record = documents.get(uuid)
+        record = documents.get(contributor_rfc, uuid)
         if record is None:
             return None, None, None
         artifact = ExtractedXml(record.uuid.value, record.tipo, record.source_hash)

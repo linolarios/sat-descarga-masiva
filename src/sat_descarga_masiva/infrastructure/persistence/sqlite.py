@@ -80,7 +80,7 @@ from sat_descarga_masiva.domain.model.source import SourceIdentity
 from sat_descarga_masiva.domain.model.value_objects import RequestId, Rfc, Uuid
 from sat_descarga_masiva.domain.policy.money import amount_as_text, amount_from_text
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 """SQLite schema version written to ``PRAGMA user_version`` by ``init_schema``.
 
 1 = M1 ledger tables (download_jobs, download_cursors, source_records)
@@ -97,6 +97,15 @@ SCHEMA_VERSION = 6
     the §8a/mapping-config account a role resolved to when the leg was posted, so a POSTED
     leg stays explainable without the client's current YAML (NULL on a leg nothing
     was posted to — a PROPOSED/refused audit row)
+7 = multi-taxpayer document identity: ``documents`` is keyed by
+    ``(contributor_rfc, uuid)`` instead of ``uuid`` alone, because one CFDI belongs to
+    two taxpayers' books at once (§4/§7)
+
+This project is in development and has no production database: a file written by a build
+before v7 has the old ``documents`` primary key, and ``CREATE TABLE IF NOT EXISTS`` will
+not change it. Such a file must be **deleted** before this build is used — there is no
+migration for it, no row copy and no refusal, by decision (a development reset, not a
+runtime behaviour).
 """
 
 _CREATE_DOWNLOAD_JOBS = """
@@ -195,8 +204,8 @@ SELECT uuid, sha256 FROM source_records WHERE uuid = ?
 
 _CREATE_DOCUMENTS = """
 CREATE TABLE IF NOT EXISTS documents (
-    uuid TEXT PRIMARY KEY,
     contributor_rfc TEXT NOT NULL,
+    uuid TEXT NOT NULL,
     perspective TEXT NOT NULL,
     tipo TEXT NOT NULL,
     version TEXT NOT NULL,
@@ -206,9 +215,16 @@ CREATE TABLE IF NOT EXISTS documents (
     source_hash TEXT NOT NULL,
     first_seen_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
-    last_run_id TEXT
+    last_run_id TEXT,
+    PRIMARY KEY (contributor_rfc, uuid)
 )
 """
+
+#: A document is identified by **whose book it lands in plus its UUID** (§4/§7). One CFDI
+#: legitimately appears twice — as a recibido under the receiver and as an emitido under the
+#: issuer — so ``uuid`` alone is not an identity, and the index keeps the by-uuid question a
+#: lookup rather than a scan.
+_CREATE_DOCUMENTS_BY_UUID = "CREATE INDEX IF NOT EXISTS documents_by_uuid ON documents (uuid)"
 
 _CREATE_FISCAL_EVENTS = """
 CREATE TABLE IF NOT EXISTS fiscal_events (
@@ -463,6 +479,13 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     # so the posting-time account is an additive column, not a statement this ladder can
     # carry. ``_ensure_line_resolved_account`` adds it, idempotently.
     6: (),
+    # The same shape as v5/v6, for a different reason: the v7 change is ``documents``'
+    # *primary key*, and a key is not something ``CREATE TABLE IF NOT EXISTS`` can alter
+    # on a table that already exists. The shape lives in step 2's statement, which now
+    # creates the composite key — a database built before v7 must be deleted, not
+    # migrated (see ``SCHEMA_VERSION``). This version number exists so a file's age is
+    # still recorded, and carries no statements.
+    7: (),
 }
 
 _DOCUMENT_COLUMNS = """
@@ -475,11 +498,11 @@ INSERT INTO documents ({_DOCUMENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 """
 
 _SELECT_DOCUMENT = f"""
-SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE uuid = ?
+SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE contributor_rfc = ? AND uuid = ?
 """
 
 _UPDATE_DOCUMENT_PROJECTION = """
-UPDATE documents SET last_seen_at = ?, last_run_id = ? WHERE uuid = ?
+UPDATE documents SET last_seen_at = ?, last_run_id = ? WHERE contributor_rfc = ? AND uuid = ?
 """
 
 _EVENT_COLUMNS = """
@@ -904,7 +927,10 @@ def _rekey_documents(conn: sqlite3.Connection) -> int:
         new_id = _taxpayer_scoped_run_id(row["last_run_id"], row["contributor_rfc"])
         if new_id is None:
             continue
-        conn.execute("UPDATE documents SET last_run_id = ? WHERE uuid = ?", (new_id, row["uuid"]))
+        conn.execute(
+            "UPDATE documents SET last_run_id = ? WHERE contributor_rfc = ? AND uuid = ?",
+            (new_id, row["contributor_rfc"], row["uuid"]),
+        )
         changed += 1
     return changed
 
@@ -1261,11 +1287,13 @@ def _run_from_row(row: sqlite3.Row) -> PipelineRun:
 class SqliteDocumentRepository:
     """DocumentRepository over the `documents` projection (§4).
 
-    A re-save of the same ``(uuid, source_hash)`` identity runs a targeted UPDATE
-    of the projection fields only — never ``INSERT OR REPLACE``, which would
+    A re-save of the same ``(contributor_rfc, uuid, source_hash)`` identity runs a targeted
+    UPDATE of the projection fields only — never ``INSERT OR REPLACE``, which would
     delete and reinsert the row (and later cascade an FK delete) — and the
-    identity fields stay write-once. A same-UUID/different-hash save is an
-    integrity conflict (§6) and the stored row is left untouched.
+    identity fields stay write-once. A same-UUID/different-hash save *for the same
+    contributor* is an integrity conflict (§6) and the stored row is left untouched; the
+    same UUID under a different contributor is a different document, because one CFDI
+    belongs to both sides' books (§4/§7).
 
     ``commit=False`` makes the write durable only when an explicit unit of work
     (M2.8's per-document transaction) says so: this repository's own COMMIT would
@@ -1277,6 +1305,7 @@ class SqliteDocumentRepository:
         self._conn = conn
         self._commit_writes = commit
         self._conn.execute(_CREATE_DOCUMENTS)
+        self._conn.execute(_CREATE_DOCUMENTS_BY_UUID)
 
     def save(self, record: DocumentRecord) -> None:
         incoming = replace(
@@ -1284,7 +1313,9 @@ class SqliteDocumentRepository:
             first_seen_at=_utc(record.first_seen_at),
             last_seen_at=_utc(record.last_seen_at),
         )
-        existing = self._conn.execute(_SELECT_DOCUMENT, (incoming.uuid.value,)).fetchone()
+        existing = self._conn.execute(
+            _SELECT_DOCUMENT, (incoming.contributor_rfc.value, incoming.uuid.value)
+        ).fetchone()
         if existing is None:
             self._conn.execute(
                 _INSERT_DOCUMENT,
@@ -1307,20 +1338,23 @@ class SqliteDocumentRepository:
             return
         if existing["source_hash"] != incoming.source_hash:
             raise SourceHashConflict(
-                f"document {incoming.uuid.value} already recorded with a different source hash"
+                f"document {incoming.uuid.value} of {incoming.contributor_rfc.value} already"
+                " recorded with a different source hash"
             )
         self._conn.execute(
             _UPDATE_DOCUMENT_PROJECTION,
             (
                 _iso(max(_from_iso(existing["last_seen_at"]), incoming.last_seen_at)),
                 incoming.last_run_id,
+                incoming.contributor_rfc.value,
                 incoming.uuid.value,
             ),
         )
         self._commit_write()
 
-    def get(self, uuid: Uuid) -> DocumentRecord | None:
-        row = self._conn.execute(_SELECT_DOCUMENT, (uuid.value,)).fetchone()
+    def get(self, contributor_rfc: Rfc, uuid: Uuid) -> DocumentRecord | None:
+        """One contributor's view of one document — the only identity a document has (§4)."""
+        row = self._conn.execute(_SELECT_DOCUMENT, (contributor_rfc.value, uuid.value)).fetchone()
         return None if row is None else _document_from_row(row)
 
     def _commit_write(self) -> None:

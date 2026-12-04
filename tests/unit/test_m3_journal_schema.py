@@ -220,7 +220,7 @@ def _proposed_entry() -> ProposedJournalEntry:
 
 def test_the_ladder_adds_the_four_m3_tables() -> None:
     conn = _conn()
-    assert _user_version(conn) == SCHEMA_VERSION == 6
+    assert _user_version(conn) == SCHEMA_VERSION == 7
     assert _table_names(conn) >= set(M3_TABLES)
 
 
@@ -330,12 +330,12 @@ def test_a_v3_database_upgrades_to_the_current_version_and_keeps_its_rows() -> N
 
     init_schema(conn)
 
-    assert _user_version(conn) == SCHEMA_VERSION == 6
+    assert _user_version(conn) == SCHEMA_VERSION == 7
     assert _table_names(conn) >= set(M3_TABLES)
     row = conn.execute("SELECT sha256 FROM source_records WHERE uuid = ?", (UUID_TEXT,)).fetchone()
     assert row[0] == HASH
     init_schema(conn)  # idempotent on an already-migrated v6 database
-    assert _user_version(conn) == 6
+    assert _user_version(conn) == SCHEMA_VERSION
 
 
 def test_a_v4_database_upgrades_and_keeps_its_rows() -> None:
@@ -356,7 +356,7 @@ def test_a_v4_database_upgrades_and_keeps_its_rows() -> None:
 
     init_schema(conn)
 
-    assert _user_version(conn) == SCHEMA_VERSION == 6
+    assert _user_version(conn) == SCHEMA_VERSION == 7
     assert _column_spec(conn, "journal_entries", "assumptions")["default"] == "'[]'"
     assert _trigger_names(conn) == guards  # the v4 guards are left exactly as they were
     row = conn.execute(
@@ -368,7 +368,7 @@ def test_a_v4_database_upgrades_and_keeps_its_rows() -> None:
     ).fetchone()
     assert tuple(line) == ("total", AccountRole.CLIENTES.value, "116.00", None)
     init_schema(conn)  # idempotent on an already-migrated v6 database
-    assert _user_version(conn) == 6
+    assert _user_version(conn) == SCHEMA_VERSION
 
 
 def test_a_v4_upgrade_lands_on_the_same_schema_a_fresh_database_gets() -> None:
@@ -386,7 +386,7 @@ def test_a_v4_upgrade_lands_on_the_same_schema_a_fresh_database_gets() -> None:
     init_schema(upgraded)
     fresh = _conn()
 
-    assert _user_version(upgraded) == _user_version(fresh) == SCHEMA_VERSION == 6
+    assert _user_version(upgraded) == _user_version(fresh) == SCHEMA_VERSION == 7
     for table in M3_TABLES:
         assert list(upgraded.execute(f"PRAGMA table_info({table})")) == list(
             fresh.execute(f"PRAGMA table_info({table})")
@@ -411,14 +411,14 @@ def test_a_v5_database_upgrades_and_keeps_its_rows() -> None:
 
     init_schema(conn)
 
-    assert _user_version(conn) == SCHEMA_VERSION == 6
+    assert _user_version(conn) == SCHEMA_VERSION == 7
     assert _trigger_names(conn) == guards  # the v5 guards are left exactly as they were
     row = conn.execute(
         "SELECT line_key, account_role, amount, resolved_account FROM journal_lines"
     ).fetchone()
     assert tuple(row) == ("total", AccountRole.CLIENTES.value, "116.00", None)
     init_schema(conn)  # idempotent on an already-migrated v6 database
-    assert _user_version(conn) == 6
+    assert _user_version(conn) == SCHEMA_VERSION
 
 
 def test_a_v5_upgrade_lands_on_the_same_schema_a_fresh_database_gets() -> None:
@@ -432,7 +432,7 @@ def test_a_v5_upgrade_lands_on_the_same_schema_a_fresh_database_gets() -> None:
     init_schema(upgraded)
     fresh = _conn()
 
-    assert _user_version(upgraded) == _user_version(fresh) == SCHEMA_VERSION == 6
+    assert _user_version(upgraded) == _user_version(fresh) == SCHEMA_VERSION == 7
     for table in M3_TABLES:
         assert list(upgraded.execute(f"PRAGMA table_info({table})")) == list(
             fresh.execute(f"PRAGMA table_info({table})")

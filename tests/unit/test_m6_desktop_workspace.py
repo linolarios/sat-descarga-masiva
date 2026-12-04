@@ -33,6 +33,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
     SourceWorkspace,
     build_screen_provider,
 )
+from support.installation import build_installation
 
 PERIOD = Period(2026, 11)
 
@@ -89,8 +90,8 @@ def test_a_workspace_left_through_an_exception_is_still_removed() -> None:
 # --- the provider is the launch ----------------------------------------------
 
 
-def test_a_launch_that_owns_its_directory_removes_it_on_close() -> None:
-    provider = build_screen_provider()
+def test_a_launch_that_owns_its_directory_removes_it_on_close(tmp_path: Path) -> None:
+    provider = build_screen_provider(data_root=build_installation(tmp_path))
 
     workspace = provider.workspace
     assert workspace is not None and workspace.owned is True
@@ -100,7 +101,7 @@ def test_a_launch_that_owns_its_directory_removes_it_on_close() -> None:
     started = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
     assert started.accepted is True
     _settle(provider)
-    assert (path / "raw").is_dir(), "the run retained its originals while the launch lived"
+    assert path.is_dir(), "the launch's own directory lives as long as the launch"
 
     assert provider.close() is True
     assert not path.exists()
@@ -125,16 +126,18 @@ class _BlockedProcess:
         self.started = threading.Event()
         self.release = threading.Event()
 
-    def run(self, **_kwargs: object) -> object:
+    def run(self, *_args: object, **_kwargs: object) -> object:
         self.started.set()
         assert self.release.wait(timeout=10), "the test never released the run"
         raise RuntimeError("the window closed under the run")
 
 
-def test_close_never_deletes_a_package_an_operation_is_still_reading() -> None:
+def test_close_never_deletes_a_package_an_operation_is_still_reading(tmp_path: Path) -> None:
     """The wait comes first: files a live run needs are not removed, even at shutdown."""
     blocked = _BlockedProcess()
-    provider = build_screen_provider(process=cast(Any, blocked))
+    provider = build_screen_provider(
+        process=cast(Any, blocked), data_root=build_installation(tmp_path)
+    )
     workspace = provider.workspace
     assert workspace is not None
     path = workspace.path

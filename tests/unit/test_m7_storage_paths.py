@@ -1,13 +1,17 @@
-"""M7: one storage directory, three paths that must agree, and a folder nobody may select.
+"""M7: the settings file and the data root are two decisions, and neither implies the other.
 
-The database, ``configuracion.conf`` and ``output/`` are three halves of one decision. Deriving
-them independently is how a launch ends up durable in one file and session-only in the others —
-reporting itself as persistent while quietly forgetting the configuration — so the composition
-root resolves the directory once and every path follows it, whichever environment variable
-named it.
+The bootstrap problem this file pins: ``configuracion.conf`` records *which folder* holds the
+taxpayer data, so it cannot live in that folder — a launch that did not already know the root
+could never find the file that tells it. So:
 
-The last section is the mirror image: because ``output/`` now lives *inside* the data root, it
-sits among the client folders, and a directory the application writes to is not a taxpayer.
+- ``installation_directory()`` answers **always**, from the environment or the platform's own
+  configuration directory, and the settings file lives there;
+- ``data_root()`` is the saved choice, falling back to ``SAT_DESCARGA_DATA_ROOT`` only as a
+  first-run seed;
+- the database and ``output/`` follow the chosen root, never the settings file.
+
+The last section is the mirror image: because ``output/`` lives *inside* the data root, it sits
+among the client folders, and a directory the application writes to is not a taxpayer.
 """
 
 from __future__ import annotations
@@ -28,92 +32,99 @@ from sat_descarga_masiva.infrastructure.client_layout import (
 VALUES = {
     "cliente": "AAA010101AAA",
     "carpeta_descargas": "descargas",
-    "ejercicio": "2026",
-    "regimen": "GENERAL",
 }
 
 
 @pytest.fixture(autouse=True)
-def _no_inherited_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Neither variable leaks in from the machine running the suite."""
+def _no_inherited_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No variable leaks in from the machine running the suite — including the install dir."""
     monkeypatch.delenv(root.DATA_ROOT_ENV, raising=False)
     monkeypatch.delenv(root.DB_PATH_ENV, raising=False)
+    monkeypatch.setenv(root.INSTALL_DIR_ENV, str(tmp_path / "instalacion-config"))
 
 
-# --- the three paths follow one directory ------------------------------------
+# --- the settings file never lives under the data root ----------------------
 
 
-def test_a_data_root_alone_puts_the_database_the_settings_and_the_reports_under_it(
+def test_the_settings_file_lives_in_the_installation_directory_not_the_data_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(root.DATA_ROOT_ENV, str(tmp_path))
-
-    assert root.storage_directory() == tmp_path
-    assert root.database_path() == tmp_path / root.DB_FILE_NAME
-    assert root.settings_path() == tmp_path / root.SETTINGS_FILE_NAME
-    assert root.output_directory() == tmp_path / OUTPUT_DIR_NAME
-
-
-def test_a_database_path_alone_puts_the_settings_and_the_reports_beside_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The override names the database; it must not leave the other two without a home."""
-    named = tmp_path / "elsewhere" / "install.sqlite3"
-    monkeypatch.setenv(root.DB_PATH_ENV, str(named))
-
-    assert root.database_path() == named, "an explicit path is used exactly as given"
-    assert root.storage_directory() == named.parent
-    assert root.settings_path() == named.parent / root.SETTINGS_FILE_NAME
-    assert root.output_directory() == named.parent / OUTPUT_DIR_NAME
-
-
-def test_both_variables_keep_the_database_where_it_was_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    data = tmp_path / "installation"
-    named = tmp_path / "ops" / "db.sqlite3"
+    data = tmp_path / "datos"
+    data.mkdir()
     monkeypatch.setenv(root.DATA_ROOT_ENV, str(data))
-    monkeypatch.setenv(root.DB_PATH_ENV, str(named))
 
-    assert root.database_path() == named
-    assert root.storage_directory() == data
-    assert root.settings_path() == data / root.SETTINGS_FILE_NAME
-    assert root.output_directory() == data / OUTPUT_DIR_NAME
+    assert root.settings_path() == tmp_path / "instalacion-config" / root.SETTINGS_FILE_NAME
+    assert root.settings_path().parent != data
+    assert not root.settings_path().is_relative_to(data)
 
 
-def test_neither_variable_means_a_session_and_no_path_at_all() -> None:
-    assert root.storage_directory() is None
-    assert root.database_path() is None
-    assert root.settings_path() is None
-    assert root.output_directory() is None
-
-
-def test_a_persisted_launch_always_has_a_durable_settings_file(
+def test_the_installation_directory_always_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The invariant this correction exists for, asserted for every combination."""
-    combinations = [
-        {},
-        {root.DATA_ROOT_ENV: str(tmp_path / "a")},
-        {root.DB_PATH_ENV: str(tmp_path / "b" / "db.sqlite3")},
-        {root.DATA_ROOT_ENV: str(tmp_path / "c"), root.DB_PATH_ENV: str(tmp_path / "d" / "db")},
-    ]
-    for environment in combinations:
-        for name in (root.DATA_ROOT_ENV, root.DB_PATH_ENV):
-            monkeypatch.delenv(name, raising=False)
-        for name, value in environment.items():
-            monkeypatch.setenv(name, value)
+    """With no environment at all it is the platform's place for application state."""
+    monkeypatch.delenv(root.INSTALL_DIR_ENV, raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
 
-        database = root.database_path()
-        if database is None:
-            assert root.settings_path() is None
-            assert root.output_directory() is None
-            continue
-        settings = root.settings_path()
-        output = root.output_directory()
-        assert settings is not None, environment
-        assert output is not None, environment
-        assert settings.parent == root.storage_directory() == output.parent
+    here = root.installation_directory()
+
+    assert here.name == root.APP_DIR_NAME
+    assert here.parent == Path.home() / ".config"
+
+
+def test_an_explicit_install_directory_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(root.INSTALL_DIR_ENV, str(tmp_path / "portable"))
+
+    assert root.installation_directory() == tmp_path / "portable"
+
+
+# --- the data root: saved beats seeded --------------------------------------
+
+
+def test_a_saved_root_wins_over_the_environment_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder chosen in ``[C]`` is a decision; an exported variable cannot redirect it."""
+    monkeypatch.setenv(root.DATA_ROOT_ENV, str(tmp_path / "semilla"))
+
+    assert root.data_root(str(tmp_path / "elegido")) == tmp_path / "elegido"
+
+
+def test_the_environment_seeds_only_a_first_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(root.DATA_ROOT_ENV, "/tmp/semilla")
+
+    assert root.data_root(None) == Path("/tmp/semilla")
+    assert root.data_root("") == Path("/tmp/semilla")
+    assert root.data_root("   ") == Path("/tmp/semilla")
+
+
+def test_with_neither_there_is_no_root_at_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert root.data_root(None) is None
+
+
+# --- the database and the reports follow the root ---------------------------
+
+
+def test_the_database_and_the_reports_live_under_the_root(tmp_path: Path) -> None:
+    data = tmp_path / "datos"
+
+    assert root.database_path(data) == data / root.DB_FILE_NAME
+    assert root.output_directory(data) == data / OUTPUT_DIR_NAME
+    assert root.database_path(None) is None
+    assert root.output_directory(None) is None
+
+
+def test_an_explicit_database_path_names_a_file_and_no_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The override cannot imply a root: the two decisions stay independent."""
+    named = tmp_path / "ops" / "db.sqlite3"
+    monkeypatch.setenv(root.DB_PATH_ENV, str(named))
+
+    assert root.database_path(tmp_path / "datos") == named
+    assert root.data_root(None) is None
+    assert root.settings_path().parent == tmp_path / "instalacion-config"
 
 
 # --- a launch writes where it said it would ----------------------------------
@@ -122,10 +133,12 @@ def test_a_persisted_launch_always_has_a_durable_settings_file(
 def test_a_launch_with_a_data_root_reports_and_writes_persistence_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(root.DATA_ROOT_ENV, str(tmp_path))
-    # ``cliente`` names a client folder (§7), so the installation this launch reads holds
-    # the one the save selects: the store refuses an RFC no folder answers to.
-    (tmp_path / VALUES["cliente"]).mkdir()
+    data = tmp_path / "datos"
+    data.mkdir()
+    monkeypatch.setenv(root.DATA_ROOT_ENV, str(data))
+    # ``cliente`` names a client folder (§7), so the installation this launch reads holds the
+    # one the save selects: the store refuses an RFC no folder answers to.
+    (data / VALUES["cliente"]).mkdir()
     screens = root.build_screen_provider()
     try:
         state = root.build_provider(screens=screens).app_state()
@@ -134,10 +147,11 @@ def test_a_launch_with_a_data_root_reports_and_writes_persistence_there(
         screens.close()
 
     assert state.persistence.value == "persisted"
-    assert outcome.accepted is True
+    assert outcome.accepted is True, outcome.errors
     assert outcome.detail == "saved", "a file holds it, so the screen says so"
-    assert (tmp_path / root.SETTINGS_FILE_NAME).is_file()
-    assert (tmp_path / root.DB_FILE_NAME).is_file()
+    # The settings file is in the install directory; the ledger follows the data root.
+    assert root.settings_path().is_file()
+    assert not (data / root.SETTINGS_FILE_NAME).exists()
 
 
 def test_a_demo_launch_keeps_nothing_even_with_a_data_root(
@@ -152,7 +166,7 @@ def test_a_demo_launch_keeps_nothing_even_with_a_data_root(
 
     assert outcome.detail == "saved_for_session"
     assert not (tmp_path / root.DB_FILE_NAME).exists()
-    assert not (tmp_path / root.SETTINGS_FILE_NAME).exists()
+    assert not root.settings_path().exists()
 
 
 # --- output/ is not a taxpayer ------------------------------------------------

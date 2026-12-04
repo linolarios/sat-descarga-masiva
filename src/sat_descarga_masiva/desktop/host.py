@@ -31,11 +31,14 @@ and must not exist afterwards.
 from __future__ import annotations
 
 import tempfile
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
+from sat_descarga_masiva.application.ports.desktop_dialogs import DirectoryChoice, DirectoryPick
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.desktop.api import WebViewApi
@@ -97,8 +100,10 @@ class NativeHost:
         screens: ScreenProvider | None = None,
         progress: ProgressChannel | None = None,
         webview: Any = None,
+        on_open: Callable[[Surface], None] | None = None,
     ) -> None:
         self._staged = staged
+        self._on_open = on_open
         self._toolkit = _import_webview() if webview is None else webview
         # The bridge first: it needs only a callable, and it is what the page talks to.
         self._bridge = DesktopBridge(
@@ -139,7 +144,10 @@ class NativeHost:
         )
         window.events.closed += self._on_closed
         self._window = window
-        return Surface(window=window, bridge=self._bridge, api=self._api)
+        surface = Surface(window=window, bridge=self._bridge, api=self._api)
+        if self._on_open is not None:
+            self._on_open(surface)
+        return surface
 
     def start(self) -> None:
         """Run the toolkit's GUI loop until the window closes."""
@@ -170,6 +178,54 @@ class NativeHost:
         self._bridge.confirm_closed()
 
 
+class PywebviewDirectoryChooser:
+    """The platform's own folder picker, opened over the host's window (§B5).
+
+    The path never travels to the page: the bridge returns an *answer* to the screen, the
+    application keeps the folder, and the configuration form shows only its name. The dialog
+    is opened against the window the host already owns, so a modal cannot land behind it.
+
+    ``create_file_dialog`` is answered by the toolkit on its own GUI loop (pywebview marshals
+    the call), so this never blocks the loop it runs on. A toolkit that refuses — no window
+    yet, a headless session, a platform without the dialog — answers ``UNAVAILABLE``: this is
+    a question, not a requirement, and a crash here would take the window down with it.
+    """
+
+    def __init__(
+        self, window: Any | Callable[[], Any] | None = None, *, webview: Any = None
+    ) -> None:
+        self._window = window
+        self._toolkit = webview
+        self._lock = threading.Lock()
+
+    def _resolve_toolkit(self) -> Any:
+        with self._lock:
+            if self._toolkit is None:
+                self._toolkit = _import_webview()
+            return self._toolkit
+
+    def _window_now(self) -> Any:
+        """The window, resolved late: the provider is built before the host opens one."""
+        window = self._window
+        return window() if callable(window) else window
+
+    def choose(self, *, purpose: str) -> DirectoryPick:
+        window = self._window_now()
+        if window is None:
+            return DirectoryPick(state=DirectoryChoice.UNAVAILABLE)
+        try:
+            toolkit = self._resolve_toolkit()
+            answer = window.create_file_dialog(
+                toolkit.FOLDER_DIALOG, allow_multiple=False, directory=""
+            )
+        except Exception:  # a dialog that cannot open is an answer, not a failure
+            return DirectoryPick(state=DirectoryChoice.UNAVAILABLE)
+        if not answer:
+            return DirectoryPick(state=DirectoryChoice.CANCELLED)
+        chosen = answer[0] if isinstance(answer, (list, tuple)) else answer
+        return DirectoryPick(state=DirectoryChoice.CHOSEN, path=str(chosen))
+
+
 def create_surface(
     provider: AppStateProvider,
     staged: Path,
@@ -177,6 +233,7 @@ def create_surface(
     screens: ScreenProvider | None = None,
     progress: ProgressChannel | None = None,
     webview: Any = None,
+    on_open: Callable[[Surface], None] | None = None,
 ) -> Surface:
     """Build the host over an already-staged directory and open its window.
 
@@ -186,7 +243,12 @@ def create_surface(
     a fake toolkit.
     """
     return NativeHost(
-        provider, staged, screens=screens, progress=progress, webview=webview
+        provider,
+        staged,
+        screens=screens,
+        progress=progress,
+        webview=webview,
+        on_open=on_open,
     ).open()
 
 
@@ -196,6 +258,7 @@ def run(
     screens: ScreenProvider | None = None,
     progress: ProgressChannel | None = None,
     webview: Any = None,
+    on_open: Callable[[Surface], None] | None = None,
 ) -> int:
     """Open the native window and block until it is closed."""
     with tempfile.TemporaryDirectory(prefix="sat-desktop-") as staging_root:
@@ -203,7 +266,12 @@ def run(
             Path(staging_root), transport=TransportConfig.native()
         )
         native_host = NativeHost(
-            provider, staged, screens=screens, progress=progress, webview=webview
+            provider,
+            staged,
+            screens=screens,
+            progress=progress,
+            webview=webview,
+            on_open=on_open,
         )
         native_host.open()
         native_host.start()

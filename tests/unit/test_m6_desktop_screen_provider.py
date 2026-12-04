@@ -27,6 +27,7 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     ScreenRequestError,
     VerificationLevel,
 )
+from sat_descarga_masiva.composition import demo_assets
 from sat_descarga_masiva.composition.providers.desktop import (
     DesktopScreenProvider,
     ScriptedSatGateway,
@@ -34,6 +35,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
     build_screen_provider,
 )
 from sat_descarga_masiva.domain.enums.request_state import RequestState
+from support.installation import build_installation
 
 PERIOD = Period(2026, 11)
 
@@ -48,7 +50,13 @@ def _hermetic_workdir(tmp_path: Path) -> None:
 
 
 def _provider(**kwargs: object) -> DesktopScreenProvider:
-    provider = build_screen_provider(workdir=_WORKDIR[0], **kwargs)  # type: ignore[arg-type]
+    """A launch over a *complete* installation: constancia, evidence and chart on disk."""
+    root = build_installation(_WORKDIR[0].parent)
+    provider = build_screen_provider(
+        workdir=_WORKDIR[0],
+        data_root=root,
+        **kwargs,  # type: ignore[arg-type]
+    )
     assert isinstance(provider, DesktopScreenProvider)
     return provider
 
@@ -158,8 +166,7 @@ def test_verification_reads_ready_without_loading_a_key() -> None:
         "credentials",
         "settings",
         "storage",
-        "assets",
-        "package",
+        "evidence",
         "mapping",
         "fiscal",
     ]
@@ -181,13 +188,13 @@ def test_a_valid_configuration_is_saved_and_read_back() -> None:
     provider = _provider()
 
     outcome = provider.perform(
-        ScreenName.CONFIGURE, ScreenAction.SAVE, values={"cliente": "OTRO DESPACHO"}
+        ScreenName.CONFIGURE, ScreenAction.SAVE, values={"cliente": demo_assets.DEMO_RFC}
     )
 
-    assert outcome.accepted is True
+    assert outcome.accepted is True, outcome.errors
     assert outcome.detail == "saved_for_session"
     values = {field.field: field.value for field in provider.query(ScreenName.CONFIGURE).fields}
-    assert values["cliente"] == "OTRO DESPACHO"
+    assert values["cliente"] == demo_assets.DEMO_RFC
 
 
 def test_a_save_lands_in_the_store_it_was_given(tmp_path: object) -> None:
@@ -196,10 +203,10 @@ def test_a_save_lands_in_the_store_it_was_given(tmp_path: object) -> None:
     path = Path(str(tmp_path)) / "config" / "desktop.conf"
     provider = _provider(settings_path=path)
 
-    provider.perform(ScreenName.CONFIGURE, ScreenAction.SAVE, values={"ejercicio": "2025"})
+    provider.perform(ScreenName.CONFIGURE, ScreenAction.SAVE, values={"carpeta_descargas": "cfdi"})
 
     assert path.is_file()
-    assert "ejercicio=2025" in path.read_text(encoding="utf-8")
+    assert "carpeta_descargas=cfdi" in path.read_text(encoding="utf-8")
 
 
 def test_no_screen_returns_a_secret_or_a_host_path() -> None:

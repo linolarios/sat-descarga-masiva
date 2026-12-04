@@ -70,17 +70,22 @@ class SourceIdentityIndex(Protocol):
 
 
 class DocumentRepository(Protocol):
-    """M2-owned `documents` table: the current projection per UUID (§4).
+    """M2-owned `documents` table: the current projection per taxpayer and UUID (§4).
+
+    A document's identity is **``(contributor_rfc, uuid)``**, never the UUID alone: one CFDI
+    legitimately belongs to two taxpayers' books at once (the receiver books it as a
+    recibido, the issuer as an emitido), so a store keyed by UUID would file the second
+    taxpayer's view as a re-save of the first's.
 
     Two truths (§4): this is *not* the history and *not* a status. A re-save of
-    the same ``(uuid, source_hash)`` identity updates only the projection fields
-    (``last_seen_at``, which never moves backwards, and ``last_run_id``);
-    identity fields are write-once. A same-UUID/different-hash save raises
+    the same ``(contributor_rfc, uuid, source_hash)`` identity updates only the projection
+    fields (``last_seen_at``, which never moves backwards, and ``last_run_id``);
+    identity fields are write-once. A same-taxpayer/same-UUID/different-hash save raises
     ``SourceHashConflict`` and leaves the stored row untouched (§6).
     """
 
     def save(self, record: DocumentRecord) -> None: ...
-    def get(self, uuid: Uuid) -> DocumentRecord | None: ...
+    def get(self, contributor_rfc: Rfc, uuid: Uuid) -> DocumentRecord | None: ...
 
 
 class FiscalEventStore(Protocol):

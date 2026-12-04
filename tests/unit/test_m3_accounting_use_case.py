@@ -1354,14 +1354,20 @@ def test_a23_a_rep_is_accounted_against_the_ledger_the_client_holds() -> None:
 
 
 class _Documents:
-    """A `DocumentRepository` holding one row per UUID, recording what was asked for."""
+    """A `DocumentRepository` holding one row per UUID, recording whose books were asked.
+
+    The contributor is recorded too: a related document is looked up in the *contributor's*
+    projection, so "which UUID" alone does not say what was read (§4/§7).
+    """
 
     def __init__(self, records: dict[Uuid, DocumentRecord]) -> None:
         self._records = records
         self.asked: list[Uuid] = []
+        self.asked_for: list[Rfc] = []
 
-    def get(self, uuid: Uuid) -> DocumentRecord | None:
+    def get(self, contributor_rfc: Rfc, uuid: Uuid) -> DocumentRecord | None:
         self.asked.append(uuid)
+        self.asked_for.append(contributor_rfc)
         return self._records.get(uuid)
 
     def save(self, record: DocumentRecord) -> None:

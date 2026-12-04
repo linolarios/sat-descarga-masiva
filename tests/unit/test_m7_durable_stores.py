@@ -18,12 +18,9 @@ The second half is about honesty at the edges of that storage:
 
 from __future__ import annotations
 
-import io
 import sqlite3
 import threading
 import time
-import zipfile
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,8 +34,6 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     ScreenAction,
     ScreenName,
 )
-from sat_descarga_masiva.composition import demo_assets
-from sat_descarga_masiva.composition.demo_assets import DemoAssets
 from sat_descarga_masiva.composition.providers.desktop import (
     DEMO_RFC,
     DesktopScreenProvider,
@@ -46,9 +41,8 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.domain.model.ledger import JobStatus
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, StageReport
-from sat_descarga_masiva.domain.model.results import Package
-from sat_descarga_masiva.domain.model.source import sha256_hex
 from sat_descarga_masiva.domain.model.value_objects import Rfc, Uuid
+from support.installation import build_installation
 
 PERIOD = Period(2026, 11)
 #: §7's run identity: the taxpayer *and* the month, so two clients never share a row.
@@ -68,6 +62,7 @@ def _provider(tmp_path: Path, **kwargs: object) -> DesktopScreenProvider:
     database, output = _paths(tmp_path)
     provider = build_screen_provider(
         workdir=tmp_path / "source",
+        data_root=build_installation(tmp_path),
         db_path=database,
         output_dir=output,
         **kwargs,  # type: ignore[arg-type]  # one keyword per boundary, as tests need them
@@ -240,7 +235,7 @@ def test_a_closed_provider_has_closed_its_connection(tmp_path: Path) -> None:
     provider.close()
 
     with pytest.raises(sqlite3.ProgrammingError):
-        provider.documents.get(Uuid("00000000-0000-4000-8000-000000000000"))
+        provider.documents.get(Rfc("AAA010101AAA"), Uuid("00000000-0000-4000-8000-000000000000"))
 
 
 def test_a_history_read_during_a_run_never_sees_half_a_document(tmp_path: Path) -> None:
@@ -331,46 +326,3 @@ def test_the_export_entry_names_a_file_and_never_a_directory(tmp_path: Path) -> 
     assert [export.file_name for export in exports] == [XLSX]
     assert "/" not in exports[0].file_name
     assert str(tmp_path) not in exports[0].file_name
-
-
-def test_a_real_run_that_fails_before_the_export_keeps_the_earlier_files_but_claims_none(
-    tmp_path: Path,
-) -> None:
-    """The end-to-end form of the scenario: a real second attempt that never reaches export.
-
-    The package's member escapes the extraction root, so the second run fails at ingestion —
-    after the first one already wrote the workbook. The file must still be listed (it is
-    there, and the user can open it) and the second run must not claim it.
-    """
-    first = _provider(tmp_path)
-    _run(first)
-    first.close()
-
-    second = _provider(tmp_path, assets=_hostile_assets())
-    try:
-        _run(second)
-        record = _history(second).records[0]
-    finally:
-        second.close()
-
-    assert record.outcome is OperationStatus.FAILED
-    assert record.detail == "ingestion"
-    by_kind = {export.kind: export for export in record.exports}
-    assert "xlsx" in by_kind, "the first run's workbook is still offered"
-    assert by_kind["xlsx"].present is True
-    assert by_kind["xlsx"].generated_by_this_run is False
-
-
-def _hostile_assets() -> DemoAssets:
-    """The demo's real inputs with one hostile member: extraction refuses it, for real."""
-    assets = demo_assets.resolve()
-    assert assets is not None
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("../fuera.xml", b"<cfdi:Comprobante/>")
-    content = buffer.getvalue()
-    return replace(
-        assets,
-        package=Package(assets.package.package_id, content),
-        manifest=replace(assets.manifest, sha256=sha256_hex(content)),
-    )

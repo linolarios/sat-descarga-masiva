@@ -19,7 +19,6 @@ sign cannot do anything whatever else passes.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -38,8 +37,9 @@ from sat_descarga_masiva.composition.providers.desktop import (
     ScriptedCredentialSource,
     build_screen_provider,
 )
+from support.installation import build_installation
 
-CHECKS = ["credentials", "settings", "storage", "assets", "package", "mapping", "fiscal"]
+CHECKS = ["credentials", "settings", "storage", "evidence", "mapping", "fiscal"]
 
 
 class _NoCredentialSource(ScriptedCredentialSource):
@@ -64,20 +64,33 @@ def _hermetic_workdir(tmp_path: Path) -> None:
 
 
 def _provider(**kwargs: object) -> DesktopScreenProvider:
-    provider = build_screen_provider(workdir=_WORKDIR[0], **kwargs)  # type: ignore[arg-type]
+    """A launch over a *complete* installation: constancia, evidence and chart on disk."""
+    root = build_installation(_WORKDIR[0].parent)
+    provider = build_screen_provider(
+        workdir=_WORKDIR[0],
+        data_root=root,
+        **kwargs,  # type: ignore[arg-type]
+    )
     assert isinstance(provider, ScreenProvider)
     assert isinstance(provider, DesktopScreenProvider)
     return provider
+
+
+class _NoChart:
+    """A mapping provider that has no chart for anybody: one failing probe, nothing else."""
+
+    def mapping_for(self, client_rfc: object) -> object:
+        raise RuntimeError(f"no chart for {client_rfc}")
 
 
 def _checks(provider: DesktopScreenProvider) -> dict[str, bool]:
     return {check.check: check.ok for check in provider.query(ScreenName.VERIFY).checks}
 
 
-# --- the seven checks --------------------------------------------------------
+# --- the six checks ----------------------------------------------------------
 
 
-def test_the_seven_checks_are_asked_in_order() -> None:
+def test_the_six_checks_are_asked_in_order() -> None:
     provider = _provider()
 
     view = provider.query(ScreenName.VERIFY)
@@ -95,7 +108,7 @@ def test_a_healthy_installation_reads_ready() -> None:
     assert _checks(provider) == dict.fromkeys(CHECKS, True)
 
 
-def test_running_the_screen_asks_all_seven_again() -> None:
+def test_running_the_screen_asks_all_six_again() -> None:
     """`V` is a *run*: the action re-reads the probes rather than replaying a cached view."""
     provider = _provider()
 
@@ -110,29 +123,31 @@ def test_running_the_screen_asks_all_seven_again() -> None:
 # --- a probe that fails is reported as itself --------------------------------
 
 
-def test_missing_assets_degrade_the_screen_without_hiding_the_reason() -> None:
-    """No inputs is not a broken parser: `fiscal` still proves the parser reads the asset."""
-    provider = _provider(assets=None)
+def test_missing_evidence_degrades_the_screen_without_hiding_the_reason(tmp_path: Path) -> None:
+    """No evidence is not a broken parser: `fiscal` still proves the parser reads a CFDI."""
+    root = build_installation(tmp_path, evidence=False)
+    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
 
     view = provider.query(ScreenName.VERIFY)
 
     assert view.level is VerificationLevel.DEGRADED
     assert view.detail == "one_check_failed"
     failing = {check.check for check in view.checks if not check.ok}
-    assert failing == {"assets", "package"}
+    assert failing == {"evidence"}
     for check in view.checks:
         assert check.detail == (None if check.ok else f"{check.check}_unavailable")
 
 
-def test_a_package_that_does_not_match_its_manifest_fails_the_integrity_probe() -> None:
-    assets = demo_assets.resolve()
-    assert assets is not None
-    provider = _provider(assets=replace(assets, manifest=replace(assets.manifest, sha256="0" * 64)))
+def test_a_taxpayer_with_no_chart_fails_the_mapping_probe(tmp_path: Path) -> None:
+    """A chart is a per-taxpayer artifact: missing it is a failing check, not a silent default."""
+    root = build_installation(tmp_path)
+    (root / "mappings" / f"{demo_assets.DEMO_RFC}.yaml").unlink()
+    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
 
     checks = _checks(provider)
 
-    assert checks["assets"] is True, "the files are there; the bytes are wrong"
-    assert checks["package"] is False
+    assert checks["mapping"] is False
+    assert checks["evidence"] is True
     assert provider.query(ScreenName.VERIFY).level is VerificationLevel.DEGRADED
 
 
@@ -171,8 +186,9 @@ def test_the_probes_touch_no_network_and_no_key() -> None:
     assert source.resolved == resolved, "asking must not load or build a second identity"
 
 
-def test_no_check_detail_carries_a_path_or_a_secret() -> None:
-    provider = _provider(assets=None)
+def test_no_check_detail_carries_a_path_or_a_secret(tmp_path: Path) -> None:
+    root = build_installation(tmp_path, evidence=False, chart=False)
+    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
 
     for check in provider.query(ScreenName.VERIFY).checks:
         detail = (check.detail or "").lower()
@@ -185,7 +201,7 @@ def test_every_level_the_port_defines_is_reachable(level: VerificationLevel) -> 
     """READY, DEGRADED and FAILED are all answers this screen can give, so none is dead."""
     provider = {
         VerificationLevel.READY: _provider,
-        VerificationLevel.DEGRADED: lambda: _provider(assets=None),
+        VerificationLevel.DEGRADED: lambda: _provider(mapping=_NoChart()),
         VerificationLevel.FAILED: lambda: _provider(credentials=_NoCredentialSource()),
     }[level]()
 

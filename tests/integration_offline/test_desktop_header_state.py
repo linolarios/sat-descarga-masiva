@@ -169,7 +169,9 @@ def test_a_fresh_installation_names_nobody(tmp_path: Path) -> None:
 """
     )
 
-    with serving(_provider(tmp_path / "instalacion"), tmp_path / "launch") as handle:
+    instalacion = tmp_path / "instalacion"
+    instalacion.mkdir()  # configured but empty: nobody selected, not a missing folder
+    with serving(_provider(instalacion), tmp_path / "launch") as handle:
         seen = _observe(handle, "empty", body)
 
     assert seen["client"] == "SIN CONTRIBUYENTE"

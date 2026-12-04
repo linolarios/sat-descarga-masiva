@@ -74,15 +74,19 @@ class ScreenName(StrEnum):
 
 
 class ScreenAction(StrEnum):
-    """The only two things a screen may ask the application to do.
+    """The only three things a screen may ask the application to do.
 
     ``RUN`` is one simulated operation (a download, a processing pass, a check);
-    ``SAVE`` is the configuration screen's write. Nothing else exists, because a
-    screen that could ask for anything would be a transport with an opinion.
+    ``SAVE`` is the configuration screen's write; ``CHOOSE`` is the configuration screen
+    asking the *window* for a folder (a native dialog, not a value on the wire). Nothing
+    else exists, because a screen that could ask for anything would be a transport with
+    an opinion — and the folder picker is an action rather than a new transport verb so
+    the WebView's public surface stays the six methods it has always had.
     """
 
     RUN = "run"
     SAVE = "save"
+    CHOOSE = "choose"
 
 
 class OperationStatus(StrEnum):
@@ -273,11 +277,10 @@ class VerificationView:
 
 @dataclass(frozen=True)
 class ConfigurationField:
-    """One editable value, identified semantically; the page owns its label and input type.
+    """One value, identified semantically; the page owns its label and input type.
 
-    ``value`` is always synthetic demo data in demo mode — a relative folder name, a
-    client name already shown on the home screen — never a host path, a key, a
-    password or a token (B5).
+    ``value`` is presentation-safe by construction: a folder is named, never pathed
+    (B5), and no field ever carries a host path, a key, a password or a token.
 
     ``options`` is what makes a field a *choice* rather than free text, and it is empty
     for every field that is. The one field that carries it is ``cliente``: the RFC names
@@ -285,11 +288,17 @@ class ConfigurationField:
     a selection, and a page that offered a text box instead would invite a name no
     folder answers to. The values stay semantic identifiers — the page decides how to
     draw a dropdown, and in which words.
+
+    ``read_only`` says the value is *reported*, not offered: the data folder is chosen
+    through the window's own picker and the régimen comes from the constancia, so a page
+    that let a person type either would be inviting a value the application cannot honour.
+    A read-only field is never submitted back.
     """
 
     field: str
     value: str
     options: tuple[str, ...] = ()
+    read_only: bool = False
 
 
 @dataclass(frozen=True)

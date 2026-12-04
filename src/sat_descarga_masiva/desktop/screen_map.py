@@ -64,7 +64,10 @@ SCREEN_ACTIONS: Final[Mapping[str, tuple[str, ...]]] = {
     ScreenName.PROCESS.value: (ScreenAction.RUN.value,),
     ScreenName.HISTORY.value: (),
     ScreenName.VERIFY.value: (ScreenAction.RUN.value,),
-    ScreenName.CONFIGURE.value: (ScreenAction.SAVE.value,),
+    # ``CHOOSE`` is the folder picker: the configuration screen asks the *window* for a
+    # directory, which is the one thing a WebView cannot supply as a value (it would have
+    # to type a host path, which B5 forbids).
+    ScreenName.CONFIGURE.value: (ScreenAction.SAVE.value, ScreenAction.CHOOSE.value),
 }
 
 #: A submitted configuration is bounded: the transport already caps the body, and a

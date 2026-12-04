@@ -145,10 +145,10 @@ class InMemorySourceIdentityIndex:
 
 
 class InMemoryDocumentRepository:
-    """DocumentRepository over a dict keyed by uuid: projection fields only."""
+    """DocumentRepository over a dict keyed by ``(contributor_rfc, uuid)``: projection only."""
 
     def __init__(self) -> None:
-        self._records: dict[str, DocumentRecord] = {}
+        self._records: dict[tuple[str, str], DocumentRecord] = {}
 
     def save(self, record: DocumentRecord) -> None:
         incoming = replace(
@@ -156,22 +156,24 @@ class InMemoryDocumentRepository:
             first_seen_at=_utc(record.first_seen_at),
             last_seen_at=_utc(record.last_seen_at),
         )
-        existing = self._records.get(incoming.uuid.value)
+        key = (incoming.contributor_rfc.value, incoming.uuid.value)
+        existing = self._records.get(key)
         if existing is None:
-            self._records[incoming.uuid.value] = incoming
+            self._records[key] = incoming
             return
         if existing.source_hash != incoming.source_hash:
             raise SourceHashConflict(
-                f"document {incoming.uuid.value} already recorded with a different source hash"
+                f"document {incoming.uuid.value} of {incoming.contributor_rfc.value} already"
+                " recorded with a different source hash"
             )
-        self._records[incoming.uuid.value] = replace(
+        self._records[key] = replace(
             existing,
             last_seen_at=max(existing.last_seen_at, incoming.last_seen_at),
             last_run_id=incoming.last_run_id,
         )
 
-    def get(self, uuid: Uuid) -> DocumentRecord | None:
-        return self._records.get(uuid.value)
+    def get(self, contributor_rfc: Rfc, uuid: Uuid) -> DocumentRecord | None:
+        return self._records.get((contributor_rfc.value, uuid.value))
 
     def documents_for(self, contributor_rfc: Rfc) -> tuple[DocumentRecord, ...]:
         """This client's documents, in UUID order — the archive an M4 report reads (§4).

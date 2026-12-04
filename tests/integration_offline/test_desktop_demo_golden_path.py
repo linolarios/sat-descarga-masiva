@@ -40,12 +40,15 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.contabilidad.journal import PostingState
 from sat_descarga_masiva.domain.model.value_objects import Rfc, Uuid
+from support.installation import build_installation
 
 PERIOD = Period(2026, 11)
 
 
 def _provider(workdir: Path) -> DesktopScreenProvider:
-    provider = build_screen_provider(workdir=workdir)
+    provider = build_screen_provider(
+        workdir=workdir, data_root=build_installation(workdir.parent / "datos")
+    )
     assert isinstance(provider, DesktopScreenProvider)
     return provider
 
@@ -78,9 +81,10 @@ def test_the_demo_process_screen_runs_and_reports_the_golden_counts(tmp_path: Pa
     counts = {stage.stage: dict(stage.counts) for stage in report.stages}
     # Since M4/M5 the run also produces the period's two reports, and they are stages like any
     # other: the screen reads their counters from the run it persisted.
-    assert list(counts) == ["onboarding", "ingestion", "fiscal", "accounting", "export", "diot"]
+    assert list(counts) == ["onboarding", "fiscal", "accounting", "export", "diot"]
     assert counts["onboarding"] == {}
-    assert counts["ingestion"] == {"packages": 1, "artifacts": 2}
+    # The run read evidence the download had already retained, so it ingested no package.
+    assert counts["fiscal"]["parsed"] == 1
     assert counts["fiscal"] == {
         "parsed": 1,
         "quarantined": 1,
@@ -113,7 +117,7 @@ def test_the_demo_reports_the_workbook_it_wrote(tmp_path: Path) -> None:
     report = provider.progress.report
     assert report is not None
     assert report.outputs == ("AAA010101AAA_202611.xlsx",)
-    assert (tmp_path / "work" / "output" / report.outputs[0]).is_file()
+    assert (tmp_path / "datos" / "output" / report.outputs[0]).is_file()
 
 
 def test_the_run_left_the_documents_the_extraction_derived(tmp_path: Path) -> None:
@@ -123,7 +127,7 @@ def test_the_run_left_the_documents_the_extraction_derived(tmp_path: Path) -> No
     _settle(provider)
 
     uuid = Uuid(demo_assets.PROJECTED_UUID)
-    record = provider.documents.get(uuid)
+    record = provider.documents.get(Rfc(demo_assets.DEMO_RFC), uuid)
     assert record is not None
     assert record.contributor_rfc == Rfc(demo_assets.DEMO_RFC)
     assert record.source_hash  # the extracted artifact's hash, never a re-parse

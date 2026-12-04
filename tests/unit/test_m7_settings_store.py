@@ -17,12 +17,13 @@ import pytest
 
 from sat_descarga_masiva.composition.providers.desktop import SettingsStore
 
+#: The fields a person actually types; the other two are read-only (see below).
 VALUES = {
     "cliente": "BBB010101BBB",
     "carpeta_descargas": "cfdi 2026",
-    "ejercicio": "2025",
-    "regimen": "RESICO",
 }
+
+READ_ONLY = ("carpeta_datos", "regimen")
 
 
 def _saved(tmp_path: Path) -> Path:
@@ -38,7 +39,7 @@ def test_a_save_is_read_back_by_the_next_launch(tmp_path: Path) -> None:
 
     again = SettingsStore(path)
 
-    assert again.values() == VALUES
+    assert {name: again.values()[name] for name in VALUES} == VALUES
     assert again.durable is True
 
 
@@ -47,7 +48,9 @@ def test_a_store_with_no_path_is_explicitly_a_session(tmp_path: Path) -> None:
 
     assert store.durable is False
     assert store.save(dict(VALUES)) == ()
-    assert store.values() == VALUES, "the value is kept — in memory, which is what it says"
+    assert {name: store.values()[name] for name in VALUES} == VALUES, (
+        "the value is kept — in memory, which is what it says"
+    )
 
 
 def test_unknown_and_malformed_lines_are_ignored(tmp_path: Path) -> None:
@@ -66,11 +69,11 @@ def test_unknown_and_malformed_lines_are_ignored(tmp_path: Path) -> None:
 
 def test_a_missing_field_keeps_its_default(tmp_path: Path) -> None:
     path = tmp_path / "configuracion.conf"
-    path.write_text("ejercicio=2024\n", encoding="utf-8")
+    path.write_text("carpeta_descargas=cfdi 2024\n", encoding="utf-8")
 
     store = SettingsStore(path)
 
-    assert store.values()["ejercicio"] == "2024"
+    assert store.values()["carpeta_descargas"] == "cfdi 2024"
     assert store.values()["cliente"], "a missing field is the default, never an empty one"
 
 
@@ -81,7 +84,6 @@ def test_a_value_its_own_save_would_refuse_is_ignored(tmp_path: Path) -> None:
 
     store = SettingsStore(path)
 
-    assert store.values()["cliente"], "required fields fall back rather than empty out"
     assert store.values()["carpeta_descargas"] == "descargas"
 
 
@@ -122,3 +124,70 @@ def test_no_field_can_hold_a_secret_shape(tmp_path: Path, field: str) -> None:
     for forbidden in ("password", "contrasena", "contraseña", "private", ".key", ".cer"):
         assert forbidden not in text
     assert field in SettingsStore.FIELDS
+
+
+# --- the two read-only fields ------------------------------------------------
+
+
+@pytest.mark.parametrize("field", READ_ONLY)
+def test_a_read_only_field_is_refused_in_a_submission(tmp_path: Path, field: str) -> None:
+    """A page that still drew it as an input is told so, instead of being quietly obeyed."""
+    store = SettingsStore(tmp_path / "configuracion.conf")
+
+    errors = store.save({**VALUES, field: "anything"})
+
+    assert [(error.field, error.reason) for error in errors] == [(field, "read_only")]
+
+
+@pytest.mark.parametrize("field", READ_ONLY)
+def test_a_read_only_field_is_drawn_as_read_only(tmp_path: Path, field: str) -> None:
+    store = SettingsStore(tmp_path / "configuracion.conf")
+
+    drawn = {entry.field: entry for entry in store.view().fields}
+
+    assert drawn[field].read_only is True
+    assert drawn["cliente"].read_only is False
+
+
+def test_the_data_folder_is_stored_by_the_picker_and_shown_as_a_name(tmp_path: Path) -> None:
+    """B5: the store keeps the path, the page gets the folder's *name*."""
+    root = tmp_path / "datos"
+    root.mkdir()
+    store = SettingsStore(tmp_path / "configuracion.conf")
+
+    assert store.choose_root(root) == ()
+    assert store.root() == root
+
+    shown = {entry.field: entry.value for entry in store.view().fields}
+    assert shown["carpeta_datos"] == "datos"
+    assert all(str(tmp_path) not in value for value in shown.values())
+
+
+def test_a_chosen_folder_survives_the_window(tmp_path: Path) -> None:
+    root = tmp_path / "datos"
+    root.mkdir()
+    path = tmp_path / "configuracion.conf"
+    SettingsStore(path).choose_root(root)
+
+    assert SettingsStore(path).root() == root
+
+
+def test_a_folder_that_cannot_be_the_root_is_refused(tmp_path: Path) -> None:
+    file_path = tmp_path / "not-a-folder.txt"
+    file_path.write_text("x", encoding="utf-8")
+    store = SettingsStore(tmp_path / "configuracion.conf")
+
+    errors = store.choose_root(file_path)
+
+    assert [(error.field, error.reason) for error in errors] == [
+        ("carpeta_datos", "not_a_directory")
+    ]
+    assert store.root() is None
+
+
+def test_the_filesystem_root_is_too_broad_to_be_a_data_folder() -> None:
+    store = SettingsStore()
+
+    errors = store.choose_root(Path("/"))
+
+    assert [error.reason for error in errors] == ["too_broad"]

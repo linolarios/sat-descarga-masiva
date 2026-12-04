@@ -165,7 +165,7 @@ class Chain:
         return self.root / "csf" / f"{sha256_hex(self.csf_bytes())}.pdf"
 
     def document(self, uuid: str = TFD_UUID) -> DocumentRecord | None:
-        return SqliteDocumentRepository(self.conn).get(Uuid(uuid))
+        return SqliteDocumentRepository(self.conn).get(CSF_RFC, Uuid(uuid))
 
     def open_flags(self, uuid: str = TFD_UUID) -> tuple[ReviewFlagRecord, ...]:
         return SqliteReviewFlagStore(self.conn).open_flags(

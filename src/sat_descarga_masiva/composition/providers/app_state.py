@@ -45,16 +45,28 @@ from sat_descarga_masiva.application.ports.desktop import (
 )
 from sat_descarga_masiva.application.ports.persistence import ContributorProfileRepository
 from sat_descarga_masiva.application.ports.services import Clock
-from sat_descarga_masiva.domain.model.value_objects import Rfc
-from sat_descarga_masiva.infrastructure.client_layout import choose_client, known_clients
+from sat_descarga_masiva.composition.taxpayer_context import (
+    AMBIGUOUS_TAXPAYER,
+    NO_TAXPAYER,
+    STATE_UNAVAILABLE,
+    TaxpayerContext,
+    Unavailable,
+    resolve_taxpayer,
+)
 from sat_descarga_masiva.infrastructure.credentials.fiel_status import FielStatusProbe
 
-__all__ = ["NEVER_AUTHENTICATED", "RealAppStateProvider"]
+__all__ = [
+    "AMBIGUOUS_TAXPAYER",
+    "NEVER_AUTHENTICATED",
+    "NO_TAXPAYER",
+    "RealAppStateProvider",
+    "STATE_UNAVAILABLE",
+]
 
-#: What a surface may print as a *reason* it has no contributor (§7b owns the words).
-NO_TAXPAYER: str = "no_taxpayer"
-AMBIGUOUS_TAXPAYER: str = "ambiguous_taxpayer"
-STATE_UNAVAILABLE: str = "state_unavailable"
+#: What a surface may print as a *reason* it has no contributor (§7b owns the words). The
+#: codes themselves live with the resolver, so the header and the screens cannot ship two
+#: spellings of the same answer; they are re-exported here because this module's callers
+#: have always read them from it.
 
 
 class _NeverAuthenticated:
@@ -125,45 +137,49 @@ class RealAppStateProvider:
     # --- resolution -----------------------------------------------------------
 
     def _read(self) -> tuple[ClientSummary | None, CredentialSummary, str | None]:
-        """Three facts from three sources: who, which credential, and why not."""
-        folders = self._taxpayers()
-        chosen = self._choose(folders)
-        if chosen is None:
-            # No contributor selected: the credential of nobody is not configured, and the
-            # reason travels as a code because the words belong to the surface.
-            detail = AMBIGUOUS_TAXPAYER if len(folders) > 1 else NO_TAXPAYER
-            return None, CredentialSummary(state=CredentialState.NOT_CONFIGURED), detail
-        return self._client(chosen), self._credentials(chosen), None
+        """Three facts from three sources: who, which credential, and why not.
 
-    def _taxpayers(self) -> tuple[str, ...]:
-        """The RFC-named client folders this installation holds, if it holds any."""
-        if self._data_root is None:
-            return ()
-        return known_clients(self._data_root)
-
-    def _choose(self, folders: tuple[str, ...]) -> str | None:
-        """The selected client, or the only one there is — the screens' own rule.
-
-        Delegated to ``client_layout`` rather than written here: a second copy of this
-        rule is how a header and a screen start disagreeing about whose data a menu
-        shows.
+        "Who" comes from the shared resolver (``composition.taxpayer_context``) — the same
+        call every screen makes — so the window cannot name one taxpayer while the menu acts
+        for another. The remaining two are this surface's own: the registered name from the
+        persisted profile, and the certificate facts from the installation.
         """
-        wanted = self._selected() if self._selected is not None else None
-        return choose_client(folders, wanted)
+        context = resolve_taxpayer(
+            self._data_root,
+            self._selected() if self._selected is not None else None,
+            profiles=self._profiles,
+        )
+        if isinstance(context, Unavailable):
+            # No contributor: the credential of nobody is not configured, and the reason
+            # travels as a code because the words belong to the surface.
+            return None, CredentialSummary(state=CredentialState.NOT_CONFIGURED), context.reason
+        return self._client(context), self._credentials(context), None
 
-    def _client(self, folder: str) -> ClientSummary:
-        """The folder names the RFC; only a stored profile names the contributor."""
-        rfc = Rfc(folder)
-        record = self._profiles.latest(rfc)
+    def _client(self, context: TaxpayerContext) -> ClientSummary:
+        """The folder names the RFC; only a stored profile names the contributor.
+
+        The profile is read *here*, through this provider's own store, rather than taken from
+        the context: a store that cannot answer is exactly the failure ``app_state`` reports
+        as ``state_unavailable``, and swallowing it would dress a broken installation up as a
+        taxpayer with no name.
+        """
+        record = self._profiles.latest(context.rfc)
         if record is None:
-            return ClientSummary(name="", rfc=rfc.value, source=ClientSource.CERTIFICATE)
-        return ClientSummary(name=record.profile.nombre, rfc=rfc.value, source=ClientSource.PROFILE)
+            return ClientSummary(name="", rfc=context.rfc.value, source=ClientSource.CERTIFICATE)
+        return ClientSummary(
+            name=record.profile.nombre, rfc=context.rfc.value, source=ClientSource.PROFILE
+        )
 
-    def _credentials(self, folder: str) -> CredentialSummary:
-        """The certificate's facts plus what SAT has actually said, if anything."""
-        if self._data_root is None:
-            return CredentialSummary(state=CredentialState.NOT_CONFIGURED)
-        status = FielStatusProbe(data_root=self._data_root, clock=self._clock).status(folder)
+    def _credentials(self, context: TaxpayerContext) -> CredentialSummary:
+        """The certificate's facts plus what SAT has actually said, if anything.
+
+        Read from the taxpayer's own folder, and answered with ``NOT_CONFIGURED`` when there
+        is no certificate to read: a scripted installation has no FIEL, and the header must
+        say that rather than imply one (B5 keeps the key untouched either way).
+        """
+        status = FielStatusProbe(data_root=context.paths.root.parent, clock=self._clock).status(
+            context.rfc.value
+        )
         return CredentialSummary(
             state=status.state,
             authentication=self._authentication.sat_authentication(),

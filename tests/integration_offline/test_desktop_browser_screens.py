@@ -42,6 +42,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
 from sat_descarga_masiva.domain.enums.request_state import RequestState
+from support.installation import build_installation
 
 pytestmark = pytest.mark.skipif(CHROME is None, reason="no headless Chrome available")
 
@@ -106,8 +107,13 @@ def observations(dom: str) -> dict[str, str]:
 
 
 def _provider(tmp_path: Path) -> tuple[DesktopScreenProvider, ScriptedSatGateway]:
+    """A launch over a complete installation, so every screen has a taxpayer to act for."""
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1", "P2", "P3")))
-    provider = build_screen_provider(workdir=tmp_path / "source", gateway=gateway)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source",
+        data_root=build_installation(tmp_path / "datos"),
+        gateway=gateway,
+    )
     assert isinstance(provider, DesktopScreenProvider)
     return provider, gateway
 
@@ -141,7 +147,7 @@ _OPENS = [
     ("D", "download", "[data-period]", 3),
     ("P", "process", "[data-period]", 3),
     ("H", "history", "#screen-body", 0),
-    ("V", "verify", "[data-check]", 7),
+    ("V", "verify", "[data-check]", 6),
     ("C", "configure", ".screen-input", 4),
 ]
 
@@ -233,7 +239,9 @@ def test_a_process_run_reports_the_stages_and_lands_in_history(tmp_path: Path) -
     assert "DOCUMENTOS" in body
     assert "PROCESADOS=1" in body
     assert "EN CUARENTENA=1" in body
-    for stage in ("REGISTRO", "INGESTA", "FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
+    # No INGESTA: the evidence was extracted when it was downloaded, so this run reads it
+    # instead of ingesting a package — the stage list says what happened, not what could.
+    for stage in ("REGISTRO", "FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
         assert stage in body, stage
     for identifier in ("parsed=", "quarantined=", "onboarding", "ingestion"):
         assert identifier not in body, f"{identifier} is an internal identifier"
@@ -249,6 +257,11 @@ def test_a_process_run_reports_the_stages_and_lands_in_history(tmp_path: Path) -
 _CONFIGURE = """
   api.click("C");
   until(inputsReady, function () {
+    var client = document.querySelector('select.screen-input');
+    if (client && !client.value) {
+      client.value = client.options[1].value;
+      client.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     var field = document.querySelector('.screen-input[data-field="carpeta_descargas"]');
     field.focus();
     field.value = "/etc/passwd";
@@ -407,28 +420,20 @@ def test_no_screen_shows_a_secret_or_a_host_path(tmp_path: Path) -> None:
 
 
 def _hostile(tmp_path: Path) -> tuple[DesktopScreenProvider, ScriptedSatGateway]:
-    """The demo's inputs with one hostile ZIP member: extraction refuses it, for real."""
-    import io
-    import zipfile
-    from dataclasses import replace
+    """A taxpayer whose only evidence is the CFDI 3.3: the fiscal stage quarantines it.
 
+    A real stage failure — §11 says 3.3 is never a partial parse — so the run is persisted as
+    failed at ``fiscal`` and the panel has a stage to name.
+    """
     from sat_descarga_masiva.composition import demo_assets
-    from sat_descarga_masiva.domain.model.results import Package
-    from sat_descarga_masiva.domain.model.source import sha256_hex
 
-    assets = demo_assets.resolve()
-    assert assets is not None
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("../fuera.xml", b"<cfdi:Comprobante/>")
-    content = buffer.getvalue()
-    broken = replace(
-        assets,
-        package=Package(assets.package.package_id, content),
-        manifest=replace(assets.manifest, sha256=sha256_hex(content)),
-    )
+    root = build_installation(tmp_path / "datos")
+    extracted = root / demo_assets.DEMO_RFC / "source" / "extracted"
+    for path in extracted.rglob("*.xml"):
+        if path.stem == demo_assets.PROJECTED_UUID:
+            path.unlink()
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
-    provider = build_screen_provider(workdir=tmp_path / "source", gateway=gateway, assets=broken)
+    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root, gateway=gateway)
     assert isinstance(provider, DesktopScreenProvider)
     return provider, gateway
 
@@ -457,8 +462,8 @@ def test_a_failed_run_is_drawn_as_a_failure_with_its_stage(tmp_path: Path) -> No
     assert gateway.authentications == 0, "the process flow never touches the SAT"
     assert "FALLO" in body
     assert "ETAPA FALLIDA" in body
-    assert "INGESTA" in body, "the failed stage is named in Spanish"
-    assert "ingestion" not in body, "an internal stage identifier never reaches a person"
+    assert "FISCAL" in body, "the failed stage is named in Spanish"
+    assert "fiscal" not in body, "an internal stage identifier never reaches a person"
 
 
 _REFUSED = """
@@ -471,9 +476,10 @@ _REFUSED = """
 
 
 def test_a_screen_without_its_inputs_says_so_and_does_not_run(tmp_path: Path) -> None:
-    """`assets_unavailable` is the provider's answer, and the panel repeats it."""
+    """``no_evidence`` is the provider's answer, and the panel repeats it."""
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ()))
-    provider = build_screen_provider(workdir=tmp_path / "source", gateway=gateway, assets=None)
+    root = build_installation(tmp_path / "datos", evidence=False)
+    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root, gateway=gateway)
     assert isinstance(provider, DesktopScreenProvider)
     handle = launch(DemoAppStateProvider(), tmp_path, screens=provider, progress=provider.progress)
     try:
@@ -483,6 +489,6 @@ def test_a_screen_without_its_inputs_says_so_and_does_not_run(tmp_path: Path) ->
 
     body = seen.get("body", "")
     assert "NO DISPONIBLE" in body
-    assert "RECURSOS NO DISPONIBLES" in body, "the provider's code, in Spanish"
-    assert "assets_unavailable" not in body, "the code itself is not the message"
+    assert "NO HAY EVIDENCIA" in body, "the provider's code, in Spanish"
+    assert "no_evidence" not in body, "the code itself is not the message"
     assert "FALLO" not in body, "nothing ran, so nothing failed"

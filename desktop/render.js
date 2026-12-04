@@ -68,7 +68,11 @@
   var REASONS = {
     no_taxpayer: "SIN CONTRIBUYENTE SELECCIONADO",
     ambiguous_taxpayer: "VARIOS CONTRIBUYENTES: ELIGE UNO",
-    state_unavailable: "ESTADO NO DISPONIBLE"
+    state_unavailable: "ESTADO NO DISPONIBLE",
+    // The data folder is the first thing a fresh installation lacks, so its two answers are
+    // the first two reasons a person will ever read here.
+    no_root_chosen: "ELIGE LA CARPETA DE DATOS EN CONFIGURACIÓN",
+    root_unavailable: "LA CARPETA ELEGIDA YA NO EXISTE"
   };
 
   var statusLine = document.querySelector(".status-label");

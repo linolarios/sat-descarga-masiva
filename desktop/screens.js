@@ -49,9 +49,9 @@
 
   //: Field labels for the configuration screen, and the reason codes a save can answer.
   var FIELD_NAMES = {
+    carpeta_datos: "CARPETA DE DATOS",
     cliente: "CLIENTE",
     carpeta_descargas: "CARPETA DE DESCARGAS",
-    ejercicio: "EJERCICIO",
     regimen: "RÉGIMEN"
   };
   var REASONS = {
@@ -65,7 +65,13 @@
     storage_unavailable: "NO SE PUDO ESCRIBIR",
     // `cliente` is a choice among this installation's client folders, so a value no
     // folder answers to is refused by name instead of being stored as a hope.
-    unknown_client: "NO EXISTE ESE CONTRIBUYENTE"
+    unknown_client: "NO EXISTE ESE CONTRIBUYENTE",
+    // The folder the window's picker returned cannot be the data folder: each refusal is a
+    // different fix, so each gets its own words.
+    read_only: "LO ELIGE LA APLICACIÓN",
+    not_a_directory: "NO ES UNA CARPETA",
+    too_broad: "ELIGE UNA CARPETA MÁS ESPECÍFICA",
+    not_writable: "NO SE PUEDE ESCRIBIR AHÍ"
   };
   var STATUS = {
     idle: "EN ESPERA",
@@ -84,8 +90,7 @@
     credentials: "CREDENCIALES",
     settings: "CONFIGURACIÓN",
     storage: "ALMACENAMIENTO",
-    assets: "RECURSOS",
-    package: "PAQUETE",
+    evidence: "EVIDENCIA",
     mapping: "CATÁLOGO DE CUENTAS",
     fiscal: "FISCAL"
   };
@@ -97,7 +102,22 @@
   var DETAILS = {
     operation_running: "OPERACIÓN EN CURSO",
     no_taxpayer: "SIN CONTRIBUYENTE SELECCIONADO",
-    assets_unavailable: "RECURSOS NO DISPONIBLES",
+    ambiguous_taxpayer: "ELIGE UN CONTRIBUYENTE EN CONFIGURACIÓN",
+    state_unavailable: "NO SE PUDO LEER LA INSTALACIÓN",
+    // The data folder: not chosen yet, or chosen and gone. Two answers, because one is fixed
+    // by picking a folder and the other by finding where it went.
+    no_root_chosen: "ELIGE LA CARPETA DE DATOS EN CONFIGURACIÓN",
+    root_unavailable: "LA CARPETA ELEGIDA YA NO EXISTE",
+    storage_unavailable: "NO SE PUDO ABRIR EL ALMACENAMIENTO",
+    // Processing is offered only for a taxpayer with a chart, a constancia and evidence.
+    mapping_unavailable: "FALTA EL CATÁLOGO DE CUENTAS DEL CONTRIBUYENTE",
+    csf_unavailable: "FALTA LA CONSTANCIA DE SITUACIÓN FISCAL",
+    no_evidence: "NO HAY EVIDENCIA DESCARGADA PARA ESTE CONTRIBUYENTE",
+    // The folder picker's own three answers, plus the two ways a choice can land.
+    directory_chosen: "CARPETA GUARDADA",
+    directory_chosen_for_session: "CARPETA ELEGIDA PARA ESTA SESIÓN",
+    directory_cancelled: "NO SE ELIGIÓ CARPETA",
+    directory_unavailable: "ESTA VENTANA NO PUEDE ABRIR EL SELECTOR DE CARPETAS",
     credentials_unavailable: "CREDENCIALES NO DISPONIBLES",
     credentials_rejected: "EL SAT RECHAZÓ LA CREDENCIAL",
     one_check_failed: "UNA COMPROBACIÓN FALLÓ",
@@ -173,6 +193,7 @@
 
   var COPY = {
     loading: "CONSULTANDO...",
+    choosing: "ABRIENDO EL SELECTOR DE CARPETAS...",
     refused: "NO DISPONIBLE",
     running: "OPERACIÓN EN CURSO",
     noPeriods: "SIN PERIODOS",
@@ -681,6 +702,13 @@
     if (!options.length) {
       var input = el("input", "screen-input");
       input.type = "text";
+      // A read-only field is *reported*, not offered: the folder is chosen with the window's
+      // own picker and the régimen comes from the constancia. Drawing it as an editable box
+      // would invite a value the application refuses (§B5).
+      if (field.read_only === true) {
+        input.readOnly = true;
+        input.classList.add("is-readonly");
+      }
       return input;
     }
     var select = el("select", "screen-input");
@@ -693,6 +721,36 @@
       select.appendChild(node);
     });
     return select;
+  }
+
+  //: The folder picker's trigger: one action, no value. `choose` is the third thing a screen
+  //: may ask for, and only this screen ships it (`desktop/screen_map.py`).
+  function chooseButton() {
+    var button = el("button", "screen-button", "ELEGIR CARPETA");
+    button.type = "button";
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      chooseFolder();
+    });
+    return button;
+  }
+
+  function chooseFolder() {
+    if (!current || current.running) return Promise.resolve(null);
+    if (render) render.notice(COPY.choosing);
+    return bridge.invoke("screen_action", { screen: "configure", action: "choose" }).then(
+      function (outcome) {
+        settle(outcome);
+        if (outcome && outcome.accepted === true) {
+          document.dispatchEvent(new CustomEvent("sat:state-changed"));
+        }
+        return outcome;
+      },
+      function (error) {
+        failed(error, "action");
+        return null;
+      }
+    );
   }
 
   function drawForm(view) {
@@ -742,6 +800,11 @@
         if (handled) event.preventDefault();
       });
       row.appendChild(input);
+      // The data folder has one way in: the window's picker. The path it returns is the
+      // application's to keep — this button never shows or accepts one (§B5).
+      if (field.field === "carpeta_datos" && field.read_only === true) {
+        row.appendChild(chooseButton());
+      }
       bodyNode.appendChild(row);
 
       var error = errorFor(field.field);
@@ -786,10 +849,14 @@
   }
 
   //: The submitted form: what the person typed, falling back to what the screen showed.
+  //: Read-only fields are never submitted — the application owns those values (the folder is
+  //: the picker's answer, the régimen is the constancia's), and a submission that echoed them
+  //: back would be a page claiming a value it cannot set.
   function submitted() {
     var values = {};
     var fields = (current.view && current.view.fields) || [];
     fields.forEach(function (field) {
+      if (field.read_only === true) return;
       values[field.field] =
         current.draft && current.draft[field.field] !== undefined
           ? current.draft[field.field]

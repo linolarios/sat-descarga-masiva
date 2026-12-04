@@ -27,7 +27,6 @@ import sqlite3
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -41,7 +40,6 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     ScreenName,
 )
 from sat_descarga_masiva.composition import demo_assets
-from sat_descarga_masiva.composition.demo_assets import DemoAssets
 from sat_descarga_masiva.composition.providers.desktop import (
     DEMO_RFC,
     DesktopScreenProvider,
@@ -65,6 +63,7 @@ from sat_descarga_masiva.infrastructure.persistence.sqlite import (
     open_database,
     upgrade_run_identities,
 )
+from support.installation import build_installation
 
 PERIOD = Period(2026, 11)
 MONTH = "2026-11"
@@ -95,20 +94,29 @@ def _launch(
     tmp_path: Path,
     *,
     rfc: str = DEMO_RFC,
-    assets: object = _RESOLVE,
 ) -> Iterator[DesktopScreenProvider]:
     """One launch of the application over this test's database, closed on exit.
 
     Closed rather than left open on purpose: "the record survived" and "the other taxpayer's
     record is untouched" are claims about the *file*, so each reading is a fresh launch.
+
+    Both taxpayers exist as complete installations — each with its own constancia, evidence
+    and chart — and the launch selects ``rfc``: a run reads only the selected taxpayer's
+    folders, so "B processed the same month" is a real run of B's own evidence.
     """
     database, output = _paths(tmp_path)
+    instalacion = tmp_path / "instalacion"
+    for name in (DEMO_RFC, OTHER_RFC):
+        build_installation(instalacion, name)
+    settings = tmp_path / "configuracion.conf"
+    settings.write_text(f"cliente={rfc}\n", encoding="utf-8")
     provider = build_screen_provider(
         workdir=tmp_path / "source",
+        data_root=instalacion,
+        settings_path=settings,
         db_path=database,
         output_dir=output,
         rfc=rfc,
-        **({} if assets is _RESOLVE else {"assets": assets}),  # type: ignore[arg-type]
     )
     assert isinstance(provider, DesktopScreenProvider)
     try:
@@ -135,19 +143,6 @@ def _history(provider: DesktopScreenProvider) -> HistoryView:
     view = provider.query(ScreenName.HISTORY)
     assert isinstance(view, HistoryView)
     return view
-
-
-def _second_taxpayer() -> DemoAssets:
-    """The demo's package for another taxpayer: the identity is B, the evidence is still A's.
-
-    That is enough for a real second run: onboarding is the one stage that compares the three
-    RFCs, so this run is refused *there* — by the real three-way check, not by a stub — and
-    the row it leaves behind is B's own. A refused attempt is still a run for the period,
-    which is exactly what must not land on A's record.
-    """
-    assets = demo_assets.resolve()
-    assert assets is not None
-    return replace(assets, client_rfc=Rfc(OTHER_RFC))
 
 
 def _rows(tmp_path: Path, sql: str, parameters: Sequence[object] = ()) -> list[sqlite3.Row]:
@@ -298,7 +293,7 @@ def test_two_taxpayers_processing_one_period_produce_independent_records(tmp_pat
     """The scenario the period-only id could not survive: B's run lands on B's row."""
     with _launch(tmp_path) as a:
         _run(a)
-    with _launch(tmp_path, rfc=OTHER_RFC, assets=_second_taxpayer()) as b:
+    with _launch(tmp_path, rfc=OTHER_RFC) as b:
         _run(b)
         b_view = _history(b)
     with _launch(tmp_path) as a:
@@ -309,11 +304,10 @@ def test_two_taxpayers_processing_one_period_produce_independent_records(tmp_pat
 
     assert [record.run_id for record in a_view.records] == [A_RUN]
     assert [record.run_id for record in b_view.records] == [B_RUN]
-    # B's attempt is refused at onboarding by the real three-way check: the demo ships the
-    # evidence of one taxpayer. A refused attempt is still that taxpayer's run for the period,
-    # which is exactly what must not land on A's record.
+    # Each taxpayer has a complete installation of its own, so both runs succeed — and the
+    # point stands: two rows, one per taxpayer, each on its own record.
     assert b_view.records[0].client_rfc == OTHER_RFC
-    assert b_view.records[0].outcome is OperationStatus.FAILED
+    assert b_view.records[0].outcome is OperationStatus.COMPLETED
     assert _count(tmp_path, "pipeline_runs") == 2, "two rows, one per taxpayer"
     stored = {row["run_id"] for row in _rows(tmp_path, "SELECT run_id FROM pipeline_runs")}
     assert stored == {A_RUN, B_RUN}
@@ -325,7 +319,7 @@ def test_a_second_taxpayers_run_leaves_the_first_ones_record_untouched(tmp_path:
     with _launch(tmp_path) as a:
         before = _history(a).records
 
-    with _launch(tmp_path, rfc=OTHER_RFC, assets=_second_taxpayer()) as b:
+    with _launch(tmp_path, rfc=OTHER_RFC) as b:
         _run(b)
 
     with _launch(tmp_path) as a:
@@ -340,7 +334,7 @@ def test_reprocessing_a_taxpayer_updates_only_that_taxpayers_row(tmp_path: Path)
     """One row per taxpayer-month: the second attempt moves it, it does not add one."""
     with _launch(tmp_path) as a:
         _run(a)
-    with _launch(tmp_path, rfc=OTHER_RFC, assets=_second_taxpayer()) as b:
+    with _launch(tmp_path, rfc=OTHER_RFC) as b:
         _run(b)
         b_before = _history(b).records
     with _launch(tmp_path) as a:
@@ -358,7 +352,7 @@ def test_reprocessing_a_taxpayer_updates_only_that_taxpayers_row(tmp_path: Path)
 def test_documents_record_the_run_of_their_own_taxpayer(tmp_path: Path) -> None:
     with _launch(tmp_path) as a:
         _run(a)
-        record = a.documents.get(PROJECTED)
+        record = a.documents.get(Rfc(DEMO_RFC), PROJECTED)
 
     assert record is not None
     assert record.contributor_rfc == Rfc(DEMO_RFC)
@@ -389,7 +383,7 @@ def test_a_rerun_books_nothing_twice(tmp_path: Path) -> None:
     entries = _count(tmp_path, "journal_entries")
     lines = _count(tmp_path, "journal_lines")
 
-    with _launch(tmp_path, rfc=OTHER_RFC, assets=_second_taxpayer()) as b:
+    with _launch(tmp_path, rfc=OTHER_RFC) as b:
         _run(b)
     with _launch(tmp_path) as a:
         _run(a)
@@ -405,7 +399,7 @@ def test_each_taxpayer_owns_only_the_reports_named_for_it(tmp_path: Path) -> Non
     """Export ownership is per taxpayer: A's record never claims B's file, or vice versa."""
     with _launch(tmp_path) as a:
         _run(a)
-    with _launch(tmp_path, rfc=OTHER_RFC, assets=_second_taxpayer()) as b:
+    with _launch(tmp_path, rfc=OTHER_RFC) as b:
         _run(b)
     _database, output = _paths(tmp_path)
     (output / B_XLSX).write_bytes(b"another taxpayer's report")
@@ -418,8 +412,8 @@ def test_each_taxpayer_owns_only_the_reports_named_for_it(tmp_path: Path) -> Non
     assert A_XLSX in a_exports
     assert B_XLSX not in a_exports, "a file another taxpayer's name owns is not A's export"
     assert [(export.file_name, export.generated_by_this_run) for export in b_record.exports] == [
-        (B_XLSX, False)
-    ], "B lists the file under its own name, and claims nothing it did not write"
+        (B_XLSX, True)
+    ], "B lists the file under its own name, and its own run wrote it"
 
 
 # --- databases recorded under the old shape ---------------------------------
@@ -454,7 +448,7 @@ def test_the_repair_changes_no_schema_version(tmp_path: Path) -> None:
     finally:
         connection.close()
 
-    assert version == SCHEMA_VERSION == 6
+    assert version == SCHEMA_VERSION == 7
 
 
 def test_a_legacy_document_keeps_citing_its_own_taxpayers_run(tmp_path: Path) -> None:
@@ -466,7 +460,7 @@ def test_a_legacy_document_keeps_citing_its_own_taxpayers_run(tmp_path: Path) ->
     )
 
     with _launch(tmp_path) as a:
-        record = a.documents.get(PROJECTED)
+        record = a.documents.get(Rfc(DEMO_RFC), PROJECTED)
 
     assert record is not None and record.last_run_id == A_RUN
     job = _rows(tmp_path, "SELECT pipeline_run_id FROM download_jobs WHERE job_id = 'job-1'")

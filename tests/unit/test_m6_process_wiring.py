@@ -44,6 +44,7 @@ from sat_descarga_masiva.domain.errors import MappingNotConfigured
 from sat_descarga_masiva.domain.model.ledger import JobStatus
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, StageReport
 from sat_descarga_masiva.domain.model.value_objects import Rfc
+from support.installation import build_installation
 
 PERIOD = Period(2026, 11)
 #: §7's run identity: the taxpayer *and* the month, so two clients never share a row.
@@ -60,7 +61,13 @@ def _hermetic_workdir(tmp_path: Path) -> None:
 
 
 def _provider(**kwargs: object) -> DesktopScreenProvider:
-    provider = build_screen_provider(workdir=_WORKDIR[0], **kwargs)  # type: ignore[arg-type]
+    """A launch over a *complete* installation: constancia, evidence and chart on disk."""
+    root = build_installation(_WORKDIR[0].parent)
+    provider = build_screen_provider(
+        workdir=_WORKDIR[0],
+        data_root=root,
+        **kwargs,  # type: ignore[arg-type]
+    )
     assert isinstance(provider, DesktopScreenProvider)
     return provider
 
@@ -139,20 +146,23 @@ def test_the_process_screen_is_available_before_any_profile_exists() -> None:
     assert view.periods == (PERIOD, Period(2026, 10), Period(2026, 9))
 
 
-def test_missing_assets_disable_the_operation_and_say_why(
+def test_missing_evidence_disables_the_operation_and_says_why(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A build without its data files answers honestly instead of running on nothing."""
-    monkeypatch.setattr(demo_assets, "resolve", lambda: None)
+    """A taxpayer with no evidence answers honestly instead of running on nothing."""
+    monkeypatch.setattr(
+        "sat_descarga_masiva.composition.providers.desktop._extracted_artifacts",
+        lambda source: (),
+    )
     provider = _provider()
 
     view = provider.query(ScreenName.PROCESS)
     outcome = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
 
     assert view.available is False
-    assert view.detail == "assets_unavailable"
+    assert view.detail == "no_evidence"
     assert outcome.accepted is False
-    assert outcome.detail == "assets_unavailable"
+    assert outcome.detail == "no_evidence"
     assert outcome.result is None
     assert provider.progress.snapshot().running is False
 
@@ -177,11 +187,17 @@ def test_a_run_dispatches_the_orchestrator_once_with_the_demo_evidence() -> None
     assert started.accepted is True
     assert len(process.calls) == 1
     call = process.calls[0]
-    assert call["artifacts"] is None  # a package run, not a pre-extracted batch
-    assert call["package"] == demo_assets.demo_package()
-    assert call["manifest"] == demo_assets.demo_manifest()
+    # The artifacts are this taxpayer's own, handed in rather than re-downloaded: §6's raw
+    # store already holds the package, and the extraction the download performed is what the
+    # fiscal stage reads.
+    artifacts = call["artifacts"]
+    assert isinstance(artifacts, tuple) and len(artifacts) == 2
+    assert {artifact.tipo for artifact in artifacts} == {"ingreso"}
+    assert call.get("package") is None
+    assert call.get("manifest") is None
     assert call["csf"] == demo_assets.constancia_bytes()
-    assert call["cert_rfc"] == demo_assets.cert_rfc()
+    # No FIEL is read in a scripted installation: §7a's third leg is the configured taxpayer.
+    assert call["cert_rfc"] == Rfc(demo_assets.DEMO_RFC)
     assert call["client_rfc"] == Rfc(demo_assets.DEMO_RFC)
     assert (call["period"], call["run_id"]) == ("2026-11", RUN_ID)
 

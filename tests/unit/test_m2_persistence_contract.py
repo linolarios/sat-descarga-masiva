@@ -240,17 +240,17 @@ def _job(**overrides: object) -> DownloadJob:
 
 def test_documents_round_trip(stores: Stores) -> None:
     stores.documents.save(_document())
-    assert stores.documents.get(UID) == _document()
+    assert stores.documents.get(RFC, UID) == _document()
 
 
 def test_documents_unknown_returns_none(stores: Stores) -> None:
-    assert stores.documents.get(OTHER_UID) is None
+    assert stores.documents.get(RFC, OTHER_UID) is None
 
 
 def test_documents_resave_same_hash_updates_projection_fields_only(stores: Stores) -> None:
     stores.documents.save(_document())
     stores.documents.save(replace(_document(), last_seen_at=T1, last_run_id="run-2"))
-    got = stores.documents.get(UID)
+    got = stores.documents.get(RFC, UID)
     assert got is not None
     assert got.last_seen_at == T1
     assert got.last_run_id == "run-2"
@@ -269,7 +269,7 @@ def test_documents_identity_fields_are_never_overwritten(stores: Stores) -> None
             first_seen_at=T2,
         )
     )
-    got = stores.documents.get(UID)
+    got = stores.documents.get(RFC, UID)
     assert got is not None
     assert (got.tipo, got.version, got.moneda) == ("I", "4.0", "MXN")
     assert got.perspective is Perspective.RECIBIDO
@@ -279,7 +279,7 @@ def test_documents_identity_fields_are_never_overwritten(stores: Stores) -> None
 def test_documents_last_seen_never_moves_backwards(stores: Stores) -> None:
     stores.documents.save(_document(last_seen_at=T1))
     stores.documents.save(replace(_document(), last_seen_at=T0, last_run_id="run-0"))
-    got = stores.documents.get(UID)
+    got = stores.documents.get(RFC, UID)
     assert got is not None
     assert got.last_seen_at == T1
 
@@ -287,14 +287,71 @@ def test_documents_last_seen_never_moves_backwards(stores: Stores) -> None:
 def test_documents_optional_fields_round_trip_as_none(stores: Stores) -> None:
     record = replace(_document(), receptor_rfc=None, moneda=None, last_run_id=None)
     stores.documents.save(record)
-    assert stores.documents.get(UID) == record
+    assert stores.documents.get(RFC, UID) == record
 
 
 def test_documents_same_uuid_different_hash_raises_and_preserves_row(stores: Stores) -> None:
     stores.documents.save(_document())
     with pytest.raises(SourceHashConflict):
         stores.documents.save(replace(_document(), source_hash=HASH_B, last_seen_at=T2))
-    assert stores.documents.get(UID) == _document()
+    assert stores.documents.get(RFC, UID) == _document()
+
+
+# --- a document's identity is (contributor, uuid), never the UUID alone (§4/§7) ---
+
+
+def test_two_taxpayers_hold_the_same_uuid_as_two_documents(stores: Stores) -> None:
+    """One CFDI, two books: the receiver's view and the issuer's view are two rows.
+
+    This is the whole point of the composite key: the same UUID processed by A as a
+    recibido and by B as an emitido must not be one row that the second save reads as a
+    re-save of the first's projection.
+    """
+    stores.documents.save(_document())
+    stores.documents.save(
+        replace(
+            _document(),
+            contributor_rfc=OTHER_RFC,
+            perspective=Perspective.EMITIDO,
+            emisor_rfc=RFC,
+            receptor_rfc=OTHER_RFC,
+            source_hash=HASH_B,
+            first_seen_at=T1,
+            last_seen_at=T1,
+            last_run_id="run-b",
+        )
+    )
+
+    mine = stores.documents.get(RFC, UID)
+    theirs = stores.documents.get(OTHER_RFC, UID)
+    assert mine is not None and theirs is not None
+    assert mine.contributor_rfc == RFC and mine.perspective is Perspective.RECIBIDO
+    assert theirs.contributor_rfc == OTHER_RFC and theirs.perspective is Perspective.EMITIDO
+    assert (mine.source_hash, theirs.source_hash) == (HASH_A, HASH_B)
+    assert (mine.last_run_id, theirs.last_run_id) == ("run-1", "run-b")
+
+
+def test_one_taxpayers_resave_never_touches_anothers_row(stores: Stores) -> None:
+    """B's identical UUID with a different hash is B's conflict, not a cross-book update."""
+    stores.documents.save(_document())
+    stores.documents.save(
+        replace(
+            _document(),
+            contributor_rfc=OTHER_RFC,
+            source_hash=HASH_B,
+            receptor_rfc=OTHER_RFC,
+        )
+    )
+
+    stores.documents.save(replace(_document(), last_seen_at=T2, last_run_id="run-2"))
+
+    mine = stores.documents.get(RFC, UID)
+    theirs = stores.documents.get(OTHER_RFC, UID)
+    assert mine is not None and theirs is not None
+    assert mine.last_run_id == "run-2"
+    assert theirs.last_run_id == "run-1", "A's re-save left B's projection alone"
+    with pytest.raises(SourceHashConflict):
+        stores.documents.save(replace(_document(), contributor_rfc=OTHER_RFC, source_hash=HASH_A))
 
 
 # --- fiscal_events: the single authoritative append-only history (§4) ----------
