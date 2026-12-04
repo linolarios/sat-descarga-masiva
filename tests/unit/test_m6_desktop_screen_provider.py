@@ -224,11 +224,16 @@ def test_no_screen_returns_a_secret_or_a_host_path() -> None:
 
 
 def test_the_process_screen_is_honest_about_what_it_needs() -> None:
-    """P is offered: its inputs are committed, and it says so by being available."""
+    """P is offered: its inputs are committed, and it says so by being available.
+
+    The months it offers are the ones this installation holds evidence for — the demo package's
+    §6 manifest names November — not a constant list: a month with nothing to read could only
+    fail, so it is not an option (§7).
+    """
     provider = _provider()
 
     view = provider.query(ScreenName.PROCESS)
 
     assert view.available is True
     assert view.detail is None
-    assert view.periods == (PERIOD, Period(2026, 10), Period(2026, 9))
+    assert view.periods == (PERIOD,)

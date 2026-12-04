@@ -31,6 +31,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from sat_descarga_masiva.application.ports.accounting import FXSource
+from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 from sat_descarga_masiva.contabilidad.journal import (
     JournalEntryRecord,
     JournalLineRecord,
@@ -812,8 +813,18 @@ def init_schema(conn: sqlite3.Connection) -> None:
     ``PRAGMA user_version``. Idempotent, and never drops, recreates or rewrites
     existing rows — including rows written by a pre-M2 database. A database
     already stamped with a *newer* version is left at that version (never lowered).
+
+    **A database from before the composite key is refused, not relabelled.** ``documents``
+    became ``PRIMARY KEY (contributor_rfc, uuid)`` in v7, and ``CREATE TABLE IF NOT EXISTS``
+    cannot change a table that already exists: the old table would stay keyed by ``uuid`` alone
+    while this function stamped ``user_version = 7`` on it, and the first read would fail as
+    ``no such column: contributor_rfc`` — an error about a column, a long way from its cause.
+    So the shape is checked *first* and the file is refused with a
+    :data:`~sat_descarga_masiva.application.setup.SetupProblem.STALE_DATABASE`, whose fix is a
+    reset (the file is development data; the evidence lives on disk beside it).
     """
     conn.row_factory = sqlite3.Row
+    _refuse_legacy_documents(conn)
     version = _user_version(conn)
     for step in range(version + 1, SCHEMA_VERSION + 1):
         for statement in _MIGRATIONS[step]:
@@ -825,6 +836,27 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
+
+
+def _refuse_legacy_documents(conn: sqlite3.Connection) -> None:
+    """Refuse a ``documents`` table the composite key cannot use (``SetupError``)."""
+    if not _table_exists(conn, "documents"):
+        return
+    if "contributor_rfc" in _columns(conn, "documents"):
+        return
+    raise SetupError(
+        "esta base de datos es de una versión anterior: los documentos se identificaban solo por"
+        " su UUID. Elimine el archivo de la base de datos (o use --reset) y vuelva a ejecutar.",
+        problem=SetupProblem.STALE_DATABASE,
+        detail="documents.contributor_rfc is missing: the file predates schema v7",
+    )
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()
+    return row is not None
 
 
 def upgrade_run_identities(conn: sqlite3.Connection) -> int:

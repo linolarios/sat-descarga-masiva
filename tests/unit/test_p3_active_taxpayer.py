@@ -293,7 +293,7 @@ def test_a_session_launch_offers_no_choice_and_keeps_its_client(tmp_path: Path) 
     still available — it is the operation that would create that evidence.
     """
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
-    provider = build_screen_provider(workdir=tmp_path / "source", gateway=gateway)
+    provider = build_screen_provider(workdir=tmp_path / "source", gateway=gateway, session=True)
     try:
         fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
         assert fields["cliente"].options == ()

@@ -97,6 +97,10 @@ _MEMBER_SOURCE: Final[Mapping[str, str]] = dict(zip(MEMBERS, (CFDI_4_0, CFDI_3_3
 #: timestamps: a build that used ``now`` would produce different bytes on every run.
 PACKAGE_TIMESTAMP: Final[tuple[int, int, int, int, int, int]] = (2026, 11, 1, 0, 0, 0)
 
+#: ``ZipInfo.create_system`` for POSIX. Pinned rather than inherited: on Windows ``zipfile``
+#: writes ``0`` (MS-DOS), which changes the central directory and therefore every byte.
+_POSIX: Final[int] = 3
+
 #: The package the demo "downloaded" (§6): one id, one request, stated once.
 _DEMO_PACKAGE_ID: Final[str] = "4e80345d-917f-40bb-a98f-4a73939353c5_01"
 _DEMO_REQUEST_ID: Final[str] = "4e80345d-917f-40bb-a98f-4a73939353c5"
@@ -125,15 +129,27 @@ def cert_rfc() -> Rfc:
 def build_package_bytes() -> bytes:
     """The package, built from the two members with every variable pinned.
 
-    Member order, timestamps, attributes and compression are stated here, so two builds are the
-    same bytes — which is what lets the committed file be checked against a fresh build instead
-    of trusted.
+    Member order, timestamps, attributes and **compression** are stated here, so two builds
+    are the same bytes — which is what lets the committed file be checked against a fresh
+    build instead of trusted.
+
+    ``ZIP_STORED``, not ``ZIP_DEFLATED``, is what makes that guarantee hold across machines:
+    a stored member has no deflate stream, so no zlib build (1.2.x, 1.3, zlib-ng) and no
+    ``compresslevel`` default can change a single byte. A deflated archive would be
+    reproducible only on the machine whose zlib compressed it, which is exactly the failure
+    the byte comparison used to have. The package is two small XML members, so the space a
+    compressor would save is not worth a guarantee that depends on the packager's libc.
+
+    ``create_system`` is pinned to POSIX so the central directory says the same thing on
+    Windows, where ``zipfile`` would otherwise write ``0`` and every byte offset would shift
+    with it.
     """
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for member in MEMBERS:
             info = zipfile.ZipInfo(member, date_time=PACKAGE_TIMESTAMP)
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = zipfile.ZIP_STORED
+            info.create_system = _POSIX
             info.external_attr = 0o600 << 16
             archive.writestr(info, read(_MEMBER_SOURCE[member]))
     return buffer.getvalue()

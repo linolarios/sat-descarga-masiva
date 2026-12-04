@@ -68,8 +68,10 @@ _UNTIL = """
   function panelScreen() {
     return document.getElementById("screen").getAttribute("data-screen");
   }
+  //: The fixture installation holds November evidence and the pinned clock is in
+  //: November, so both screens offer exactly one month - not a constant list (§7).
   function periodsReady() {
-    return document.querySelectorAll("[data-period]").length === 3;
+    return document.querySelectorAll("[data-period]").length === 1;
   }
   function runsReady() {
     return document.querySelectorAll("[data-run]").length === 1;
@@ -143,9 +145,11 @@ def recorded(handle: Any, name: str, body: str) -> dict[str, str]:
 
 # --- every screen opens, from the keyboard and from the pointer -------------
 
+#: Each screen’s marker and how many the fixture installation offers. D/P show one month
+#: because that is the month this taxpayer holds evidence for (§7).
 _OPENS = [
-    ("D", "download", "[data-period]", 3),
-    ("P", "process", "[data-period]", 3),
+    ("D", "download", "[data-period]", 1),
+    ("P", "process", "[data-period]", 1),
     ("H", "history", "#screen-body", 0),
     ("V", "verify", "[data-check]", 6),
     ("C", "configure", ".screen-input", 4),
@@ -468,15 +472,17 @@ def test_a_failed_run_is_drawn_as_a_failure_with_its_stage(tmp_path: Path) -> No
 
 _REFUSED = """
   api.click("P");
-  until(periodsReady, function () {
-    api.key("Enter");
-    until(refusedState, doneBody);
-  });
+  until(refusedState, doneBody);
 """
 
 
 def test_a_screen_without_its_inputs_says_so_and_does_not_run(tmp_path: Path) -> None:
-    """``no_evidence`` is the provider's answer, and the panel repeats it."""
+    """``no_evidence`` is the provider's answer, and the panel repeats it.
+
+    The refusal arrives **on entry**: the screen offers no period for a taxpayer with no
+    evidence, so there is nothing to press Enter on — which is the point (a month with no
+    evidence is not an option, §7). The panel therefore has to say *why* before any key.
+    """
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ()))
     root = build_installation(tmp_path / "datos", evidence=False)
     provider = build_screen_provider(workdir=tmp_path / "source", data_root=root, gateway=gateway)

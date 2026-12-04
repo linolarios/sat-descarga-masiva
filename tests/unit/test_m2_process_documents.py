@@ -418,6 +418,8 @@ def test_report_names_the_fiscal_stage_with_the_ordered_counters() -> None:
         ("quarantined", 0),
         ("failed", 0),
         ("conflicted", 0),
+        ("out_of_period", 0),
+        ("undated", 0),
     )
     assert report.message is None  # a clean batch has nothing to report
 
@@ -446,7 +448,14 @@ def test_a_quarantined_document_is_counted_and_nothing_is_persisted() -> None:
     reason = "no TFD UUID: no trustworthy document identity"
     harness = _harness(results={UUID1: _projected(UUID1, quarantine_reason=reason)})
     report = _process(harness, (_artifact(),))
-    assert _counts(report) == {"parsed": 0, "quarantined": 1, "failed": 0, "conflicted": 0}
+    assert _counts(report) == {
+        "parsed": 0,
+        "quarantined": 1,
+        "failed": 0,
+        "conflicted": 0,
+        "out_of_period": 0,
+        "undated": 0,
+    }
     assert harness.documents.saved == []
     assert harness.flags.opened == []
     assert harness.uow.entries == 0
@@ -463,7 +472,14 @@ def test_a_parser_fault_is_counted_and_the_rest_of_the_batch_continues() -> None
         results={UUID2: _projected(UUID2)},
     )
     report = _process(harness, artifacts)
-    assert _counts(report) == {"parsed": 1, "quarantined": 0, "failed": 1, "conflicted": 0}
+    assert _counts(report) == {
+        "parsed": 1,
+        "quarantined": 0,
+        "failed": 1,
+        "conflicted": 0,
+        "out_of_period": 0,
+        "undated": 0,
+    }
     assert [record.uuid.value for record in harness.documents.saved] == [UUID2]
     assert len(harness.projector.calls) == 1  # a failed parse is never projected
     assert harness.uow.entries == 1
@@ -501,7 +517,14 @@ def test_a_hash_conflict_is_counted_and_rolls_back_only_its_own_transaction() ->
         conflicts=frozenset({UUID2}),
     )
     report = _process(harness, artifacts)
-    assert _counts(report) == {"parsed": 2, "quarantined": 0, "failed": 0, "conflicted": 1}
+    assert _counts(report) == {
+        "parsed": 2,
+        "quarantined": 0,
+        "failed": 0,
+        "conflicted": 1,
+        "out_of_period": 0,
+        "undated": 0,
+    }
     assert [record.uuid.value for record in harness.documents.saved] == [UUID1, UUID3]
     assert (harness.uow.entries, harness.uow.commits, harness.uow.rollbacks) == (3, 2, 1)
     assert report.message is not None
@@ -527,8 +550,13 @@ def test_an_empty_batch_touches_no_collaborator() -> None:
         ("quarantined", 0),
         ("failed", 0),
         ("conflicted", 0),
+        ("out_of_period", 0),
+        ("undated", 0),
     )
-    assert report.message is None
+    # An empty set is an answer, not a silence: §7 turns `parsed=0` into a failed run, and the
+    # run row has to say why. (A missing evidence set is a per-client error, §7.)
+    assert report.message is not None
+    assert "empty" in report.message
     assert harness.reader.calls == []
     assert harness.clock.calls == 0
     assert harness.uow.entries == 0
@@ -547,7 +575,14 @@ def test_the_clock_is_read_once_per_projected_document() -> None:
         results={UUID3: _projected(UUID3, quarantine_reason="no TFD UUID")},
     )
     report = _process(harness, artifacts)
-    assert _counts(report) == {"parsed": 1, "quarantined": 1, "failed": 1, "conflicted": 0}
+    assert _counts(report) == {
+        "parsed": 1,
+        "quarantined": 1,
+        "failed": 1,
+        "conflicted": 0,
+        "out_of_period": 0,
+        "undated": 0,
+    }
     assert harness.clock.calls == 1
     assert harness.documents.saved[0].first_seen_at == T0
     assert harness.documents.saved[0].last_seen_at == T0
@@ -686,6 +721,7 @@ def test_the_use_case_takes_no_fiscal_event_collaborator() -> None:
         "clock",
         "documents",
         "flags",
+        "months",
         "parser",
         "projector",
         "reader",

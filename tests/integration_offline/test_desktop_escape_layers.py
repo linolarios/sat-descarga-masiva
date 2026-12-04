@@ -54,8 +54,10 @@ _UNTIL = """
   function panelScreen() {
     return document.getElementById("screen").getAttribute("data-screen");
   }
+  //: The fixture installation holds November evidence and the pinned clock is in
+  //: November, so both screens offer exactly one month - not a constant list (§7).
   function periodsReady() {
-    return document.querySelectorAll("[data-period]").length === 3;
+    return document.querySelectorAll("[data-period]").length === 1;
   }
   function runsReady() {
     return document.querySelectorAll("[data-run]").length === 1;

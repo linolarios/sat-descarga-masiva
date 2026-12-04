@@ -1,16 +1,113 @@
+# One workflow, three jobs, and every job starts from a checkout of the commit and nothing else.
 name: CI
 on:
   push: { branches: [main] }
   pull_request: { branches: [main] }
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUNBUFFERED: "1"
+  # The application writes `configuracion.conf` to the platform's config directory unless it is
+  # told otherwise. Pinning it to the runner's temp directory keeps every job hermetic: no job
+  # can pick up a developer's settings, and no job can leave any behind.
+  SAT_DESCARGA_INSTALL_DIR: ${{ runner.temp }}/sat-descarga-install
 jobs:
-  test:
+  check:
+    name: check (python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy: { matrix: { python-version: ["3.11", "3.12"] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "${{ matrix.python-version }}" }
-      - run: pip install -e ".[dev]"
-      - run: ruff check . && ruff format --check .
-      - run: mypy
-      - run: pytest -m "not integration"   # CI never calls the live SAT
+        with:
+          python-version: "${{ matrix.python-version }}"
+          cache: pip
+      # `make setup` prefers `uv` when it is installed and falls back to `venv` + `pip`. The
+      # runner has no `uv`, so the fallback is what CI exercises — the gate never depends on a
+      # developer's `uv` or on a developer's virtualenv.
+      - run: make setup
+      # `make check` is lint + format + mypy(strict) + pytest with `not integration and not
+      # desktop_native` — the same command a developer runs, so the gate cannot drift from the
+      # one the project documents. `integration` (the live SAT, needs a FIEL) stays opt-in and is
+      # never part of CI; `desktop_native` needs a display and is deliberately out of scope here.
+      - run: make check
+      # The demo package is a committed *binary* whose bytes a test compares with a fresh build,
+      # and the fiscal stage's period scoping is the other contract this milestone added. Named
+      # explicitly so a failure is its own red step instead of one line in a 2700-test run.
+      - run: .venv/bin/pytest -q tests/unit/test_m6_demo_assets.py tests/unit/test_p4_evidence_period.py
+      # The wheel has to build from the committed tree and contain the demo assets: a wheel
+      # without them is a demo that cannot run. `hatchling` is the backend `pyproject.toml` names,
+      # so this is the backend the project actually uses.
+      - name: the wheel builds and carries the demo assets
+        run: |
+          .venv/bin/pip install --quiet hatchling
+          .venv/bin/python -m hatchling build -t wheel
+          .venv/bin/python - <<'PY'
+          import glob, sys, zipfile
+          wheel = glob.glob("dist/*.whl")[0]
+          names = set(zipfile.ZipFile(wheel).namelist())
+          assets = ("constancia_situacion_fiscal.pdf", "paquete.zip", "cfdi_ingreso_4_0.xml")
+          missing = [
+              name
+              for name in assets
+              if f"sat_descarga_masiva/composition/demo_assets/{name}" not in names
+          ]
+          if missing:
+              sys.exit(f"wheel is missing {missing}")
+          print(f"{wheel}: {len(names)} entries, demo assets present")
+          PY
+  browser:
+    name: browser gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: make setup
+      # `make browser` fails (it never skips) when no renderer is on PATH, so the prerequisite is
+      # stated here rather than discovered at the gate. The runner image ships Chrome; this only
+      # proves it, and says how to fix it if a future image does not.
+      - name: a renderer must be on PATH
+        run: |
+          command -v google-chrome >/dev/null || command -v chromium >/dev/null || {
+            echo "no Chrome/Chromium on PATH: install it or set CHROME=<path>" >&2; exit 1; }
+      # The spec pages plus the P0/state pixel comparisons. Not part of `make check` because it
+      # needs a renderer, and not skippable, because a green unit suite never proves the design
+      # still draws the same pixels.
+      - run: make browser
+  clean-clone:
+    name: clean clone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      # The point of this job: the committed tree alone must be enough. A `git clone` of the
+      # workspace at this commit carries tracked files and nothing else — no untracked fixture, no
+      # developer database, no cache, no `dist/`, no `.venv`. `git status` in the clone has to be
+      # empty, so a gate that only passes because of something uncommitted fails here.
+      - name: clone the commit into an empty directory
+        run: |
+          git clone --quiet --no-hardlinks "$GITHUB_WORKSPACE" /tmp/clean
+          cd /tmp/clean
+          test "$(git rev-parse HEAD)" = "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          test -z "$(git status --porcelain)" || {
+            echo "the clone is not clean: $(git status --porcelain | head)" >&2; exit 1; }
+      - name: install and run the gates in the clone
+        working-directory: /tmp/clean
+        run: |
+          make setup
+          make check
+      # The two contracts a clean clone has to demonstrate on its own: the committed ZIP equals a
+      # fresh build, and a month's documents are selected by their own dates, not by a folder name.
+      - name: reproducibility and period scoping, from the clone
+        working-directory: /tmp/clean
+        run: |
+          .venv/bin/pytest -q tests/unit/test_m6_demo_assets.py
+          .venv/bin/pytest -q tests/integration_offline/test_p4_period_scoping.py
+      # What the clean clone deliberately does NOT run, stated so nobody reads its absence as a
+      # pass: the native GTK/WebKit window (`make desktop-smoke`) needs a display server and
+      # PyGObject from the system, and the live SAT tier (`make itest`) needs a real FIEL and a
+      # network. Both stay opt-in.
+

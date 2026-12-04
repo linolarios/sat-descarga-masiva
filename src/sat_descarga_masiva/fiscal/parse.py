@@ -6,7 +6,6 @@ review flags, and fiscal status. The infra parser only deserializes XML.
 
 from __future__ import annotations
 
-from datetime import date, datetime
 from decimal import Decimal
 
 from sat_descarga_masiva.domain.model.fiscal_document import (
@@ -52,6 +51,7 @@ from sat_descarga_masiva.domain.policy.money import (
     NormalizedAmount,
     UnsupportedCurrency,
 )
+from sat_descarga_masiva.fiscal.period import header_date
 
 _NO_CURRENCY = "XXX"  # ISO 4217 "no currency", mandated on type-P comprobantes
 _NATIONAL_CURRENCY = "MXN"  # REP 2.0 expresses Totales in national currency
@@ -95,7 +95,7 @@ def build_fiscal_document(
             source_uuid=source_uuid,
             subtotal=None,  # nor any monetary subtotal
             descuento=None,
-            fecha=_fecha(raw.fecha),
+            fecha=header_date(raw.fecha),
             forma_pago=raw.forma_pago,
             metodo_pago=raw.metodo_pago,
             regimen_fiscal_receptor=raw.regimen_fiscal_receptor,
@@ -131,7 +131,7 @@ def build_fiscal_document(
             source_uuid=source_uuid,
             subtotal=None,  # unnormalizable under an unsupported currency
             descuento=None,
-            fecha=_fecha(raw.fecha),
+            fecha=header_date(raw.fecha),
             forma_pago=raw.forma_pago,
             metodo_pago=raw.metodo_pago,
             regimen_fiscal_receptor=raw.regimen_fiscal_receptor,
@@ -162,7 +162,7 @@ def build_fiscal_document(
         source_uuid=source_uuid,
         subtotal=_optional_amount(raw.subtotal, raw.moneda, policy),
         descuento=_optional_amount(raw.descuento, raw.moneda, policy),
-        fecha=_fecha(raw.fecha),
+        fecha=header_date(raw.fecha),
         forma_pago=raw.forma_pago,
         metodo_pago=raw.metodo_pago,
         regimen_fiscal_receptor=raw.regimen_fiscal_receptor,
@@ -179,24 +179,6 @@ def build_fiscal_document(
 def _source_uuid(raw: RawCfd) -> Uuid | None:
     """The TFD UUID, canonicalized. Never the source hash, filename or a generated id."""
     return Uuid(raw.uuid) if raw.uuid is not None else None
-
-
-def _fecha(value: str | None) -> date | None:
-    """The header ``Fecha`` as the calendar date a journal entry is dated by
-    (§8a/fiscal-document-fecha).
-
-    The *written* calendar date is taken, never a UTC instant: a source offset is the emission's
-    own offset, so applying it could move an entry into another period. An absent or malformed
-    value stays ``None`` — no date is invented here, and an undatable document is a review case
-    downstream (§8/posting-eligibility-gate), never "today".
-
-    """
-    if value is None:
-        return None
-    try:
-        return datetime.fromisoformat(value).date()
-    except ValueError:
-        return None
 
 
 def _is_non_monetary_header(raw: RawCfd) -> bool:

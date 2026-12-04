@@ -143,7 +143,7 @@ def test_the_process_screen_is_available_before_any_profile_exists() -> None:
     assert isinstance(view, ProcessView)
     assert view.available is True
     assert view.detail is None
-    assert view.periods == (PERIOD, Period(2026, 10), Period(2026, 9))
+    assert view.periods == (PERIOD,), "the months this installation holds evidence for"
 
 
 def test_missing_evidence_disables_the_operation_and_says_why(

@@ -31,6 +31,12 @@ Decisions, each traceable:
 - **The fiscal history is untouched.** The single authoritative `fiscal_events`
   ledger records observed SAT-state transitions and this stage observes none, so
   `documents` and `review_flags` are the only tables involved (§4, D5).
+- **The run's period decides the batch, not the folder.** With a month reader wired and a
+  period named, an artifact whose own header ``Fecha`` belongs to another month is counted
+  ``out_of_period`` and skipped before the parser runs, so nothing outside the month can post
+  (``fiscal/period.py``). An undatable artifact is *kept* and counted ``undated``: §8 makes it
+  a review case, and a filter that erased it would hide the evidence. A caller that names no
+  period keeps the older contract — the artifact set is the caller's and nothing is filtered.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
+from sat_descarga_masiva.application.ports.evidence_period import EvidenceMonthReader
 from sat_descarga_masiva.application.ports.fiscal_parser import FiscalXmlParser
 from sat_descarga_masiva.application.ports.persistence import (
     DocumentRepository,
@@ -73,6 +80,7 @@ class ProcessDocumentsUseCase:
         flags: ReviewFlagStore,
         transactions: UnitOfWork,
         clock: Clock,
+        months: EvidenceMonthReader | None = None,
     ) -> None:
         self._reader = reader
         self._parser = parser
@@ -82,6 +90,7 @@ class ProcessDocumentsUseCase:
         self._flags = flags
         self._transactions = transactions
         self._clock = clock
+        self._months = months
 
     def process(
         self,
@@ -90,6 +99,7 @@ class ProcessDocumentsUseCase:
         contributor_rfc: Rfc,
         run_id: str | None = None,
         on_projected: Callable[[ProcessedDocument], None] | None = None,
+        period: str | None = None,
     ) -> StageReport:
         """Process a whole batch; the report counts what each document became.
 
@@ -98,14 +108,37 @@ class ProcessDocumentsUseCase:
         *after* that document's unit of work has closed, so a hook that opens its own unit never
         nests, and it never changes an outcome: the projection has already been decided and
         persisted by the time it is called.
+
+        ``period`` is the month this run books (§7). When it is given *and* a month reader is
+        wired, a document whose own ``Fecha`` names another month is counted
+        ``out_of_period`` and skipped **before** the parser sees it: it is not parsed, not
+        verified, not projected, not persisted and never reaches accounting. The date read is
+        the header ``Fecha`` (§8a/fiscal-document-fecha), never a folder name — the extracted
+        folders classify by *tipo*, and an ``ingreso/`` file is not thereby a November one.
+        That is the whole point of doing this here rather than in the screen: the ledger, the
+        workbook and the DIOT all read what this stage decided.
+
+        A document that states no readable date is *not* filtered out (``undated``): §8 makes
+        it a review case, and dropping it would hide the evidence a reviewer has to look at.
+        ``period=None`` means the caller already chose the set (the CLI's own path) and nothing
+        is filtered at all.
         """
         parsed = 0
         quarantined = 0
         failed = 0
         conflicted = 0
+        out_of_period = 0
+        undated = 0
         notes: list[str] = []
         for artifact in artifacts:
             data = self._reader.read(artifact)
+            if self._months is not None and period is not None:
+                month = self._months.fiscal_month(data)
+                if month is None:
+                    undated += 1
+                elif month != period:
+                    out_of_period += 1
+                    continue
             try:
                 raw = self._parser.parse(data, artifact.sha256)
             except XmlParseError as exc:
@@ -149,6 +182,12 @@ class ProcessDocumentsUseCase:
             parsed += 1
             if on_projected is not None:
                 on_projected(result)
+        if out_of_period and parsed == 0 and period is not None:
+            notes.append(
+                f"no evidence for {period}: {out_of_period} document(s) belong to another period"
+            )
+        elif parsed == 0 and not artifacts:
+            notes.append("no artifacts to process: the evidence set is empty")
         return StageReport(
             stage=STAGE,
             message="; ".join(notes) if notes else None,
@@ -157,6 +196,8 @@ class ProcessDocumentsUseCase:
                 ("quarantined", quarantined),
                 ("failed", failed),
                 ("conflicted", conflicted),
+                ("out_of_period", out_of_period),
+                ("undated", undated),
             ),
         )
 

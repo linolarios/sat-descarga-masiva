@@ -38,6 +38,12 @@ class SetupProblem(StrEnum):
     CERTIFICATE_NOT_YET_VALID = "certificate_not_yet_valid"
     RFC_MISMATCH = "rfc_mismatch"
     AMBIGUOUS_IDENTITY = "ambiguous_identity"
+    #: The database file predates the composite document key (schema v7). The rows are intact
+    #: and the *build* cannot read them: every read filters on `contributor_rfc`, which the old
+    #: table does not have. Nothing repairs it in place — the file is disposable development
+    #: data — so the fix is a reset, stated as such instead of surfacing later as
+    #: "no such column".
+    STALE_DATABASE = "stale_database"
 
 
 class SetupError(Exception):

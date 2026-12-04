@@ -39,6 +39,7 @@ from sat_descarga_masiva.application.ports.desktop_progress import ProgressChann
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.composition.providers.app_state import RealAppStateProvider
 from sat_descarga_masiva.composition.providers.desktop import (
+    DEMO_PERIODS,
     DesktopScreenProvider,
 )
 from sat_descarga_masiva.composition.providers.desktop import (
@@ -199,7 +200,13 @@ def build_screen_provider(
     everything above this line still sees only the port.
     """
     if demo:
-        return cast(DesktopScreenProvider, build_desktop_screen_provider())
+        # A demo is the one launch that *asks* for the demo's client and the demo's months:
+        # both used to arrive by default, which is how a real launch with nothing configured
+        # ended up downloading for the build's taxpayer.
+        return cast(
+            DesktopScreenProvider,
+            build_desktop_screen_provider(periods=DEMO_PERIODS, session=True),
+        )
     path = settings_path()
     return cast(
         DesktopScreenProvider,

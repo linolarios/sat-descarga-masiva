@@ -97,12 +97,49 @@ def package_members(fixtures: tuple[str, ...] = DEFAULT_FIXTURES) -> tuple[Packa
     return members
 
 
-def build_package_bytes(fixtures: tuple[str, ...] = DEFAULT_FIXTURES) -> bytes:
-    """The package ZIP bytes: identical for a given fixture set, on every run."""
+def build_package_bytes(
+    fixtures: tuple[str, ...] = DEFAULT_FIXTURES,
+    *,
+    fecha: str | None = None,
+    uuid: str | None = None,
+) -> bytes:
+    """The package ZIP bytes: identical for a given fixture set, on every run.
+
+    ``fecha``/``uuid`` rewrite the header ``Fecha`` and the TFD ``UUID`` of every member. A
+    package is a month's evidence, and the fixtures are all stamped ``2024-01-15`` so one
+    committed file can serve every test; a test that processes a *different* month therefore
+    asks for that month's evidence instead of asserting around evidence dated elsewhere (§7's
+    period scoping).
+    """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
         for member in package_members(fixtures):
-            info = zipfile.ZipInfo(member.name, date_time=FIXED_DATE_TIME)
+            # A member is named after the TFD UUID it carries (SAT's own convention). When a
+            # caller restamps the identity, the name follows it — otherwise two months' packages
+            # would both write `<original-uuid>.xml` with different bytes, which the extractor
+            # refuses (correctly) as a conflicting artifact.
+            name = member.name if uuid is None else f"{uuid}.xml"
+            if uuid is not None and len(fixtures) > 1:
+                raise ValueError("a restamped uuid names one member: pass a single fixture")
+            info = zipfile.ZipInfo(name, date_time=FIXED_DATE_TIME)
             info.compress_type = zipfile.ZIP_STORED
-            archive.writestr(info, member.data)
+            archive.writestr(info, _restamped(member.data, fecha, uuid))
     return buffer.getvalue()
+
+
+def _restamped(xml: bytes, fecha: str | None, uuid: str | None) -> bytes:
+    """The same document with its ``Fecha`` (and TFD ``UUID``) set — nothing else touched.
+
+    Two packages for two months need two identities as well as two dates: a member's name *is*
+    the TFD UUID, so one fixture's fixed UUID would make the second package overwrite the
+    first's extracted file.
+    """
+    if fecha is None and uuid is None:
+        return xml
+    root = etree.fromstring(xml)
+    if fecha is not None:
+        root.set("Fecha", fecha)
+    if uuid is not None:
+        for timbre in root.xpath(f".//*[local-name()='{_TFD_LOCAL_NAME}']"):
+            timbre.set("UUID", uuid)
+    return etree.tostring(root, xml_declaration=True, encoding="UTF-8")

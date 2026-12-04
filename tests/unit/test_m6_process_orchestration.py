@@ -141,6 +141,7 @@ class _Fiscal:
         contributor_rfc: Rfc,
         run_id: str | None = None,
         on_projected: object = None,
+        period: str | None = None,
     ) -> StageReport:
         self.calls.append(artifacts)
         if self.fault is not None:
@@ -283,7 +284,9 @@ def test_an_accounting_failure_is_persisted_and_returned() -> None:
     )
     returned = harness.run()
     assert returned.failed_stage == ACCOUNTING_STAGE
-    assert [report.stage for report in returned.per_stage] == [ACCOUNTING_STAGE]
+    # The fiscal stage *did* run and did report, so its report stays: a failure at a later
+    # stage records what the earlier ones established instead of discarding it.
+    assert [report.stage for report in returned.per_stage] == [FISCAL, ACCOUNTING_STAGE]
 
 
 def test_a_writer_bug_is_persisted_and_then_raised() -> None:

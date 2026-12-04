@@ -508,6 +508,8 @@ def test_a_batch_with_nothing_usable_fails_the_run_at_the_fiscal_stage(tmp_path:
         "quarantined": 1,
         "failed": 0,
         "conflicted": 0,
+        "out_of_period": 0,
+        "undated": 0,
     }
     assert "3.3" in (returned.per_stage[0].message or "")
     assert chain.count("documents") == 0

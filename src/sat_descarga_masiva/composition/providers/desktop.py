@@ -176,6 +176,7 @@ from sat_descarga_masiva.infrastructure.fiscal.satcfdi_fiscal_parser import Satc
 from sat_descarga_masiva.infrastructure.fiscal.satcfdi_signature_verifier import (
     SatcfdiSignatureVerifier,
 )
+from sat_descarga_masiva.infrastructure.fiscal.xml_header_month import XmlHeaderMonthReader
 from sat_descarga_masiva.infrastructure.mapping.yaml_mapping import YamlMappingProvider
 from sat_descarga_masiva.infrastructure.output.filesystem_output import FilesystemOutputSink
 from sat_descarga_masiva.infrastructure.persistence.memory import (
@@ -205,6 +206,7 @@ from sat_descarga_masiva.infrastructure.source.extracted_reader import (
     FilesystemExtractedXmlReader,
 )
 from sat_descarga_masiva.infrastructure.source.filesystem_sink import FilesystemSourceArtifactSink
+from sat_descarga_masiva.infrastructure.source.periods import evidence_months
 
 __all__ = [
     "DEMO_CLIENT",
@@ -225,8 +227,13 @@ __all__ = [
 DEMO_CLIENT: Final[str] = "ACME SA DE CV"
 DEMO_RFC: Final[str] = "AAA010101AAA"
 
-#: The periods the picker offers: the month of the pinned design instant and the two
-#: before it. Fixed so a demo does not drift with the calendar.
+#: The periods the **demo** offers: the month of the pinned design instant and the two before
+#: it, fixed so a demo does not drift with the calendar.
+#:
+#: It was the provider's *default* too, which is how a launch with no taxpayer at all showed
+#: three months and could download for a client nobody had configured. A production launch now
+#: derives its periods per taxpayer (``DesktopScreenProvider._download_periods`` /
+#: ``_process_periods``), and only ``build_screen_provider(demo=True)`` passes this tuple.
 DEMO_PERIODS: Final[tuple[Period, ...]] = (Period(2026, 11), Period(2026, 10), Period(2026, 9))
 
 #: "Resolve the demo's assets" — distinct from ``None``, which a caller passes to mean
@@ -927,6 +934,21 @@ def _period_of(period: str | None) -> Period | None:
         return None
 
 
+def _with_month(periods: tuple[Period, ...], now: datetime) -> tuple[Period, ...]:
+    """``periods`` plus the month ``now`` falls in, newest first.
+
+    A download may be *requested* for the month in progress — that needs no evidence yet — so
+    the list ``[D]`` offers starts from what the installation holds and adds that month. A
+    process run does not get this: it reads evidence, and there is none for a month nobody has
+    downloaded.
+    """
+    current = _period_of(f"{now.year:04d}-{now.month:02d}")
+    if current is None:  # a clock outside MIN_YEAR..MAX_YEAR names no month to offer
+        return periods
+    distinct = {(period.year, period.month): period for period in (*periods, current)}
+    return tuple(distinct[key] for key in sorted(distinct, reverse=True))
+
+
 #: The chart of accounts folder under a data root: ``<root>/mappings/<RFC>.yaml`` (§8a).
 MAPPINGS_DIR_NAME: Final[str] = "mappings"
 
@@ -1130,8 +1152,9 @@ class DesktopScreenProvider:
         credentials: ScriptedCredentialSource,
         clock: Clock,
         policy: PollingPolicy,
-        periods: tuple[Period, ...] = DEMO_PERIODS,
+        periods: tuple[Period, ...] | None = None,
         rfc: str = DEMO_RFC,
+        session: bool = False,
         root: Callable[[], Path | None] | None = None,
         dialog: DirectoryChooser | None = None,
         workspace: SourceWorkspace | None = None,
@@ -1147,8 +1170,11 @@ class DesktopScreenProvider:
         self._credentials = credentials
         self._clock = clock
         self._policy = policy
-        self._periods = tuple(periods)
+        #: ``None`` means "derive them per taxpayer": a fixed list is a *demo's* answer, and a
+        #: launch that offered one to everybody is exactly the defect this replaced.
+        self._fixed_periods = None if periods is None else tuple(periods)
         self._rfc = rfc
+        self._session = session
         self._root = root or (lambda: None)
         self._dialog = dialog or NoDirectoryChooser()
         self._workspace = workspace
@@ -1178,10 +1204,15 @@ class DesktopScreenProvider:
         taxpayer while a screen writes another's books. Resolved per request rather than
         per launch: a selection saved in ``[C]`` takes effect immediately, and a folder that
         was moved is noticed the next time somebody asks.
+
+        **A session launch is asked for, never fallen back to.** This used to return the
+        build's own client whenever there was no data root, so a production window with no
+        folder chosen acted for ``AAA010101AAA`` — the client the *demo* is built around — and
+        a download really did run for a taxpayer nobody had configured. ``--demo`` now asks for
+        that behaviour explicitly (``session=True``), and a launch that never asked answers
+        ``no_root_chosen`` instead of borrowing an identity.
         """
-        if self._root_path() is None and self._current.root is None:
-            # A launch with no data root at all (``--demo``, a test) keeps the session client
-            # it was built with — the behaviour every screen had before a root existed.
+        if self._session:
             where = self._workspace.path if self._workspace is not None else Path(".")
             return TaxpayerContext(
                 rfc=Rfc(self._rfc),
@@ -1351,14 +1382,15 @@ class DesktopScreenProvider:
 
         Two facts, no more. A launch with no active taxpayer has nobody to ask the SAT
         about, so the screen says so — with the resolver's own reason, which distinguishes
-        "no folder chosen yet" from "several taxpayers and none selected".
+        "no folder chosen yet" from "several taxpayers and none selected" — **and offers no
+        periods**, because a month list is a claim about whose calendar it is.
         """
         detail = self._context_detail()
         if detail is not None:
-            return DownloadView(periods=self._periods, available=False, detail=detail)
+            return DownloadView(periods=(), available=False, detail=detail)
         available = not self._state.running
         return DownloadView(
-            periods=self._periods,
+            periods=self._download_periods(),
             available=available,
             detail=None if available else "operation_running",
         )
@@ -1378,13 +1410,67 @@ class DesktopScreenProvider:
         """
         context = self._context()
         if isinstance(context, Unavailable):
-            return ProcessView(periods=self._periods, available=False, detail=context.reason)
+            return ProcessView(periods=(), available=False, detail=context.reason)
+        periods = self._process_periods(context)
         if self._state.running:
-            return ProcessView(periods=self._periods, available=False, detail="operation_running")
+            return ProcessView(periods=periods, available=False, detail="operation_running")
         detail = self._process_blocker(context)
         if detail is not None:
-            return ProcessView(periods=self._periods, available=False, detail=detail)
-        return ProcessView(periods=self._periods, available=True)
+            return ProcessView(periods=periods, available=False, detail=detail)
+        return ProcessView(periods=periods, available=True)
+
+    # --- the periods a taxpayer actually has ---------------------------------
+
+    def _download_periods(self) -> tuple[Period, ...]:
+        """The months ``[D]`` may request for the active taxpayer.
+
+        What the installation holds for this taxpayer (the months its retained packages were
+        requested for, and the months it has runs for) plus the month in progress: a request
+        for the current month is a request, not evidence somebody must already own.
+        """
+        context = self._context()
+        if isinstance(context, Unavailable):
+            return ()
+        return self._fixed_periods or _with_month(self._periods_for(context), self._clock.now())
+
+    def _process_periods(self, context: TaxpayerContext | None = None) -> tuple[Period, ...]:
+        """The months ``[P]`` may process: exactly the ones this taxpayer has evidence for.
+
+        Offering anything else would offer an operation that must fail — a run for a month
+        with no evidence is a per-client error (§7), not an empty success.
+        """
+        resolved = context if context is not None else self._context()
+        if isinstance(resolved, Unavailable):
+            return ()
+        return self._fixed_periods or self._periods_for(resolved)
+
+    def _periods_for(self, context: TaxpayerContext) -> tuple[Period, ...]:
+        """The months this taxpayer's own rows and evidence name, newest first.
+
+        Two sources, both the taxpayer's: the ``period`` of its Process runs and the range its
+        §6 manifests recorded for the packages it retained. Nothing here reads another
+        taxpayer's folder, and a month nothing names is not offered.
+        """
+        months = {
+            run.period for run in self._session_runs(context.rfc.value) if run.period is not None
+        }
+        months.update(evidence_months(context.paths.source))
+        periods = [_period_of(month) for month in months]
+        known = [period for period in periods if period is not None]
+        return tuple(sorted(known, key=lambda period: (period.year, period.month), reverse=True))
+
+    def _require_period(self, period: Period | None, *, offered: tuple[Period, ...]) -> Period:
+        """The period the caller named, if *this taxpayer* is offered it.
+
+        The list is passed in rather than read here because the two screens offer different
+        ones — and because a screen that offered a month it would refuse to run is the same
+        defect in a smaller size.
+        """
+        if period is None:
+            raise ScreenRequestError("this screen needs a period")
+        if period not in offered:
+            raise ScreenRequestError(f"period {period.year}-{period.month:02d} is not offered")
+        return period
 
     def _process_blocker(self, context: TaxpayerContext) -> str | None:
         """Why this taxpayer cannot be processed right now, or ``None`` when it can.
@@ -1448,8 +1534,10 @@ class DesktopScreenProvider:
         if record is None:
             if active is None:
                 # No taxpayer is not an empty history: the list has nobody to be the history
-                # *of*, and saying "no runs" would blame the month for it.
-                return HistoryView(records=(), detail=NO_TAXPAYER)
+                # *of*, and saying "no runs" would blame the month for it. The reason is the
+                # resolver's own, so "no folder chosen", "nobody selected among several" and
+                # "nothing configured" stay distinguishable here too.
+                return HistoryView(records=(), detail=self._context_detail() or NO_TAXPAYER)
             return HistoryView(records=tuple(records), detail=None if records else "no_runs")
         for known in records:
             if known.run_id == record:
@@ -1464,14 +1552,22 @@ class DesktopScreenProvider:
         collide: a run's id names its client). No active taxpayer means no list at all: a
         History screen that fell back to somebody else's rows would be the exact
         cross-taxpayer leak this filter exists to prevent.
+
+        The read takes the store's lock even when the caller already holds it (it is an
+        ``RLock``): ``pipeline_runs`` is read from the History screen, from the period lists and
+        from a worker's writes on one shared connection, and a read that skipped the lock would
+        be reading that connection mid-transaction.
         """
         if client is None:
             return ()
-        mine = [
-            run
-            for run in self._store().runs.for_client(Rfc(client))
-            if run.flow is PipelineFlow.PROCESS
-        ]
+        storage = self._store()
+        lock = storage.lock
+        with lock if lock is not None else nullcontext():
+            mine = [
+                run
+                for run in storage.runs.for_client(Rfc(client))
+                if run.flow is PipelineFlow.PROCESS
+            ]
         return tuple(sorted(mine, key=lambda run: (run.started_at, run.run_id), reverse=True))
 
     def _history_record(self, run: PipelineRun) -> HistoryRecord | None:
@@ -1642,11 +1738,15 @@ class DesktopScreenProvider:
         operation runs cannot make its report describe two taxpayers. No active taxpayer
         means no request at all — the refusal comes before the slot, before any write and
         before anything leaves this machine.
+
+        The refusal comes before the period check too, because "there is nobody to download
+        for" is the fact a person can act on; "that month is not offered" would be a
+        complaint about a list this screen is not offering either.
         """
-        chosen = self._require_period(period)
         context = self._context()
         if isinstance(context, Unavailable):
             return ScreenOutcome(accepted=False, detail=context.reason, view=self._download_view())
+        chosen = self._require_period(period, offered=self._download_periods())
         if not self._state.begin(ScreenName.DOWNLOAD.value):
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._download_view()
@@ -1771,15 +1871,16 @@ class DesktopScreenProvider:
         The refusals come **before** the slot is claimed, because none of them is a failure
         of a run: nobody selected, no chart of accounts for this taxpayer, no constancia, no
         evidence. Each has its own code, so the screen can say which file is missing instead
-        of "one check failed".
+        of "one check failed". The period check comes last, for the same reason it does in
+        ``_start_download``: a reason a person can act on outranks a complaint about a list.
         """
-        chosen = self._require_period(period)
         context = self._context()
         if isinstance(context, Unavailable):
             return ScreenOutcome(accepted=False, detail=context.reason, view=self._process_view())
         blocker = self._process_blocker(context)
         if blocker is not None:
             return ScreenOutcome(accepted=False, detail=blocker, view=self._process_view())
+        chosen = self._require_period(period, offered=self._process_periods(context))
         if not self._state.begin(ScreenName.PROCESS.value):
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._process_view()
@@ -1883,13 +1984,6 @@ class DesktopScreenProvider:
             rfc_solicitante=Rfc(client),
             document_status=DocumentStatus.VIGENTE,
         )
-
-    def _require_period(self, period: Period | None) -> Period:
-        if period is None:
-            raise ScreenRequestError("this screen needs a period")
-        if period not in self._periods:
-            raise ScreenRequestError(f"period {period.year}-{period.month:02d} is not offered")
-        return period
 
     def _save(self, values: Mapping[str, str] | None) -> ScreenOutcome:
         errors = self._settings.save(dict(values or {}))
@@ -2024,8 +2118,9 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     *,
     gateway: ScriptedSatGateway | None = None,
     settings_path: Path | None = None,
-    periods: tuple[Period, ...] = DEMO_PERIODS,
+    periods: tuple[Period, ...] | None = None,
     rfc: str = DEMO_RFC,
+    session: bool = False,
     workdir: Path | None = None,
     output_dir: Path | None = None,
     process: ExecuteProcessUseCase | None = None,
@@ -2039,6 +2134,13 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     root_provider: Callable[[], Path | None] | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
+
+    ``periods`` is ``None`` for a production launch, and then the screens derive them from the
+    active taxpayer's own evidence and runs. ``--demo`` passes ``DEMO_PERIODS`` **and**
+    ``session=True``: a drawing of the screen needs months to draw and a client to draw them
+    for, and both used to arrive by accident (a module constant, and a fallback inside
+    ``_context``) which is how a real launch with nothing configured acted for the demo's
+    client. Here they are one explicit request.
 
     Offline (and in every test) the SAT boundary is ``ScriptedSatGateway``; P2 passes the live
     ``satcfdi`` gateway and nothing above this line changes. Every use case, store and policy is
@@ -2105,6 +2207,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         policy=policy,
         periods=periods,
         rfc=rfc,
+        session=session,
         root=root_provider,
         dialog=dialog,
         workspace=workspace,
@@ -2190,6 +2293,9 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             flags=flags if flags is not None else InMemoryReviewFlagStore(),
             transactions=unit,
             clock=clock,
+            # The run's period decides which artifacts the stage books (§7): the month comes
+            # from each document's own header ``Fecha`` (§8a), read before the parser runs.
+            months=XmlHeaderMonthReader(),
         ),
         clock=clock,
         onboarding=OnboardContributorUseCase(

@@ -90,6 +90,8 @@ def test_the_demo_process_screen_runs_and_reports_the_golden_counts(tmp_path: Pa
         "quarantined": 1,
         "failed": 0,
         "conflicted": 0,
+        "out_of_period": 0,
+        "undated": 0,
     }
     assert counts["accounting"] == {
         "posted": 0,

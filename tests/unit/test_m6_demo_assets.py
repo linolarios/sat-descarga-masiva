@@ -23,6 +23,8 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
+import pytest
+
 from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
 from sat_descarga_masiva.composition import demo_assets
 from sat_descarga_masiva.domain.model.contributor import PersonaTipo, SituacionFiscal
@@ -68,6 +70,63 @@ def test_the_package_has_exactly_two_xml_members() -> None:
 def test_the_committed_package_is_byte_identical_to_a_fresh_build() -> None:
     """Determinism is the property: member order, timestamps and compression are pinned."""
     assert demo_assets.build_package_bytes() == demo_assets.package_bytes()
+
+
+def test_the_package_stores_its_members_so_no_compressor_can_change_the_bytes() -> None:
+    """A stored member has no deflate stream, so no zlib build can alter the archive.
+
+    This is the reproducibility *guarantee*, and it is a property of the format rather than
+    of the machine that happened to build the file: ``zipfile`` writes the member bytes
+    verbatim, so the archive's bytes are a function of its inputs alone. A deflated archive
+    is not — zlib's output changes with its version (and with zlib-ng builds), which made
+    "the committed file equals a fresh build" true on the committer's machine and false on
+    another.
+    """
+    with zipfile.ZipFile(BytesIO(demo_assets.package_bytes())) as archive:
+        infos = archive.infolist()
+
+    assert [info.compress_type for info in infos] == [zipfile.ZIP_STORED] * len(infos)
+    # Stored means the member payload is the XML itself, byte for byte: extraction cannot
+    # depend on a decompressor either.
+    for info, member in zip(infos, demo_assets.MEMBERS, strict=True):
+        assert info.compress_size == info.file_size
+        assert info.filename == member
+
+
+def test_every_variable_byte_of_the_archive_is_pinned() -> None:
+    """The other half of the guarantee: the *metadata* is fixed, member by member.
+
+    A zip carries a timestamp, a permission field, an optional extra field and a flags word
+    per member; any of them drifting would break the byte comparison on a machine whose
+    ``umask``, locale or platform differed from the committer's.
+    """
+    with zipfile.ZipFile(BytesIO(demo_assets.package_bytes())) as archive:
+        infos = archive.infolist()
+
+    assert [info.filename for info in infos] == list(demo_assets.MEMBERS)
+    assert [info.date_time for info in infos] == [demo_assets.PACKAGE_TIMESTAMP] * len(infos)
+    assert [info.external_attr for info in infos] == [0o600 << 16] * len(infos)
+    assert [info.extra for info in infos] == [b""] * len(infos)
+    assert [info.create_system for info in infos] == [3] * len(infos)  # POSIX, always
+
+
+def test_a_rebuild_ignores_the_machines_umask_and_clock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Run the builder with a different umask and the same bytes must come out.
+
+    ``writestr`` takes the mode from ``ZipInfo.external_attr``, not from the process, but a
+    future edit that switched to ``archive.write(path)`` would start obeying the umask and
+    the clock; this is the regression test for that edit.
+    """
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    previous = os.umask(0o077)
+    try:
+        assert demo_assets.build_package_bytes() == demo_assets.package_bytes()
+    finally:
+        os.umask(previous)
 
 
 def test_the_manifest_describes_the_package_it_carries() -> None:

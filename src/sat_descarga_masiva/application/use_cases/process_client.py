@@ -307,13 +307,26 @@ class ExecuteProcessUseCase:
         artifacts: tuple[ExtractedXml, ...],
         reports: list[StageReport],
     ) -> PipelineRun:
-        """The fiscal stage, accounting over what it projected, then the period's reports."""
+        """The fiscal stage, accounting over what it projected, then the period's reports.
+
+        The fiscal stage is a **prerequisite**, not a peer: §7 says a stage failure prevents
+        later stages, and accounting, the workbook and the DIOT all read what the fiscal stage
+        established. When it parses nothing there are no period facts to account or report, so
+        the run closes FAILED here — before accounting, before `export`, before `diot` — and no
+        downstream stage runs at all. Letting them run was how a failed run could still rewrite
+        the period's workbook from an earlier run's ledger and look like a successful one.
+
+        The period travels to the stage because it is the month the run *books* (§7): the stage
+        uses it to keep documents from other months out of this month's facts.
+        """
         collected: list[ProcessedDocument] = []
         if self._accounting is None:
             report = self._stage_call(
                 running,
                 FISCAL_STAGE,
-                lambda: self._stage.process(artifacts, contributor_rfc=client_rfc, run_id=run_id),
+                lambda: self._stage.process(
+                    artifacts, contributor_rfc=client_rfc, run_id=run_id, period=period
+                ),
             )
         else:
             report = self._stage_call(
@@ -324,13 +337,23 @@ class ExecuteProcessUseCase:
                     contributor_rfc=client_rfc,
                     run_id=run_id,
                     on_projected=collected.append,
+                    period=period,
                 ),
             )
         reports.append(report)
 
+        failed = _failure(report)
+        if failed is not None:
+            # Nothing parsed: the period's facts were never established. Close the run at the
+            # stage that failed and do not touch the ledger, the workbook or the DIOT.
+            return self._close(running, tuple(reports), failed_stage=failed)
+
         if self._accounting is not None:
             results = self._stage_call(
-                running, ACCOUNTING_STAGE, lambda: self._account(collected, client_rfc)
+                running,
+                ACCOUNTING_STAGE,
+                lambda: self._account(collected, client_rfc),
+                prior=tuple(reports),
             )
             reports.append(_accounting_report(results))
 
@@ -340,6 +363,7 @@ class ExecuteProcessUseCase:
                 running,
                 EXPORT_STAGE,
                 lambda: export.execute(client_rfc=client_rfc, period=period),
+                prior=tuple(reports),
             )
             reports.append(_export_report(exported))
 
@@ -349,10 +373,11 @@ class ExecuteProcessUseCase:
                 running,
                 DIOT_STAGE,
                 lambda: diot.execute(client_rfc=client_rfc, period=period),
+                prior=tuple(reports),
             )
             reports.append(_diot_report(drafted))
 
-        return self._close(running, tuple(reports), failed_stage=_failure(report))
+        return self._close(running, tuple(reports), failed_stage=None)
 
     def _account(
         self, collected: list[ProcessedDocument], client_rfc: Rfc
@@ -370,36 +395,55 @@ class ExecuteProcessUseCase:
                 accounting.execute(document, contributor_rfc=client_rfc) for document in collected
             )
 
-    def _stage_call(self, running: PipelineRun, stage: str, call: Callable[[], _T]) -> _T:
+    def _stage_call(
+        self,
+        running: PipelineRun,
+        stage: str,
+        call: Callable[[], _T],
+        *,
+        prior: tuple[StageReport, ...] = (),
+    ) -> _T:
         """THE stage boundary: the only place in this module that observes an exception.
 
         Expected (`SatClientError`) => the run is persisted as FAILED at this stage and returned.
         `UnbalancedJournalCommit` and every other defect => persisted the same way, then re-raised
         unchanged, so a writer bug or a programming error is never dressed up as an outcome.
+
+        ``prior`` is the reports of the stages that already finished: a failure closes the run
+        with them *and* the failing stage, so a run that exported a workbook and then failed at
+        the DIOT still records that the export happened. Dropping them would leave a written file
+        on disk that the run's own record denies.
         """
         try:
             return call()
         except UnbalancedJournalCommit as exc:  # a writer bug, inside the hierarchy
-            self._record_failure(running, stage, exc)
+            self._record_failure(running, stage, exc, prior=prior)
             raise
         except SatClientError as exc:  # expected operational failure: persisted and returned
             raise _CloseRun(
                 self._close(
                     running,
-                    (StageReport(stage=stage, message=str(exc)),),
+                    (*prior, StageReport(stage=stage, message=str(exc))),
                     failed_stage=stage,
                 )
             ) from exc
         except Exception as exc:  # every defect: persisted, then re-raised unchanged
-            self._record_failure(running, stage, exc)
+            self._record_failure(running, stage, exc, prior=prior)
             raise
 
-    def _record_failure(self, running: PipelineRun, stage: str, exc: BaseException) -> None:
+    def _record_failure(
+        self,
+        running: PipelineRun,
+        stage: str,
+        exc: BaseException,
+        *,
+        prior: tuple[StageReport, ...] = (),
+    ) -> None:
         """Persist the FAILED run at `stage`; never mask `exc` (the caller re-raises it)."""
         try:
             self._close(
                 running,
-                (StageReport(stage=stage, message=str(exc)),),
+                (*prior, StageReport(stage=stage, message=str(exc))),
                 failed_stage=stage,
             )
         except Exception as persist_exc:  # the original exception must still be the one seen

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,7 +44,9 @@ from pathlib import Path
 import pytest
 
 from sat_descarga_masiva.application.use_cases import process_client as process_client_module
+from sat_descarga_masiva.application.use_cases.generate_diot import DiotOutcome
 from sat_descarga_masiva.application.use_cases.process_client import ExecuteProcessUseCase
+from sat_descarga_masiva.contabilidad.journal import PostingState
 from sat_descarga_masiva.domain.errors import ExtractionError
 from sat_descarga_masiva.domain.model.contributor import (
     ContributorProfile,
@@ -142,7 +145,9 @@ class _Stage:
     report: StageReport
     events: list[str]
     fault: Exception | None = None
-    calls: list[tuple[tuple[ExtractedXml, ...], Rfc, str | None]] = field(default_factory=list)
+    calls: list[tuple[tuple[ExtractedXml, ...], Rfc, str | None, str | None]] = field(
+        default_factory=list
+    )
 
     def process(
         self,
@@ -150,12 +155,110 @@ class _Stage:
         *,
         contributor_rfc: Rfc,
         run_id: str | None = None,
+        on_projected: Callable[[object], None] | None = None,
+        period: str | None = None,
     ) -> StageReport:
-        self.calls.append((artifacts, contributor_rfc, run_id))
+        self.calls.append((artifacts, contributor_rfc, run_id, period))
         self.events.append("fiscal_stage")
+        if on_projected is not None and self.report.counts:
+            on_projected(object())
         if self.fault is not None:
             raise self.fault
         return self.report
+
+
+@dataclass
+class _Accounting:
+    """Stands in for §8's accounting stage: it records and answers one POSTED result."""
+
+    events: list[str]
+    fault: Exception | None = None
+
+    def execute(self, processed: object, *, contributor_rfc: Rfc) -> object:
+        self.events.append("accounting")
+        if self.fault is not None:
+            raise self.fault
+        return _AccountingResult()
+
+
+@dataclass(frozen=True)
+class _AccountingResult:
+    """The two facts the accounting report reads off a result."""
+
+    @property
+    def decision(self) -> object:
+        return _Decision()
+
+
+@dataclass(frozen=True)
+class _Decision:
+    posting_state: PostingState = PostingState.POSTED
+    entry: object = "entry"
+
+
+@dataclass
+class _Export:
+    """Stands in for §11 M4's workbook writer."""
+
+    events: list[str]
+    written: bool = True
+    fault: Exception | None = None
+
+    def execute(self, *, client_rfc: Rfc, period: str) -> object:
+        self.events.append("export")
+        if self.fault is not None:
+            raise self.fault
+        return _ExportResult(written=self.written)
+
+
+@dataclass(frozen=True)
+class _Workbook:
+    sheets: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ExportReport:
+    """What §11 M4's report object carries: the workbook and its findings."""
+
+    workbook: _Workbook = _Workbook()
+    findings: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ExportResult:
+    written: bool
+    report: object = _ExportReport()
+
+
+@dataclass
+class _Diot:
+    """Stands in for §9's DIOT draft."""
+
+    events: list[str]
+    fault: Exception | None = None
+
+    def execute(self, *, client_rfc: Rfc, period: str) -> object:
+        self.events.append("diot")
+        if self.fault is not None:
+            raise self.fault
+        return _DiotResult()
+
+
+@dataclass(frozen=True)
+class _Projection:
+    rows: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
+class _DiotResult:
+    outcome: DiotOutcome = DiotOutcome.FILE_WRITTEN
+    projection: object = _Projection()
+    refusals: tuple[object, ...] = ()
+    findings: tuple[object, ...] = ()
+
+    @property
+    def emitted(self) -> bool:
+        return self.outcome is DiotOutcome.FILE_WRITTEN
 
 
 @dataclass
@@ -178,16 +281,30 @@ def _harness(
     report: StageReport | None = None,
     onboarded: bool = True,
     stage_fault: Exception | None = None,
+    with_reports: bool = False,
+    export_fault: Exception | None = None,
+    diot_fault: Exception | None = None,
 ) -> _Harness:
     events: list[str] = []
     runs = _Runs()
     profiles = _Profiles(latest=_profile_record() if onboarded else None)
-    clock = _Clock(instants=[T0, T1])
+    clock = _Clock(instants=[T0, T1, T1, T1])
     stage = _Stage(
         report=report if report is not None else _parsed(), events=events, fault=stage_fault
     )
+    accounting = _Accounting(events=events) if with_reports else None
+    export = _Export(events=events, fault=export_fault) if with_reports else None
+    diot = _Diot(events=events, fault=diot_fault) if with_reports else None
     return _Harness(
-        use_case=ExecuteProcessUseCase(profiles=profiles, runs=runs, stage=stage, clock=clock),
+        use_case=ExecuteProcessUseCase(
+            profiles=profiles,
+            runs=runs,
+            stage=stage,
+            clock=clock,
+            accounting=accounting,  # type: ignore[arg-type]
+            export=export,  # type: ignore[arg-type]
+            diot=diot,  # type: ignore[arg-type]
+        ),
         runs=runs,
         profiles=profiles,
         stage=stage,
@@ -214,7 +331,7 @@ def test_the_stage_receives_the_artifacts_and_the_client_identity() -> None:
     """D2/D3: the caller's artifact set goes to the stage as-is — nothing is selected."""
     harness = _harness()
     harness.run((XML_A, XML_B))
-    assert harness.stage.calls == [((XML_A, XML_B), RFC, RUN_ID)]
+    assert harness.stage.calls == [((XML_A, XML_B), RFC, RUN_ID, PERIOD)]
 
 
 def test_a_run_that_parsed_documents_completes() -> None:
@@ -239,11 +356,98 @@ def test_a_run_that_parsed_nothing_fails_at_the_fiscal_stage() -> None:
     assert returned.finished_at == T1
 
 
+# --- §7: a failed prerequisite cannot produce downstream outputs ------------
+
+
+def test_the_stage_is_told_which_period_the_run_books() -> None:
+    """The month the run is *for* is what the fiscal stage filters evidence by (§7)."""
+    harness = _harness()
+    harness.run()
+    assert harness.stage.calls[0][3] == PERIOD
+
+
+def test_a_successful_run_runs_the_stages_in_order() -> None:
+    harness = _harness(with_reports=True)
+    returned = harness.run()
+
+    assert harness.events == ["fiscal_stage", "accounting", "export", "diot"]
+    assert returned.status is JobStatus.COMPLETED
+    assert [report.stage for report in returned.per_stage] == [
+        "fiscal",
+        "accounting",
+        "export",
+        "diot",
+    ]
+
+
+def test_a_failed_fiscal_stage_stops_before_every_downstream_stage() -> None:
+    """§7: "a stage failure prevents later stages" — accounting included.
+
+    Nothing parsed means the period's facts were not established, so a workbook or a DIOT
+    built now would describe an earlier run's ledger while claiming to be this one's output.
+    """
+    report = _report(parsed=0, quarantined=0, failed=1, conflicted=0)
+    harness = _harness(report=report, with_reports=True)
+    returned = harness.run()
+
+    assert harness.events == ["fiscal_stage"], "no accounting, no export, no DIOT"
+    assert returned.status is JobStatus.FAILED
+    assert returned.failed_stage == FISCAL
+    assert [stage.stage for stage in returned.per_stage] == ["fiscal"]
+
+
+def test_a_run_that_fails_at_fiscal_reports_no_export_stage_at_all() -> None:
+    """A stage that did not run is absent, not reported with zero files."""
+    harness = _harness(
+        report=_report(parsed=0, quarantined=0, failed=0, conflicted=0), with_reports=True
+    )
+    returned = harness.run()
+
+    stages = [report.stage for report in returned.per_stage]
+    assert "export" not in stages
+    assert "diot" not in stages
+
+
+def test_an_export_that_finished_is_kept_when_the_diot_stage_fails() -> None:
+    """A later failure must not erase a report an earlier stage really produced."""
+    harness = _harness(with_reports=True, diot_fault=RuntimeError("diot broke"))
+    with pytest.raises(RuntimeError, match="diot broke"):
+        harness.run()
+
+    recorded = harness.runs.get(RUN_ID)
+    assert recorded is not None
+    assert recorded.status is JobStatus.FAILED
+    assert recorded.failed_stage == "diot"
+    stages = [report.stage for report in recorded.per_stage]
+    assert stages == [
+        "fiscal",
+        "accounting",
+        "export",
+        "diot",
+    ], "the export really ran, so it stays in the run's record"
+    export = next(report for report in recorded.per_stage if report.stage == "export")
+    assert dict(export.counts)["files"] == 1
+    failed = recorded.per_stage[-1]
+    assert failed.message is not None
+    assert "diot broke" in failed.message
+
+
+def test_a_fiscal_failure_never_calls_the_export_or_diot_stages() -> None:
+    """The doubles themselves are the assertion: neither was asked to write anything."""
+    harness = _harness(
+        report=_report(parsed=0, quarantined=1, failed=0, conflicted=0), with_reports=True
+    )
+    harness.run()
+    assert "export" not in harness.events
+    assert "diot" not in harness.events
+    assert "accounting" not in harness.events
+
+
 def test_an_empty_artifact_set_fails_the_run_after_still_recording_the_attempt() -> None:
     """§7: "an empty/absent extracted set ⇒ per-client error" — the stage still runs."""
     harness = _harness(report=_report(parsed=0, quarantined=0, failed=0, conflicted=0))
     returned = harness.run(())
-    assert harness.stage.calls == [((), RFC, RUN_ID)]
+    assert harness.stage.calls == [((), RFC, RUN_ID, PERIOD)]
     assert returned.status is JobStatus.FAILED
     assert returned.failed_stage == FISCAL
     assert [run.status for run in harness.runs.saved] == [JobStatus.RUNNING, JobStatus.FAILED]
@@ -351,4 +555,62 @@ def test_the_process_client_module_imports_nothing_from_infrastructure_or_librar
         module
         for module in modules
         if module.startswith(("sat_descarga_masiva.infrastructure", "sqlite3", "lxml", "satcfdi"))
+    ]
+
+
+# --- acceptance: a partial fiscal failure blocks everything downstream -------
+
+
+def test_a_stage_fault_mid_batch_never_reaches_accounting_export_or_diot() -> None:
+    """A document-level fault is not a document *outcome*: the run closes at `fiscal`.
+
+    ``ExtractionError`` means our own copy of an artifact is untrustworthy (§6a.2) — not that
+    this CFDI is bad — so it is an expected operational failure: persisted, returned, never
+    swallowed. Nothing downstream may run on the strength of a batch that did not finish being
+    read; a workbook built now would describe an incomplete set.
+    """
+    harness = _harness(stage_fault=ExtractionError("artifact changed"), with_reports=True)
+
+    returned = harness.run((XML_A, XML_B))
+
+    assert harness.events == ["fiscal_stage"], "no accounting, no export, no DIOT"
+    assert returned.status is JobStatus.FAILED
+    assert returned.failed_stage == FISCAL
+    assert [report.stage for report in returned.per_stage] == [FISCAL]
+    assert "artifact changed" in (returned.per_stage[0].message or "")
+
+
+def test_a_writer_bug_mid_batch_also_stops_before_every_downstream_stage() -> None:
+    """The defect path: persisted as FAILED at `fiscal`, then re-raised unchanged."""
+    harness = _harness(stage_fault=RuntimeError("bug en la etapa"), with_reports=True)
+
+    with pytest.raises(RuntimeError, match="bug en la etapa"):
+        harness.run((XML_A, XML_B))
+
+    assert harness.events == ["fiscal_stage"]
+    recorded = harness.runs.get(RUN_ID)
+    assert recorded is not None
+    assert recorded.status is JobStatus.FAILED
+    assert recorded.failed_stage == FISCAL
+    assert [report.stage for report in recorded.per_stage] == [FISCAL]
+
+
+def test_a_partial_fiscal_result_still_reaches_the_periods_reports() -> None:
+    """§7's PARTIAL is not a failure: one document parsed, two quarantined, reports produced.
+
+    The boundary this pins: *failed* means nothing was established (`parsed == 0`, a fault, or
+    an empty month), and only that blocks downstream. A batch with real postings runs to the
+    end, and the quarantined documents are named in the report a human reads.
+    """
+    report = _report(parsed=1, quarantined=2, failed=0, conflicted=0)
+    harness = _harness(report=report, with_reports=True)
+    returned = harness.run()
+
+    assert harness.events == ["fiscal_stage", "accounting", "export", "diot"]
+    assert returned.status is JobStatus.COMPLETED
+    assert [stage.stage for stage in returned.per_stage] == [
+        FISCAL,
+        "accounting",
+        "export",
+        "diot",
     ]

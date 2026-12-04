@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from fixtures.package_builder import FIXTURES, PACKAGE_NAME
+from fixtures.package_builder import build_package_bytes
 from sat_descarga_masiva.application.ports.desktop_dialogs import (
     DirectoryChoice,
     DirectoryPick,
@@ -42,7 +42,9 @@ from support.installation import build_installation
 
 RFC = "AAA010101AAA"
 PERIOD = "2026-11"
-PACKAGE = FIXTURES / PACKAGE_NAME
+#: The month's evidence: the fixture package, stamped with a date inside ``PERIOD``. A package
+#: is one month's evidence, so a run for November is seeded with November documents (§7).
+EVIDENCE = build_package_bytes(fecha="2026-11-20T10:00:00")
 
 
 class _Picker:
@@ -97,7 +99,9 @@ def test_one_taxpayer_from_a_chosen_folder_to_a_workbook(tmp_path: Path) -> None
         assert shown["carpeta_datos"] == "datos", "B5: the name, never the path"
 
         # 3. Evidence arrives through the approved CLI, not through a private shortcut.
-        artifacts = seed(datos, RFC, PACKAGE, period=PERIOD)
+        package = tmp_path / "evidencia.zip"
+        package.write_bytes(EVIDENCE)
+        artifacts = seed(datos, RFC, package, period=PERIOD)
         assert artifacts >= 1
         assert any((datos / RFC / "source" / "raw").glob("*.zip"))
 

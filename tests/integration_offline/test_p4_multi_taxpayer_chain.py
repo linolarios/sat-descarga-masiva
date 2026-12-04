@@ -47,8 +47,13 @@ SHARED = Uuid("123e4567-e89b-12d3-a456-426614174000")
 
 
 def _shared_package() -> bytes:
-    """One CFDI as SAT would hand it over: a ZIP whose member is its own UUID."""
-    return build_package_bytes(("cfdi_tfd_4_0.xml",))
+    """One CFDI as SAT would hand it over: a ZIP whose member is its own UUID.
+
+    Stamped with a date inside ``PERIOD``: a package *is* one month's evidence, and the
+    fixtures' own ``2024-01-15`` would be a different period's — filtered out, correctly, and
+    then the two books this test is about would have nothing to hold.
+    """
+    return build_package_bytes(("cfdi_tfd_4_0.xml",), fecha="2026-11-20T10:00:00")
 
 
 def _provider(tmp_path: Path) -> DesktopScreenProvider:

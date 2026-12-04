@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
+from decimal import InvalidOperation
 from typing import cast
 
 from satcfdi.cfdi import CFDI  # type: ignore[import-untyped]
@@ -35,12 +36,61 @@ from sat_descarga_masiva.domain.model.raw_cfd import (
 
 Node = Mapping[str, object]
 
+#: What ``CFDI.from_string`` raises when the **bytes** are not a CFDI satcfdi can read. Each
+#: entry is an observed refusal of the source document, not a guess:
+#:
+#: - ``KeyError`` — a required attribute is missing (``KeyError('Fecha')``);
+#: - ``ValueError`` — an attribute value cannot be parsed (``'month must be in 1..12'``);
+#: - ``InvalidOperation`` — the same for an amount (``Total='abc'``), and note it is an
+#:   ``ArithmeticError``, *not* a ``ValueError``: a list of the obvious classes misses it;
+#: - ``TypeError`` — a node is of a shape the schema does not allow;
+#: - ``AttributeError`` — the bytes are not XML at all, so lxml hands satcfdi no root.
+#:
+#: They are translated in :func:`_read_source` and nowhere else. The scope matters as much as
+#: the list: this module's own mapping helpers run *outside* that call, so a ``ValueError``,
+#: ``TypeError`` or anything else they raise is a defect of ours and travels untouched — §7's
+#: orchestrator persists the run as failed and re-raises it, which must never be mistaken for
+#: "this document is bad" (§7: one malformed document is counted, the batch continues).
+_SOURCE_FAULTS: tuple[type[BaseException], ...] = (
+    KeyError,
+    ValueError,
+    InvalidOperation,
+    TypeError,
+    AttributeError,
+)
+
+
+def _read_source(xml_bytes: bytes) -> Node:
+    """``CFDI.from_string``, bounded: the one call where satcfdi judges the source bytes.
+
+    This is the whole of the adapter's exception translation. Everything after it is this
+    module's own mapping over an already-parsed document, and nothing there is wrapped — a fault
+    in our code has to stay visible to the orchestrator (§7).
+    """
+    try:
+        return cast(Node, CFDI.from_string(xml_bytes))
+    except _SOURCE_FAULTS as exc:
+        raise XmlParseError(f"CFDI is not readable: {_refusal(exc)}") from exc
+
+
+def _refusal(exc: BaseException) -> str:
+    """The library's own reason, with a ``KeyError``'s key spelled out (it holds the name)."""
+    if isinstance(exc, KeyError):
+        return f"missing required attribute {exc}"
+    return str(exc) or type(exc).__name__
+
 
 class SatcfdiFiscalParser:
     """Implements application.ports.fiscal_parser.FiscalXmlParser over satcfdi."""
 
     def parse(self, xml_bytes: bytes, source_hash: str) -> RawCfd:
-        root = cast(Node, CFDI.from_string(xml_bytes))
+        """The CFDI's fields as a ``RawCfd``, or ``XmlParseError`` when these bytes are unreadable.
+
+        Two halves, one boundary between them. ``_read_source`` is satcfdi's verdict on the
+        bytes and the only place a library fault is translated; the body below is our mapping,
+        whose exceptions propagate unchanged because they mean *our* defect (§7).
+        """
+        root = _read_source(xml_bytes)
         conceptos_value = root.get("Conceptos")
         concepto_nodes: list[object] = (
             list(conceptos_value) if isinstance(conceptos_value, list) else [conceptos_value]

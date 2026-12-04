@@ -150,7 +150,14 @@ def test_a_tfd_bearing_cfdi_is_projected_persisted_and_flagged(tmp_path: Path) -
     report = pipeline.process((artifact,), run_id="run-1")
 
     assert report.stage == "fiscal"
-    assert dict(report.counts) == {"parsed": 1, "quarantined": 0, "failed": 0, "conflicted": 0}
+    assert dict(report.counts) == {
+        "parsed": 1,
+        "quarantined": 0,
+        "failed": 0,
+        "conflicted": 0,
+        "out_of_period": 0,
+        "undated": 0,
+    }
     assert report.message is None
     record = pipeline.record(TFD_UUID)
     assert record is not None
@@ -184,7 +191,14 @@ def test_artifacts_sharing_one_tfd_uuid_conflict_instead_of_overwriting(tmp_path
 
     report = pipeline.process((ingreso, egreso, without_tfd), run_id="run-1")
 
-    assert dict(report.counts) == {"parsed": 1, "quarantined": 1, "failed": 0, "conflicted": 1}
+    assert dict(report.counts) == {
+        "parsed": 1,
+        "quarantined": 1,
+        "failed": 0,
+        "conflicted": 1,
+        "out_of_period": 0,
+        "undated": 0,
+    }
     assert pipeline.count("documents") == 1  # one identity, so one row: never replaced
     record = pipeline.record(TFD_UUID)
     assert record is not None
@@ -201,7 +215,14 @@ def test_a_cfdi_3_3_is_quarantined_and_nothing_is_persisted(tmp_path: Path) -> N
 
     report = pipeline.process((artifact,), run_id="run-1")
 
-    assert dict(report.counts) == {"parsed": 0, "quarantined": 1, "failed": 0, "conflicted": 0}
+    assert dict(report.counts) == {
+        "parsed": 0,
+        "quarantined": 1,
+        "failed": 0,
+        "conflicted": 0,
+        "out_of_period": 0,
+        "undated": 0,
+    }
     assert report.message is not None
     assert "3.3" in report.message
     assert pipeline.count("documents") == 0

@@ -5,8 +5,12 @@ BIN := $(VENV)/bin
 TEST_MARKERS := not integration and not desktop_native
 .PHONY: setup test cov lint typecheck check itest browser desktop-smoke hooks clean
 BROWSER_P0_LOG := /tmp/sat-descarga-browser-p0.log
+# `--python $(BIN)/python` is not decoration: without it `uv pip install` targets whatever
+# virtualenv the caller happens to have active (a developer's shell exports VIRTUAL_ENV, CI may
+# not), so the same command could install the project into one environment while the target runs
+# in another. Naming the interpreter makes `make setup` mean one thing everywhere.
 setup:
-	@if command -v uv >/dev/null; then uv venv $(VENV) && uv pip install -e ".[dev]"; \
+	@if command -v uv >/dev/null; then uv venv $(VENV) && uv pip install --python $(BIN)/python -e ".[dev]"; \
 	else $(PY) -m venv $(VENV) && $(BIN)/pip install -U pip && $(BIN)/pip install -e ".[dev]"; fi
 test:
 	$(BIN)/pytest -m "$(TEST_MARKERS)"
