@@ -133,7 +133,13 @@ def screen_view_to_wire(view: ScreenView) -> dict[str, Any]:
     if isinstance(view, ConfigurationView):
         return {
             "screen": "configure",
-            "fields": [{"field": field.field, "value": field.value} for field in view.fields],
+            # ``options`` travels with the field: a value that must be one of a closed
+            # set is a choice the page draws as a dropdown, and dropping the set here
+            # would leave it drawing a text box for a value only the folder can name.
+            "fields": [
+                {"field": field.field, "value": field.value, "options": list(field.options)}
+                for field in view.fields
+            ],
         }
     raise TypeError(f"no wire shape for {type(view).__name__}")
 

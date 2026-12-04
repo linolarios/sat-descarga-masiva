@@ -123,6 +123,9 @@ def test_a_launch_with_a_data_root_reports_and_writes_persistence_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(root.DATA_ROOT_ENV, str(tmp_path))
+    # ``cliente`` names a client folder (§7), so the installation this launch reads holds
+    # the one the save selects: the store refuses an RFC no folder answers to.
+    (tmp_path / VALUES["cliente"]).mkdir()
     screens = root.build_screen_provider()
     try:
         state = root.build_provider(screens=screens).app_state()

@@ -46,7 +46,7 @@ from sat_descarga_masiva.application.ports.desktop import (
 from sat_descarga_masiva.application.ports.persistence import ContributorProfileRepository
 from sat_descarga_masiva.application.ports.services import Clock
 from sat_descarga_masiva.domain.model.value_objects import Rfc
-from sat_descarga_masiva.infrastructure.client_layout import discover_clients
+from sat_descarga_masiva.infrastructure.client_layout import choose_client, known_clients
 from sat_descarga_masiva.infrastructure.credentials.fiel_status import FielStatusProbe
 
 __all__ = ["NEVER_AUTHENTICATED", "RealAppStateProvider"]
@@ -139,16 +139,17 @@ class RealAppStateProvider:
         """The RFC-named client folders this installation holds, if it holds any."""
         if self._data_root is None:
             return ()
-        return tuple(name for name in discover_clients(self._data_root) if _is_rfc(name))
+        return known_clients(self._data_root)
 
     def _choose(self, folders: tuple[str, ...]) -> str | None:
-        """The selected client, or the only one there is — never a guess among many."""
+        """The selected client, or the only one there is — the screens' own rule.
+
+        Delegated to ``client_layout`` rather than written here: a second copy of this
+        rule is how a header and a screen start disagreeing about whose data a menu
+        shows.
+        """
         wanted = self._selected() if self._selected is not None else None
-        if wanted is not None and wanted in folders:
-            return wanted
-        if len(folders) == 1:
-            return folders[0]
-        return None
+        return choose_client(folders, wanted)
 
     def _client(self, folder: str) -> ClientSummary:
         """The folder names the RFC; only a stored profile names the contributor."""
@@ -179,12 +180,3 @@ class RealAppStateProvider:
             available_commands=self._commands,
             persistence=self._persistence,
         )
-
-
-def _is_rfc(name: str) -> bool:
-    """A client folder is a contributor only when its name is a well-formed RFC."""
-    try:
-        Rfc(name)
-    except ValueError:
-        return False
-    return True

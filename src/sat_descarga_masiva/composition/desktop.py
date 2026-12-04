@@ -177,6 +177,10 @@ def build_screen_provider(*, demo: bool = False) -> DesktopScreenProvider:
             db_path=database_path(),
             settings_path=settings_path(),
             output_dir=output_directory(),
+            # The installation whose client folders are the choices in ``[C]`` and whose
+            # selection every screen resolves per request: the same directory the header
+            # reads, so the two cannot name different taxpayers.
+            data_root=data_root(),
         ),
     )
 

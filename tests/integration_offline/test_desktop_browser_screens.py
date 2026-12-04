@@ -268,6 +268,48 @@ _CONFIGURE = """
 """
 
 
+_PICK_CLIENT = """
+  api.click("C");
+  until(function () { return document.querySelectorAll("select.screen-input").length === 1; },
+    function () {
+      var select = document.querySelector('select.screen-input[data-field="cliente"]');
+      api.mark("options", Array.prototype.map.call(select.options, function (option) {
+        return option.value;
+      }).join(","));
+      select.value = "BBB010101BBB";
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      until(savedShown, function () {
+        api.mark("saved", text("#screen-body"));
+      });
+    });
+"""
+
+
+def test_the_client_field_is_a_choice_of_the_installed_taxpayers(tmp_path: Path) -> None:
+    """``[C]`` offers the client folders as a dropdown, and the choice is what is saved."""
+    root = tmp_path / "instalacion"
+    for name in ("AAA010101AAA", "BBB010101BBB"):
+        (root / name).mkdir(parents=True)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source",
+        data_root=root,
+        settings_path=tmp_path / "configuracion.conf",
+    )
+    handle = launch(DemoAppStateProvider(), tmp_path, screens=provider, progress=provider.progress)
+    try:
+        seen = recorded(handle, "configure-client", _PICK_CLIENT)
+        chosen = {field.field: field.value for field in provider.query(ScreenName.CONFIGURE).fields}
+    finally:
+        handle.close()
+        provider.close()
+
+    # The empty first option is the panel's "nothing chosen yet", not a taxpayer.
+    assert seen.get("options") == ",AAA010101AAA,BBB010101BBB"
+    assert "GUARDADO" in seen.get("saved", ""), "a saved choice says so"
+    assert chosen["cliente"] == "BBB010101BBB"
+
+
 def test_the_form_refuses_a_host_path_and_then_saves_a_folder_name(tmp_path: Path) -> None:
     with serving(tmp_path) as (handle, provider, _gateway):
         seen = recorded(handle, "configure", _CONFIGURE)

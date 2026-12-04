@@ -16,6 +16,11 @@ What is real here:
 - ``[H]`` reads the ``RequestRepository`` the run itself wrote.
 - ``[V]`` probes the credential source and the local settings, and loads no key.
 - ``[C]`` reads and writes the settings store, refusing anything it cannot validate.
+- **every screen acts for the taxpayer ``[C]`` selects.** The active RFC is resolved on
+  each request from the settings and the client folders (``_active``), so the header and the
+  five screens cannot name different taxpayers, and a switch needs no restart. A launch
+  with no installation to read (``--demo``, a test) keeps the session client it was built
+  with.
 
 The Process flow's inputs are the demo's own committed assets (``composition.demo_assets``) and
 its chart of accounts is the demo's own versioned mapping (``composition.demo_mapping``). Both
@@ -116,6 +121,7 @@ from sat_descarga_masiva.application.use_cases.process_documents import ProcessD
 from sat_descarga_masiva.composition import demo_assets
 from sat_descarga_masiva.composition.demo_assets import DemoAssets
 from sat_descarga_masiva.composition.demo_mapping import DemoMappingProvider
+from sat_descarga_masiva.composition.providers.app_state import NO_TAXPAYER
 from sat_descarga_masiva.contabilidad.roles import AccountRole
 from sat_descarga_masiva.contabilidad.rules.posting import SUPPORTED_RULES
 from sat_descarga_masiva.contabilidad.validator import PostingEligibilityValidator
@@ -152,6 +158,7 @@ from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId,
 from sat_descarga_masiva.export.workbook import workbook_file_name
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
 from sat_descarga_masiva.fiscal.projection import project_document
+from sat_descarga_masiva.infrastructure.client_layout import known_clients, select_client
 from sat_descarga_masiva.infrastructure.csf.pdf_parser import PdfCsfParser
 from sat_descarga_masiva.infrastructure.export.xlsx_workbook import OpenpyxlWorkbookWriter
 from sat_descarga_masiva.infrastructure.fiscal.satcfdi_fiscal_parser import SatcfdiFiscalParser
@@ -525,10 +532,18 @@ class SettingsStore:
     - **A file it did not write is read tolerantly.** Unknown lines and values its own
       ``save`` would refuse are ignored, and the default holds that field: a hand-edited
       or truncated file degrades to defaults rather than to a broken screen.
+    - **``cliente`` is a selection, not free text.** Given ``clients`` — the taxpayer
+      folders this installation holds — the field accepts only a name that is one of
+      them, so a saved value always names a folder this application can act for, and a
+      stale one is refused with ``unknown_client`` instead of being kept as a hope.
     """
 
     #: The fields a person may edit, in the order the screen shows them.
     FIELDS: Final[tuple[str, ...]] = ("cliente", "carpeta_descargas", "ejercicio", "regimen")
+
+    #: The field that *is* the taxpayer selection: its value is one of this installation's
+    #: client folders, so it is the one field whose value is checked against the disk.
+    CLIENT_FIELD: Final[str] = "cliente"
 
     #: Fields a save may not leave empty.
     REQUIRED: Final[tuple[str, ...]] = ("cliente", "carpeta_descargas")
@@ -544,9 +559,15 @@ class SettingsStore:
     #: render it above the form instead of guessing which input is to blame.
     FORM_FIELD: Final[str] = "configuracion"
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(
+        self, path: Path | None = None, *, clients: Callable[[], tuple[str, ...]] | None = None
+    ) -> None:
         self._lock = threading.Lock()
         self._path = path
+        #: The taxpayer folders, *asked* on every read rather than remembered: a folder
+        #: created while the window is open becomes a choice the next read offers, and a
+        #: saved selection is judged against the disk as it is now.
+        self._clients = clients
         self._values: dict[str, str] = {
             "cliente": DEMO_CLIENT,
             "carpeta_descargas": "descargas",
@@ -616,12 +637,24 @@ class SettingsStore:
         return parent.is_dir() and os.access(parent, os.W_OK)
 
     def view(self) -> ConfigurationView:
+        """The current values, and the choices a value may be picked from.
+
+        ``options`` is filled for ``cliente`` and empty everywhere else, so the page draws
+        one dropdown and three text boxes without being told which is which by name.
+        """
         with self._lock:
-            return ConfigurationView(
-                fields=tuple(
-                    ConfigurationField(field=name, value=self._values[name]) for name in self.FIELDS
+            values = dict(self._values)
+        choices = self._known()
+        return ConfigurationView(
+            fields=tuple(
+                ConfigurationField(
+                    field=name,
+                    value=values[name],
+                    options=choices if name == self.CLIENT_FIELD else (),
                 )
+                for name in self.FIELDS
             )
+        )
 
     def save(self, submitted: Mapping[str, str]) -> tuple[FieldError, ...]:
         """Validate every field, then store — never partially.
@@ -662,6 +695,8 @@ class SettingsStore:
     def _refusals(self, name: str, text: str) -> list[FieldError]:
         """The reasons one submitted value cannot be stored, in a fixed order."""
         stripped = text.strip()
+        if name == self.CLIENT_FIELD and self._clients is not None:
+            return self._client_refusals(stripped)
         if not stripped and name in self.REQUIRED:
             return [FieldError(field=name, reason="required")]
         if len(stripped) > self.MAX_LENGTH:
@@ -669,6 +704,43 @@ class SettingsStore:
         if name == self.PATH_FIELD:
             reason = self._path_refusal(stripped)
             return [] if reason is None else [FieldError(field=name, reason=reason)]
+        return []
+
+    def _known(self) -> tuple[str, ...]:
+        """The taxpayers this installation holds, or none when no source was supplied.
+
+        A source that cannot answer is a form with no options, not a form that fails to
+        open: discovery walks a directory a person owns, and a permission problem there is
+        a state the screen has to be able to draw.
+        """
+        source = self._clients
+        if source is None:
+            return ()
+        try:
+            return tuple(source())
+        except Exception:
+            return ()
+
+    def _client_refusals(self, value: str) -> list[FieldError]:
+        """Why ``cliente`` cannot be this installation's selection.
+
+        The value names a folder (§7), so the only storable values are folders that exist:
+        an RFC nobody holds would be a configuration claiming a contributor this machine
+        cannot act for, and ``unknown_client`` says so instead of keeping it as a hope.
+
+        An *empty* value is refused only when there is something to choose: a fresh
+        installation has no client folder yet, and a form that could not be saved until one
+        existed would block the very settings that describe where the application writes.
+        """
+        known = self._known()
+        if not value:
+            if known:
+                return [FieldError(field=self.CLIENT_FIELD, reason="required")]
+            return []
+        if len(value) > self.MAX_LENGTH:
+            return [FieldError(field=self.CLIENT_FIELD, reason="too_long")]
+        if value not in known:
+            return [FieldError(field=self.CLIENT_FIELD, reason="unknown_client")]
         return []
 
     @staticmethod
@@ -747,6 +819,7 @@ class DesktopScreenProvider:
         credentials: ScriptedCredentialSource,
         periods: tuple[Period, ...] = DEMO_PERIODS,
         rfc: str = DEMO_RFC,
+        data_root: Path | None = None,
         clock: Clock | None = None,
         workspace: SourceWorkspace | None = None,
         output_dir: Path | None = None,
@@ -767,6 +840,7 @@ class DesktopScreenProvider:
         self._credentials = credentials
         self._periods = tuple(periods)
         self._rfc = rfc
+        self._data_root = data_root
         self._clock = clock or FixedClock()
         self._lock = threading.Lock()
         self._workspace = workspace
@@ -778,6 +852,27 @@ class DesktopScreenProvider:
         self._database_lock = database_lock
         self._connection = connection
         self._workers: list[threading.Thread] = []
+
+    # --- the active taxpayer -------------------------------------------------
+
+    def _active(self) -> str | None:
+        """The taxpayer this launch acts for, resolved on *every* call — never cached.
+
+        The window already names the selected client on its header, so the screens
+        resolve that same selection against the folders that exist *now*
+        (``select_client``): a save in ``[C]`` takes effect on the next request instead of
+        the next launch, and a saved name whose folder has gone selects nobody rather
+        than quietly acting for a different taxpayer.
+
+        A launch with no installation to read (``--demo``, a test, a session with no
+        ``SAT_DESCARGA_DATA_ROOT``) has no folders to resolve against and keeps the
+        client it was built with — the session behaviour this correction must not
+        change.
+        """
+        if self._data_root is None:
+            return self._rfc
+        selection = self._settings.values().get(SettingsStore.CLIENT_FIELD)
+        return select_client(self._data_root, selection)
 
     # --- the port ------------------------------------------------------------
 
@@ -906,6 +1001,14 @@ class DesktopScreenProvider:
     # --- views ---------------------------------------------------------------
 
     def _download_view(self) -> DownloadView:
+        """Available when there is a taxpayer to download for and the slot is free.
+
+        Two facts, no more. A launch with no active taxpayer has nobody to ask the SAT
+        about, so the screen says so instead of offering an operation whose every request
+        would name a client this installation does not hold.
+        """
+        if self._active() is None:
+            return DownloadView(periods=self._periods, available=False, detail=NO_TAXPAYER)
         available = not self._state.running
         return DownloadView(
             periods=self._periods,
@@ -914,14 +1017,21 @@ class DesktopScreenProvider:
         )
 
     def _process_view(self) -> ProcessView:
-        """Available when the demo's evidence is present and no operation holds the slot.
+        """Available for the committed package's taxpayer, with no operation holding the slot.
 
-        Two facts, no more: a build without its committed assets cannot run the flow, and one
-        operation at a time is the menu's rule (the same slot download uses). A contributor with
-        no profile is *not* a reason to disable this screen — onboarding is part of the run, so
-        the first operation is the one that creates the profile.
+        Three facts, no more. A launch with no active taxpayer has nobody to process for; a
+        build without its committed assets cannot run the flow; and one operation at a time
+        is the menu's rule (the same slot download uses). The committed package belongs to
+        ``assets.client_rfc``, so this screen is offered only for *that* taxpayer: it refuses
+        to pretend the demo package is somebody else's month, which is the honest shape of
+        "Process supports this build's evidence and no more". A contributor with no profile
+        is *not* a reason to disable the screen — onboarding is part of the run, so the first
+        operation is the one that creates the profile.
         """
-        if self._assets is None:
+        active = self._active()
+        if active is None:
+            return ProcessView(periods=self._periods, available=False, detail=NO_TAXPAYER)
+        if self._assets is None or active != self._assets.client_rfc.value:
             return ProcessView(periods=self._periods, available=False, detail="assets_unavailable")
         if self._state.running:
             return ProcessView(periods=self._periods, available=False, detail="operation_running")
@@ -942,28 +1052,37 @@ class DesktopScreenProvider:
 
     def _read_history(self, record: str | None) -> HistoryView:
         """The read itself, inside the caller's lock."""
-        runs = self._session_runs()
+        active = self._active()
+        runs = self._session_runs(active)
         records: list[HistoryRecord] = []
         for run in runs:
             row = self._history_record(run)
             if row is not None:
                 records.append(row)
         if record is None:
+            if active is None:
+                # No taxpayer is not an empty history: the list has nobody to be the history
+                # *of*, and saying "no runs" would blame the month for it.
+                return HistoryView(records=(), detail=NO_TAXPAYER)
             return HistoryView(records=tuple(records), detail=None if records else "no_runs")
         for known in records:
             if known.run_id == record:
                 return HistoryView(records=tuple(records), record=known)
         raise ScreenRequestError(f"no run {record!r} in this session")
 
-    def _session_runs(self) -> tuple[PipelineRun, ...]:
-        """This client's Process runs, newest first — the order the screen lists them in.
+    def _session_runs(self, client: str | None) -> tuple[PipelineRun, ...]:
+        """This taxpayer's Process runs, newest first — the order the screen lists them in.
 
-        ``for_client`` is the taxpayer filter, so the list is this installation's client
-        whether or not another taxpayer's runs live in the same database (they do not
-        collide: a run's id names its client).
+        ``for_client`` is the taxpayer filter, so the list is the active client's runs
+        whether or not another taxpayer's rows live in the same database (they do not
+        collide: a run's id names its client). No active taxpayer means no list at all: a
+        History screen that fell back to somebody else's rows would be the exact
+        cross-taxpayer leak this filter exists to prevent.
         """
+        if client is None:
+            return ()
         mine = [
-            run for run in self._runs.for_client(Rfc(self._rfc)) if run.flow is PipelineFlow.PROCESS
+            run for run in self._runs.for_client(Rfc(client)) if run.flow is PipelineFlow.PROCESS
         ]
         return tuple(sorted(mine, key=lambda run: (run.started_at, run.run_id), reverse=True))
 
@@ -1046,8 +1165,12 @@ class DesktopScreenProvider:
         The level is not a score: the credential gates the level outright, because an
         installation that cannot sign cannot do anything, whatever else passes.
         """
+        active = self._active()
         checks = (
-            self._probe("credentials", lambda: self._credentials.can_resolve(DEMO_CLIENT)),
+            self._probe(
+                "credentials",
+                lambda: active is not None and self._credentials.can_resolve(active),
+            ),
             self._probe("settings", self._settings.complete),
             self._probe("storage", self._settings.writable),
             self._probe("assets", self._assets_present),
@@ -1087,7 +1210,7 @@ class DesktopScreenProvider:
 
     def _mapping_resolves(self) -> bool:
         """The chart this installation books with resolves every role a rule can name."""
-        mapping = self._mapping.mapping_for(Rfc(self._rfc))
+        mapping = self._mapping.mapping_for(Rfc(self._active() or self._rfc))
         return mapping.unresolved(AccountRole) == ()
 
     def _fiscal_parses(self) -> bool:
@@ -1104,18 +1227,29 @@ class DesktopScreenProvider:
     # --- the operations ------------------------------------------------------
 
     def _start_download(self, period: Period | None) -> ScreenOutcome:
+        """Claim the slot and run the flow for the active taxpayer, resolved once here.
+
+        The RFC is resolved before the claim and handed to the worker, so one download names
+        one client from its first request to its last: a selection changed while the
+        operation runs cannot make its report describe two taxpayers. No active taxpayer
+        means no request at all — the refusal comes before the slot, before any write and
+        before anything leaves this machine.
+        """
         chosen = self._require_period(period)
+        client = self._active()
+        if client is None:
+            return ScreenOutcome(accepted=False, detail=NO_TAXPAYER, view=self._download_view())
         if not self._state.begin(ScreenName.DOWNLOAD.value):
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._download_view()
             )
-        self._start_worker(lambda: self._run_download(chosen), name="sat-desktop-download")
+        self._start_worker(lambda: self._run_download(chosen, client), name="sat-desktop-download")
         return ScreenOutcome(accepted=True, view=self._download_view())
 
-    def _run_download(self, period: Period) -> None:
+    def _run_download(self, period: Period, client: str) -> None:
         """Run the real use case with the operation state as its reporter."""
         try:
-            outcome = self._executor.execute(self._query_for(period))
+            outcome = self._executor.execute(self._query_for(period, client))
         except AuthenticationError:
             self._state.finish(self._report(False, detail="credentials_rejected"))
             return
@@ -1165,10 +1299,21 @@ class DesktopScreenProvider:
     # --- the process operation -----------------------------------------------
 
     def _start_process(self, period: Period | None) -> ScreenOutcome:
-        """Claim the one operation slot and run the Process flow on its own thread."""
+        """Claim the one operation slot and run the Process flow on its own thread.
+
+        Two refusals before the slot is claimed, because neither is a failure of a run: an
+        installation with no active taxpayer has nobody to process for (``no_taxpayer``), and
+        the committed package is *one* taxpayer's evidence, so processing it under any other
+        RFC would write that taxpayer's History, documents and journal from somebody else's
+        month (``assets_unavailable``, the existing answer for "this build cannot run this").
+        Process does not pretend to support arbitrary taxpayers yet.
+        """
         chosen = self._require_period(period)
+        client = self._active()
+        if client is None:
+            return ScreenOutcome(accepted=False, detail=NO_TAXPAYER, view=self._process_view())
         assets = self._assets
-        if assets is None:
+        if assets is None or client != assets.client_rfc.value:
             return ScreenOutcome(
                 accepted=False, detail="assets_unavailable", view=self._process_view()
             )
@@ -1243,8 +1388,13 @@ class DesktopScreenProvider:
             return ()
         return tuple(sorted(path.name for path in self._output_dir.iterdir() if path.is_file()))
 
-    def _query_for(self, period: Period) -> DownloadQuery:
-        """A calendar month, from its first instant to its last."""
+    def _query_for(self, period: Period, client: str) -> DownloadQuery:
+        """A calendar month for one taxpayer, from its first instant to its last.
+
+        ``client`` is passed rather than read from ``self``: the query belongs to the
+        operation that asked for it, so the request names the taxpayer that was active when
+        the operation started, not whichever one is active when the request is built.
+        """
         last_day = calendar.monthrange(period.year, period.month)[1]
         return DownloadQuery(
             service=ServiceType.CFDI,
@@ -1254,7 +1404,7 @@ class DesktopScreenProvider:
                 datetime(period.year, period.month, 1),
                 datetime(period.year, period.month, last_day, 23, 59, 59),
             ),
-            rfc_solicitante=Rfc(self._rfc),
+            rfc_solicitante=Rfc(client),
             document_status=DocumentStatus.VIGENTE,
         )
 
@@ -1291,6 +1441,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     credentials: ScriptedCredentialSource | None = None,
     profiles: ContributorProfileRepository | None = None,
     db_path: Path | None = None,
+    data_root: Path | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
 
@@ -1314,13 +1465,30 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     ``commit=False``, because ``SqliteUnitOfWork`` is the transaction boundary and their own
     COMMIT would end the unit early. The connection, and the one lock it shares with the
     History read, belong to the provider, which closes them in ``close()``.
+
+    ``data_root`` is the installation the screens act *for*: given one, ``cliente`` in the
+    settings is a choice among the client folders found there, and every screen resolves its
+    taxpayer from that selection on each request — so a save in ``[C]`` changes who the next
+    operation acts for, with no restart. Given ``None`` (a demo launch, a test, a session with
+    no installation named) there are no folders to resolve against and the provider keeps
+    ``rfc``, the session client it has always used.
+
+    ``data_root`` is the installation the screens act *for*: given one, ``cliente`` in the
+    settings is a choice among the client folders found there, and every screen resolves its
+    taxpayer from that selection on each request — so a save in ``[C]`` changes who the next
+    operation acts for, with no restart. Given ``None`` (a demo launch, a test, a session with
+    no installation named) there are no folders to resolve against and the provider keeps
+    ``rfc``, the session client it has always used.
     """
     sat = gateway or ScriptedSatGateway(
         (RequestState.COMPLETED, "5000", ("P1", "P2", "P3")),
     )
     state = OperationState()
     repository = InMemoryRequestRepository()
-    settings = SettingsStore(settings_path)
+    settings = SettingsStore(
+        settings_path,
+        clients=(lambda: known_clients(data_root)) if data_root is not None else None,
+    )
     credentials = credentials or ScriptedCredentialSource(rfc)
     clock = FixedClock()
     policy = PollingPolicy(
@@ -1407,6 +1575,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         credentials=credentials,
         periods=periods,
         rfc=rfc,
+        data_root=data_root,
         clock=clock,
         workspace=workspace,
         output_dir=reports,

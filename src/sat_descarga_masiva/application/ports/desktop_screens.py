@@ -278,10 +278,18 @@ class ConfigurationField:
     ``value`` is always synthetic demo data in demo mode — a relative folder name, a
     client name already shown on the home screen — never a host path, a key, a
     password or a token (B5).
+
+    ``options`` is what makes a field a *choice* rather than free text, and it is empty
+    for every field that is. The one field that carries it is ``cliente``: the RFC names
+    a client folder, so the RFCs this installation holds are the only values that can be
+    a selection, and a page that offered a text box instead would invite a name no
+    folder answers to. The values stay semantic identifiers — the page decides how to
+    draw a dropdown, and in which words.
     """
 
     field: str
     value: str
+    options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

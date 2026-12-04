@@ -62,7 +62,10 @@
     traversal: "LA CARPETA NO PUEDE SALIR DE AQUI",
     separator: "SIN BARRAS: SOLO UN NOMBRE",
     no_values: "NO HAY NADA QUE GUARDAR",
-    storage_unavailable: "NO SE PUDO ESCRIBIR"
+    storage_unavailable: "NO SE PUDO ESCRIBIR",
+    // `cliente` is a choice among this installation's client folders, so a value no
+    // folder answers to is refused by name instead of being stored as a hope.
+    unknown_client: "NO EXISTE ESE CONTRIBUYENTE"
   };
   var STATUS = {
     idle: "EN ESPERA",
@@ -93,6 +96,7 @@
   //: sentence it composed for this panel (§7b keeps the words here).
   var DETAILS = {
     operation_running: "OPERACIÓN EN CURSO",
+    no_taxpayer: "SIN CONTRIBUYENTE SELECCIONADO",
     assets_unavailable: "RECURSOS NO DISPONIBLES",
     credentials_unavailable: "CREDENCIALES NO DISPONIBLES",
     credentials_rejected: "EL SAT RECHAZÓ LA CREDENCIAL",
@@ -172,6 +176,7 @@
     refused: "NO DISPONIBLE",
     running: "OPERACIÓN EN CURSO",
     noPeriods: "SIN PERIODOS",
+    unselected: "SIN SELECCIONAR",
     noRuns: "SIN EJECUCIONES EN ESTA SESIÓN",
     noChecks: "SIN COMPROBACIONES",
     downloads: "PAQUETES",
@@ -579,8 +584,11 @@
       drawRecord(view.record || null);
       return;
     }
-    if (view.detail === "no_runs" || !records.length) {
-      bodyNode.appendChild(note(COPY.noRuns));
+    if (!records.length) {
+      // Two different emptinesses: a taxpayer with no runs yet, and a launch with no
+      // taxpayer to list for. The provider's code says which; the panel owns the words, and
+      // a code this build does not know falls back to the plain sentence.
+      bodyNode.appendChild(note(detailText(view.detail) || COPY.noRuns));
     }
     records.forEach(function (record, index) {
       var selected = index === current.index;
@@ -663,6 +671,30 @@
 
   // --- configuration --------------------------------------------------------
 
+  //: One editable value. A field that offers `options` is a *choice* — the taxpayers this
+  //: installation holds — so it is drawn as a dropdown of exactly those names: `cliente`
+  //: names a client folder (§7), and a typed name no folder answers to is a refusal waiting
+  //: to happen. Every other field stays a text box. The page owns the drawing; the provider
+  //: only says which values are legal.
+  function fieldElement(field) {
+    var options = Array.isArray(field.options) ? field.options : [];
+    if (!options.length) {
+      var input = el("input", "screen-input");
+      input.type = "text";
+      return input;
+    }
+    var select = el("select", "screen-input");
+    var unselected = el("option", null, COPY.unselected);
+    unselected.value = "";
+    select.appendChild(unselected);
+    options.forEach(function (option) {
+      var node = el("option", null, option);
+      node.value = option;
+      select.appendChild(node);
+    });
+    return select;
+  }
+
   function drawForm(view) {
     var fields = Array.isArray(view.fields) ? view.fields : [];
     if (!current.draft) current.draft = {};
@@ -670,8 +702,7 @@
     fields.forEach(function (field, index) {
       var row = el("div", "screen-form-row");
       row.appendChild(el("span", "name", fieldName(field.field)));
-      var input = el("input", "screen-input");
-      input.type = "text";
+      var input = fieldElement(field);
       input.setAttribute("data-field", field.field);
       input.setAttribute("aria-label", fieldName(field.field));
       input.value =
@@ -680,11 +711,15 @@
         current.index = index;
         paintFocus();
       });
-      input.addEventListener("input", function () {
+      var remember = function () {
         current.draft[field.field] = input.value;
         current.saved = false;
         current.errors = [];
-      });
+      };
+      input.addEventListener("input", remember);
+      // A dropdown answers with `change` as well as `input`; a text box only with the
+      // latter. Listening to both keeps one handler for both kinds of field.
+      input.addEventListener("change", remember);
       input.addEventListener("keydown", function (event) {
         if (event.key === "Escape") {
           // One keypress, one layer: the field consumes the key so the menu above it
@@ -696,6 +731,11 @@
           back();
           event.preventDefault();
           event.stopPropagation();
+          return;
+        }
+        if (input.tagName === "SELECT" && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+          // A dropdown moves through its own options with the arrows; the form's focus ring
+          // would otherwise swallow the key and the choice could not be changed.
           return;
         }
         var handled = formKey(event.key);

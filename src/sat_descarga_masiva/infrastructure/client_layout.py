@@ -12,14 +12,21 @@ validation and containment live in exactly one place: no caller concatenates a
 path, and a name can never escape the root (``..``, a separator, an absolute
 path) nor smuggle a symlinked folder from outside it. Copy is in Spanish because
 it reaches the user verbatim; the codes it raises are language-neutral.
+
+It is also the one place that decides **which** client is the active one: the
+header (``composition/providers/app_state.py``) and every screen
+(``composition/providers/desktop.py``) ask :func:`select_client`, so a window can
+never name one taxpayer in its header and act for another.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from sat_descarga_masiva.application.setup import SetupError, SetupProblem
+from sat_descarga_masiva.domain.model.value_objects import Rfc
 
 _UNSAFE_IN_NAME = ("/", "\\", "\x00")
 
@@ -118,6 +125,56 @@ def resolve_fiel_pair(paths: ClientPaths) -> tuple[Path, Path]:
 
     stem = complete[0]
     return (_by_stem(certificates, stem), _by_stem(keys, stem))
+
+
+def is_rfc(name: str) -> bool:
+    """A client folder is a contributor only when its name is a well-formed RFC (§7).
+
+    ``discover_clients`` answers what is *on disk*; ``respaldos`` is a folder, not a
+    taxpayer, and offering it as one would let a typo become a selection.
+    """
+    try:
+        Rfc(name)
+    except ValueError:
+        return False
+    return True
+
+
+def known_clients(data_root: Path) -> tuple[str, ...]:
+    """The client folders whose names are RFCs — the taxpayers this installation can act for.
+
+    An unreadable root offers nothing instead of raising: the callers are a header and a
+    form, and a screen with no options is a truthful screen, not a stack trace.
+    """
+    try:
+        return tuple(name for name in discover_clients(data_root) if is_rfc(name))
+    except OSError:
+        return ()
+
+
+def choose_client(known: Sequence[str], wanted: str | None) -> str | None:
+    """The selected client, or the only one there is — never a guess among many.
+
+    The one selection rule, applied to an already-discovered list so the header can pass
+    the folders it just read. An explicit selection is honoured only when it is one of
+    ``known``; failing that, an installation holding exactly one client acts for it;
+    otherwise nobody is selected and the caller says why. A selection whose folder has
+    gone never falls through to *another* taxpayer: that is the difference between "this
+    name is stale" and "act for somebody else".
+    """
+    name = (wanted or "").strip()
+    if name and name in known:
+        return name
+    return known[0] if len(known) == 1 else None
+
+
+def select_client(data_root: Path, wanted: str | None) -> str | None:
+    """``choose_client`` over what the installation holds *now* — read on every call.
+
+    Called per operation rather than cached, so a taxpayer selected in the Configuración
+    screen is the one the next request acts for, with no restart.
+    """
+    return choose_client(known_clients(data_root), wanted)
 
 
 def _validated_name(client: str) -> str:

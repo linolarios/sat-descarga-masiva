@@ -398,3 +398,14 @@ def test_the_credential_dto_carries_no_secret(tmp_path: Path) -> None:
 
     for secret in (PASSWORD, "private_key", ".key", ".cer", "identidad"):
         assert secret not in repr(state)
+
+
+def test_a_stale_selection_never_falls_back_to_another_taxpayer(tmp_path: Path) -> None:
+    """The saved name no longer exists and two folders remain: nobody, not the other one."""
+    _installation(tmp_path, rfc=RFC, cer=_certificate())
+    _installation(tmp_path, rfc=OTHER_RFC, cer=_certificate(rfc=OTHER_RFC))
+
+    state = _provider(tmp_path, selected="CCC010101CCC").app_state()
+
+    assert state.client is None
+    assert state.detail == AMBIGUOUS_TAXPAYER

@@ -217,3 +217,35 @@ def test_a_saved_value_is_reported_as_saved_for_the_session() -> None:
     assert outcome.accepted is True
     assert outcome.detail == "saved_for_session"
     assert outcome.view is not None, "the outcome carries the re-read screen"
+
+
+# --- the client field is a choice --------------------------------------------
+
+
+def test_the_client_field_offers_the_taxpayers_the_installation_holds(tmp_path: Path) -> None:
+    """``cliente`` names a client folder, so the screen offers exactly those names."""
+    root = tmp_path / "instalacion"
+    for name in ("AAA010101AAA", "BBB010101BBB"):
+        (root / name).mkdir(parents=True)
+    provider = _provider(data_root=root, settings_path=tmp_path / "configuracion.conf")
+    try:
+        fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
+
+        assert fields["cliente"].options == ("AAA010101AAA", "BBB010101BBB")
+        assert [name for name, field in fields.items() if field.options] == ["cliente"]
+    finally:
+        provider.close()
+
+
+def test_a_session_store_offers_no_choice_and_still_saves_free_text() -> None:
+    """A launch with no installation to read keeps the form it always had."""
+    provider = _provider()
+    try:
+        fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
+        assert fields["cliente"].options == ()
+
+        outcome = _save(provider, {"cliente": "ACME SA DE CV", "carpeta_descargas": "descargas"})
+
+        assert outcome.accepted is True
+    finally:
+        provider.close()
