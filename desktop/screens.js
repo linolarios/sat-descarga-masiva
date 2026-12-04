@@ -174,11 +174,23 @@
     noPeriods: "SIN PERIODOS",
     noRuns: "SIN EJECUCIONES EN ESTA SESIÓN",
     noChecks: "SIN COMPROBACIONES",
-    saved: "GUARDADO PARA ESTA SESIÓN",
     downloads: "PAQUETES",
     documents: "DOCUMENTOS",
+    generatedNow: "GENERADO EN ESTA EJECUCIÓN",
+    generatedBefore: "DE UNA EJECUCIÓN ANTERIOR",
+    missingFile: "ARCHIVO YA NO ESTÁ",
     nothing: "\u2014"
   };
+
+  //: The configuration screen's confirmation, by what the store actually did — `saved`
+  //: only when a file holds the value, `saved_for_session` when the window is all that does.
+  var SAVED = {
+    saved: "GUARDADO",
+    saved_for_session: "GUARDADO PARA ESTA SESIÓN"
+  };
+
+  //: The two report kinds M4/M5 name, as the history detail labels them.
+  var EXPORT_KINDS = { xlsx: "EXCEL", diot: "DIOT" };
 
   var panel = document.getElementById("screen");
   var titleNode = document.getElementById("screen-title");
@@ -298,6 +310,36 @@
   function activityText(code) {
     var name = codeText(ACTIVITIES, code);
     return name !== null ? name : String(code).toUpperCase();
+  }
+
+  //: What the store did with a save, in words: the detail the provider answered with, or
+  //: the session wording when a build answers nothing this table knows.
+  function savedText(code) {
+    var name = codeText(SAVED, code);
+    return name !== null ? name : SAVED.saved_for_session;
+  }
+
+  //: A record's taxpayer and instants. A field the provider did not send reads as the dash,
+  //: never as `undefined`: an older record is a record without that fact, not a broken one.
+  function rfcText(record) {
+    return record && record.client_rfc ? String(record.client_rfc) : COPY.nothing;
+  }
+
+  function whenText(value) {
+    if (!value) return COPY.nothing;
+    var text = String(value).replace("T", " ");
+    return text.length >= 16 ? text.slice(0, 16) : text;
+  }
+
+  //: One report: what it is, which file, and whether this run wrote it — and whether the
+  //: file is still there. The three answers are different facts and are never collapsed.
+  function exportText(entry) {
+    var kind = EXPORT_KINDS[entry.kind] || String(entry.kind || "").toUpperCase();
+    var state;
+    if (entry.present !== true) state = COPY.missingFile;
+    else if (entry.generated_by_this_run === true) state = COPY.generatedNow;
+    else state = COPY.generatedBefore;
+    return kind + " · " + String(entry.file_name || COPY.nothing) + " · " + state;
   }
 
   function countLabel(code) {
@@ -544,7 +586,7 @@
       var selected = index === current.index;
       var row = line(
         "[" + (index + 1) + "]",
-        periodText(record.period),
+        rfcText(record) + " · " + periodText(record.period),
         outcomeText(record.outcome) + " · " + countText(record.documents) + " " + COPY.documents,
         selected
       );
@@ -557,7 +599,7 @@
       bodyNode.appendChild(row);
     });
     bodyNode.appendChild(rule());
-    bodyNode.appendChild(note("HISTORIAL DE PROCESOS DE ESTA SESIÓN"));
+    bodyNode.appendChild(note("HISTORIAL DE PROCESOS"));
     if (footNode) footNode.textContent = "ENTER · ABRIR    ESC · VOLVER";
   }
 
@@ -567,10 +609,23 @@
       return;
     }
     bodyNode.appendChild(line("", "PROCESO", String(record.run_id)));
+    bodyNode.appendChild(line("", "CONTRIBUYENTE", rfcText(record)));
     bodyNode.appendChild(line("", "PERIODO", periodText(record.period)));
     bodyNode.appendChild(line("", "ESTADO", outcomeText(record.outcome)));
+    bodyNode.appendChild(line("", "INICIO", whenText(record.started_at)));
+    bodyNode.appendChild(line("", "FIN", whenText(record.finished_at)));
     bodyNode.appendChild(line("", COPY.documents, countText(record.documents)));
     bodyNode.appendChild(line("", COPY.downloads, countText(record.packages)));
+    // The reports the period has, and whether this run is the one that wrote them. A run
+    // that only inherited a file lists it as such rather than claiming the work.
+    var exports = Array.isArray(record.exports) ? record.exports : [];
+    if (exports.length) {
+      bodyNode.appendChild(rule());
+      bodyNode.appendChild(note("ARCHIVOS DEL PERIODO"));
+      exports.forEach(function (entry) {
+        bodyNode.appendChild(note(exportText(entry)));
+      });
+    }
     var why = detailText(record.detail);
     if (why !== null) bodyNode.appendChild(note(why));
     if (footNode) footNode.textContent = "ESC · VOLVER A LA LISTA";
@@ -655,7 +710,7 @@
     bodyNode.appendChild(rule());
     var formError = errorFor(null);
     if (formError) bodyNode.appendChild(note(formError));
-    if (current.saved) bodyNode.appendChild(note(COPY.saved));
+    if (current.saved) bodyNode.appendChild(note(savedText(current.savedDetail)));
     if (footNode) footNode.textContent = "TAB · CAMPO    ENTER · GUARDAR    ESC · VOLVER";
     paintFocus();
     focusField(current.index);
@@ -768,6 +823,7 @@
     if (current.screen === "configure") {
       current.errors = Array.isArray(outcome.errors) ? outcome.errors : [];
       current.saved = outcome.accepted === true && current.errors.length === 0;
+      current.savedDetail = current.saved ? outcome.detail : null;
       if (current.saved) current.draft = {};
       if (outcome.view) current.view = outcome.view;
       draw("ready");

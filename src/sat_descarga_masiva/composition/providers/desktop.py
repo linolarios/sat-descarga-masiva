@@ -41,9 +41,11 @@ from __future__ import annotations
 import calendar
 import os
 import shutil
+import sqlite3
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -60,6 +62,7 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     ConfigurationField,
     ConfigurationView,
     DownloadView,
+    ExportRecord,
     FieldError,
     HistoryRecord,
     HistoryView,
@@ -76,11 +79,21 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     VerificationLevel,
     VerificationView,
 )
+from sat_descarga_masiva.application.ports.ledger_query import LedgerQuery
+from sat_descarga_masiva.application.ports.persistence import (
+    ContributorProfileRepository,
+    CsfArtifactRepository,
+    DocumentRepository,
+    JournalEntryStore,
+    PipelineRunRepository,
+    ReviewFlagStore,
+)
 from sat_descarga_masiva.application.ports.progress import (
     Activity,
     UnitProgress,
 )
 from sat_descarga_masiva.application.ports.services import Clock
+from sat_descarga_masiva.application.ports.transactions import UnitOfWork
 from sat_descarga_masiva.application.use_cases.execute_accounting import ExecuteAccountingUseCase
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
 from sat_descarga_masiva.application.use_cases.export_period import ExecuteExportUseCase
@@ -90,6 +103,8 @@ from sat_descarga_masiva.application.use_cases.ingest_downloaded_package import 
 )
 from sat_descarga_masiva.application.use_cases.onboard_contributor import OnboardContributorUseCase
 from sat_descarga_masiva.application.use_cases.process_client import (
+    DIOT_STAGE,
+    EXPORT_STAGE,
     INGESTION_STAGE,
     PARSED_COUNT,
     ExecuteProcessUseCase,
@@ -106,6 +121,7 @@ from sat_descarga_masiva.contabilidad.rules.posting import SUPPORTED_RULES
 from sat_descarga_masiva.contabilidad.validator import PostingEligibilityValidator
 from sat_descarga_masiva.diot.obligation import DiotObligation, diot_obligation
 from sat_descarga_masiva.diot.profiles.diot_2025 import DIOT_2025
+from sat_descarga_masiva.diot.projection import diot_file_name
 from sat_descarga_masiva.domain.enums.catalog import (
     Direction,
     DocumentStatus,
@@ -122,7 +138,7 @@ from sat_descarga_masiva.domain.errors import (
 )
 from sat_descarga_masiva.domain.model.credentials import SigningIdentity
 from sat_descarga_masiva.domain.model.ledger import JobStatus
-from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun
+from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, process_run_id
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
     DownloadOutcome,
@@ -133,6 +149,7 @@ from sat_descarga_masiva.domain.model.results import (
 from sat_descarga_masiva.domain.model.source import sha256_hex
 from sat_descarga_masiva.domain.model.token import AccessToken
 from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId, RequestId, Rfc
+from sat_descarga_masiva.export.workbook import workbook_file_name
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
 from sat_descarga_masiva.fiscal.projection import project_document
 from sat_descarga_masiva.infrastructure.csf.pdf_parser import PdfCsfParser
@@ -152,6 +169,17 @@ from sat_descarga_masiva.infrastructure.persistence.memory import (
     InMemoryReviewFlagStore,
     InMemoryUnitOfWork,
 )
+from sat_descarga_masiva.infrastructure.persistence.sqlite import (
+    SqliteContributorProfileRepository,
+    SqliteCsfArtifactRepository,
+    SqliteDocumentRepository,
+    SqliteJournalEntryStore,
+    SqliteLedgerQuery,
+    SqlitePipelineRunRepository,
+    SqliteReviewFlagStore,
+    open_database,
+)
+from sat_descarga_masiva.infrastructure.persistence.transactions import SqliteUnitOfWork
 from sat_descarga_masiva.infrastructure.sat.extract.extractor import SafeZipExtractor
 from sat_descarga_masiva.infrastructure.source.csf_sink import FilesystemCsfArtifactSink
 from sat_descarga_masiva.infrastructure.source.extracted_reader import (
@@ -477,22 +505,26 @@ class OperationState:
 
 
 class SettingsStore:
-    """The configuration screen's store: validated values, kept for this session.
+    """The configuration screen's store: validated values, kept in a file when it has one.
 
     It is a file so that a save is a *write* rather than a dict assignment — the screen
     must be able to say "saved" and mean it — and it lives in a caller-supplied
     directory so offline mode writes into a temporary one (the filesystem boundary) and
     nothing reaches a user's real configuration.
 
-    Two properties the screen's honesty depends on:
+    Three properties the screen's honesty depends on:
 
-    - **Nothing is persisted across launches.** The desktop composition builds a store
-      with no path, so a save lives exactly as long as the process does: the screen says
-      ``saved_for_session`` and means it. A caller that *does* pass a path (a test) gets a
-      real file, which is what makes a save observable at all.
+    - **Durability is what the store has, not what the screen wishes.** A store built with
+      a path reads that file at construction and says ``saved`` when it saves; a store with
+      no path keeps the values in memory and says ``saved_for_session``. Composition gives
+      the desktop launch the installation's own file, and only a launch with no
+      installation at all falls back to memory.
     - **A refused submission changes nothing.** Validation runs first, then the write,
       then the in-memory update — so a store that cannot write refuses instead of
       diverging from its own file.
+    - **A file it did not write is read tolerantly.** Unknown lines and values its own
+      ``save`` would refuse are ignored, and the default holds that field: a hand-edited
+      or truncated file degrades to defaults rather than to a broken screen.
     """
 
     #: The fields a person may edit, in the order the screen shows them.
@@ -521,6 +553,42 @@ class SettingsStore:
             "ejercicio": "2026",
             "regimen": "GENERAL",
         }
+        self._load()
+
+    @property
+    def durable(self) -> bool:
+        """Whether a save outlives this process — a fact about the store, not a promise.
+
+        The screen's confirmation is built from this, so a store with no file says
+        ``saved_for_session`` and means it: there is no way to print "guardado" for a
+        value that will be forgotten when the window closes.
+        """
+        return self._path is not None
+
+    def _load(self) -> None:
+        """The values a previous launch saved, over the defaults, field by field.
+
+        Tolerant on purpose: a person may have edited this file, and a line this build
+        does not recognise is not a reason to refuse to start. The same applies to a value
+        its own ``save`` would have refused — a corrupted ``cliente=../..`` falls back to
+        the default instead of putting the store in a state it could never have written.
+        Defaults are the floor, so a missing field is never an empty field.
+        """
+        if self._path is None:
+            return
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except OSError:
+            return
+        for line in text.splitlines():
+            name, separator, value = line.partition("=")
+            field = name.strip()
+            if not separator or field not in self._values:
+                continue
+            candidate = value.strip()
+            if self._refusals(field, candidate):
+                continue
+            self._values[field] = candidate
 
     def values(self) -> dict[str, str]:
         with self._lock:
@@ -668,11 +736,11 @@ class DesktopScreenProvider:
         executor: ExecuteDownloadUseCase,
         process: ExecuteProcessUseCase,
         assets: DemoAssets | None,
-        documents: InMemoryDocumentRepository,
-        journal: InMemoryJournalEntryStore,
-        runs: InMemoryPipelineRunRepository,
+        documents: DocumentRepository,
+        journal: JournalEntryStore,
+        runs: PipelineRunRepository,
         mapping: DemoMappingProvider,
-        profiles: InMemoryContributorProfileRepository,
+        profiles: ContributorProfileRepository,
         state: OperationState,
         repository: InMemoryRequestRepository,
         settings: SettingsStore,
@@ -682,6 +750,8 @@ class DesktopScreenProvider:
         clock: Clock | None = None,
         workspace: SourceWorkspace | None = None,
         output_dir: Path | None = None,
+        database_lock: threading.RLock | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> None:
         self._executor = executor
         self._process = process
@@ -701,6 +771,12 @@ class DesktopScreenProvider:
         self._lock = threading.Lock()
         self._workspace = workspace
         self._output_dir = output_dir
+        # The database's two facts, when this launch has one: the one lock the unit of work
+        # and the History read share, and the connection this object owns the lifecycle of.
+        # Both are ``None`` for a session-only launch, where the stores are per-process
+        # dicts and there is nothing to serialize or to close.
+        self._database_lock = database_lock
+        self._connection = connection
         self._workers: list[threading.Thread] = []
 
     # --- the port ------------------------------------------------------------
@@ -711,17 +787,17 @@ class DesktopScreenProvider:
         return self._state
 
     @property
-    def documents(self) -> InMemoryDocumentRepository:
+    def documents(self) -> DocumentRepository:
         """The projection store the fiscal stage wrote, read through its own port."""
         return self._documents
 
     @property
-    def journal(self) -> InMemoryJournalEntryStore:
+    def journal(self) -> JournalEntryStore:
         """The journal store the accounting stage wrote, read through its own port."""
         return self._journal
 
     @property
-    def runs(self) -> InMemoryPipelineRunRepository:
+    def runs(self) -> PipelineRunRepository:
         """The run rows the orchestrator wrote — what ``[H]`` lists, read from its source."""
         return self._runs
 
@@ -731,7 +807,7 @@ class DesktopScreenProvider:
         return self._workspace
 
     @property
-    def profiles(self) -> InMemoryContributorProfileRepository:
+    def profiles(self) -> ContributorProfileRepository:
         """The contributor profiles onboarding wrote — what the header reads (§7a).
 
         Exposed so composition can hand the *same* repository to the application-state
@@ -764,9 +840,25 @@ class DesktopScreenProvider:
             self._workers = list(alive)
         if alive:
             return False
-        if self._workspace is None:
-            return True
-        return self._workspace.close()
+        if self._workspace is not None and not self._workspace.close():
+            return False
+        self._close_database()
+        return True
+
+    def _close_database(self) -> None:
+        """Close the installation database, once, under the lock the unit of work shares.
+
+        Closing after the worker join (``close``'s order) is what makes this safe without a
+        second lifecycle: nothing is writing by the time the connection goes. Under the
+        lock so a History read that is still in flight finishes before the handle does.
+        """
+        connection = self._connection
+        if connection is None:
+            return
+        lock = self._database_lock
+        with lock if lock is not None else nullcontext():
+            connection.close()
+            self._connection = None
 
     def _start_worker(self, target: Callable[[], None], *, name: str) -> None:
         """Start an operation thread and keep its handle, because ``close`` has to wait."""
@@ -836,13 +928,20 @@ class DesktopScreenProvider:
         return ProcessView(periods=self._periods, available=True)
 
     def _history_view(self, record: str | None) -> HistoryView:
-        """The runs this session persisted, read from the repository that wrote them.
+        """The recorded Process runs, read from the repository that wrote them.
 
         Process history, not download history: a ``PipelineRun`` is §7's own record of one
         flow execution, so the list is the application's rows rather than a list the screen
-        kept for itself. The demo's runs live in memory, so the screen says so — a history
-        that implied it survived a restart would be the one lie this screen could tell.
+        kept for itself. It reads through the same lock the unit of work holds, because a
+        run in flight writes to the same connection: the alternative is a read that lands
+        inside a document's transaction and reports half of it.
         """
+        lock = self._database_lock
+        with lock if lock is not None else nullcontext():
+            return self._read_history(record)
+
+    def _read_history(self, record: str | None) -> HistoryView:
+        """The read itself, inside the caller's lock."""
         runs = self._session_runs()
         records: list[HistoryRecord] = []
         for run in runs:
@@ -857,14 +956,18 @@ class DesktopScreenProvider:
         raise ScreenRequestError(f"no run {record!r} in this session")
 
     def _session_runs(self) -> tuple[PipelineRun, ...]:
-        """This client's Process runs, newest first — the order the screen lists them in."""
+        """This client's Process runs, newest first — the order the screen lists them in.
+
+        ``for_client`` is the taxpayer filter, so the list is this installation's client
+        whether or not another taxpayer's runs live in the same database (they do not
+        collide: a run's id names its client).
+        """
         mine = [
             run for run in self._runs.for_client(Rfc(self._rfc)) if run.flow is PipelineFlow.PROCESS
         ]
         return tuple(sorted(mine, key=lambda run: (run.started_at, run.run_id), reverse=True))
 
-    @staticmethod
-    def _history_record(run: PipelineRun) -> HistoryRecord | None:
+    def _history_record(self, run: PipelineRun) -> HistoryRecord | None:
         """One persisted run as the screen lists it; ``None`` when it names no real month.
 
         The period a run carries is §7's ``YYYY-MM`` string. A row that cannot be parsed is
@@ -881,7 +984,55 @@ class DesktopScreenProvider:
             documents=counts.get(FISCAL_STAGE, {}).get(PARSED_COUNT, 0),
             packages=counts.get(INGESTION_STAGE, {}).get("packages", 0),
             detail=run.failed_stage,
+            client_rfc=run.client_rfc.value,
+            started_at=run.started_at,
+            finished_at=run.finished_at,
+            exports=self._exports(run, period, counts),
         )
+
+    def _exports(
+        self, run: PipelineRun, period: Period, counts: Mapping[str, dict[str, int]]
+    ) -> tuple[ExportRecord, ...]:
+        """The period's reports: what *this* run wrote, and what an earlier attempt left.
+
+        Three facts, three sources, one answer. The name is M4/M5's own convention and needs
+        nothing stored; the run's stage counters say whether this attempt wrote that kind
+        (``files=1`` is the stage's own report, and a DIOT that was refused wrote nothing);
+        the directory says whether the file is still there. So a report this run wrote and
+        an earlier attempt's file are both listed, and they are told apart — a run never
+        claims an artifact it did not generate, and an artifact does not vanish from the
+        record because a later attempt failed before the export stage.
+
+        Run identity is one row per taxpayer *and* period (``process-{RFC}-{YYYY-MM}``), so a
+        month two clients both processed is two rows, and "the earlier attempt" is only ever
+        the same taxpayer's own earlier attempt on that month: its file is on disk with
+        ``generated_by_this_run=False``. That is the honest form of "the previous owner keeps
+        it while the file exists" for an identity that replaces itself — and a file another
+        taxpayer wrote is never claimed, because the name it is looked for under is this
+        client's own.
+        """
+        month = f"{period.year:04d}-{period.month:02d}"
+        written = {
+            "xlsx": counts.get(EXPORT_STAGE, {}).get("files", 0) >= 1,
+            "diot": counts.get(DIOT_STAGE, {}).get("files", 0) >= 1,
+        }
+        names = {
+            "xlsx": workbook_file_name(run.client_rfc.value, month),
+            "diot": diot_file_name(run.client_rfc.value, month),
+        }
+        listed: list[ExportRecord] = []
+        for kind, name in names.items():
+            present = self._output_dir is not None and (self._output_dir / name).is_file()
+            if present or written[kind]:
+                listed.append(
+                    ExportRecord(
+                        kind=kind,
+                        file_name=name,
+                        present=present,
+                        generated_by_this_run=written[kind],
+                    )
+                )
+        return tuple(listed)
 
     def _verify_view(self) -> VerificationView:
         """Seven local probes: what this installation can do, without a secret or a socket.
@@ -1040,7 +1191,7 @@ class DesktopScreenProvider:
             run = self._process.run(
                 client_rfc=assets.client_rfc,
                 period=f"{period.year:04d}-{period.month:02d}",
-                run_id=f"process-{period.year:04d}-{period.month:02d}",
+                run_id=process_run_id(assets.client_rfc, f"{period.year:04d}-{period.month:02d}"),
                 csf=assets.csf,
                 cert_rfc=assets.cert_rfc,
                 package=assets.package,
@@ -1121,7 +1272,10 @@ class DesktopScreenProvider:
             return ScreenOutcome(
                 accepted=False, detail="invalid_configuration", errors=errors, view=view
             )
-        return ScreenOutcome(accepted=True, detail="saved_for_session", view=view)
+        # "saved" only when there is a file behind it: the store is the one that knows
+        # whether this value survives the window, so the screen asks it instead of assuming.
+        detail = "saved" if self._settings.durable else "saved_for_session"
+        return ScreenOutcome(accepted=True, detail=detail, view=view)
 
 
 def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary or input)
@@ -1135,7 +1289,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     process: ExecuteProcessUseCase | None = None,
     assets: DemoAssets | None | object = _RESOLVE_ASSETS,
     credentials: ScriptedCredentialSource | None = None,
-    profiles: InMemoryContributorProfileRepository | None = None,
+    profiles: ContributorProfileRepository | None = None,
+    db_path: Path | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
 
@@ -1150,6 +1305,15 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     is still reading from it. ``process`` lets a test drive the screen against a stand-in
     orchestrator; production never passes it. ``assets`` defaults to the committed demo assets
     and exists so a test can ask what the screens do *without* them.
+
+    ``db_path`` is the storage decision, and the only one: given a file, the stores are the
+    SQLite adapters over a single connection and a launch's runs, documents, journal, flags,
+    profiles and CSF artifacts outlive the window; given ``None`` they are the per-process
+    dicts the demo has always used and nothing is written anywhere. The three stores that
+    participate in a unit of work — documents, review flags and the journal — are built with
+    ``commit=False``, because ``SqliteUnitOfWork`` is the transaction boundary and their own
+    COMMIT would end the unit early. The connection, and the one lock it shares with the
+    History read, belong to the provider, which closes them in ``close()``.
     """
     sat = gateway or ScriptedSatGateway(
         (RequestState.COMPLETED, "5000", ("P1", "P2", "P3")),
@@ -1181,11 +1345,35 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     root = workspace.path
     root.mkdir(parents=True, exist_ok=True)
     reports = output_dir if output_dir is not None else root / "output"
-    documents = InMemoryDocumentRepository()
-    journal = InMemoryJournalEntryStore()
-    runs = InMemoryPipelineRunRepository()
     mapping = DemoMappingProvider()
-    profiles = profiles if profiles is not None else InMemoryContributorProfileRepository()
+    connection: sqlite3.Connection | None = None
+    database_lock: threading.RLock | None = None
+    if db_path is None:
+        memory_documents = InMemoryDocumentRepository()
+        memory_journal = InMemoryJournalEntryStore()
+        documents: DocumentRepository = memory_documents
+        journal: JournalEntryStore = memory_journal
+        runs: PipelineRunRepository = InMemoryPipelineRunRepository()
+        flags: ReviewFlagStore = InMemoryReviewFlagStore()
+        csf_artifacts: CsfArtifactRepository = InMemoryCsfArtifactRepository()
+        transactions: UnitOfWork = InMemoryUnitOfWork()
+        ledger: LedgerQuery = InMemoryLedgerQuery(memory_journal, memory_documents)
+        profiles_store: ContributorProfileRepository = (
+            profiles if profiles is not None else InMemoryContributorProfileRepository()
+        )
+    else:
+        connection = open_database(db_path)
+        database_lock = threading.RLock()
+        documents = SqliteDocumentRepository(connection, commit=False)
+        journal = SqliteJournalEntryStore(connection, commit=False)
+        runs = SqlitePipelineRunRepository(connection)
+        flags = SqliteReviewFlagStore(connection, commit=False)
+        csf_artifacts = SqliteCsfArtifactRepository(connection)
+        transactions = SqliteUnitOfWork(connection, lock=database_lock)
+        ledger = SqliteLedgerQuery(connection)
+        profiles_store = (
+            profiles if profiles is not None else SqliteContributorProfileRepository(connection)
+        )
     resolved = (
         demo_assets.resolve() if assets is _RESOLVE_ASSETS else cast(DemoAssets | None, assets)
     )
@@ -1200,7 +1388,11 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
             journal=journal,
             runs=runs,
             mapping=mapping,
-            profiles=profiles,
+            profiles=profiles_store,
+            flags=flags,
+            csf_artifacts=csf_artifacts,
+            transactions=transactions,
+            ledger=ledger,
             output_dir=reports,
         ),
         assets=resolved,
@@ -1208,7 +1400,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         journal=journal,
         runs=runs,
         mapping=mapping,
-        profiles=profiles,
+        profiles=profiles_store,
         state=state,
         repository=repository,
         settings=settings,
@@ -1218,6 +1410,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         clock=clock,
         workspace=workspace,
         output_dir=reports,
+        database_lock=database_lock,
+        connection=connection,
     )
 
 
@@ -1225,20 +1419,25 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
     root: Path,
     clock: Clock,
     *,
-    documents: InMemoryDocumentRepository,
-    journal: InMemoryJournalEntryStore,
-    runs: InMemoryPipelineRunRepository,
+    documents: DocumentRepository,
+    journal: JournalEntryStore,
+    runs: PipelineRunRepository,
     mapping: DemoMappingProvider,
-    profiles: InMemoryContributorProfileRepository,
+    profiles: ContributorProfileRepository,
+    flags: ReviewFlagStore | None = None,
+    csf_artifacts: CsfArtifactRepository | None = None,
+    transactions: UnitOfWork | None = None,
+    ledger: LedgerQuery,
     output_dir: Path | None = None,
 ) -> ExecuteProcessUseCase:
-    """The Process flow's one owner, wired with the demo's assets, chart and in-memory stores.
+    """The Process flow's one owner, wired with the demo's assets, chart and shared stores.
 
     Every capability the orchestrator sequences is a production adapter: pypdf for the
     constancia, the zip extractor and the filesystem reader for the package, satcfdi for the
     fiscal parse and the signature verdict, §6's projection, and §8's rules behind the real
-    `PostingEligibilityValidator`. The stores are in memory because the demo is a session, not
-    an installation; the manifest, the constancia and the package are the committed ones.
+    `PostingEligibilityValidator`. The manifest, the constancia and the package are the
+    committed ones; only the stores vary, and they vary with ``build_screen_provider``'s one
+    storage decision — in memory for a session, SQLite for an installation.
 
     The stores are *shared with the provider*: `documents`, `journal` and `runs` are handed in
     rather than built here, so `[H]` reads the rows this orchestrator wrote instead of a copy
@@ -1246,9 +1445,15 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
     the run books against whether it can resolve every role. `profiles` is shared for a third:
     the contributor onboarding writes into it is the same record the header reads, so the
     taxpayer the window names is the taxpayer the run onboarded (§7a).
+
+    `flags`, `csf_artifacts`, `transactions` and `ledger` follow the same rule. The unit of
+    work in particular has to be the caller's: with a database it is the one holding the lock
+    *and* the connection the journal writes through, so a second one built here would
+    serialize nothing and commit nothing. The ledger read model follows the storage too — the
+    SQLite query reads the tables the stores write, and the in-memory one composes the two
+    stores — because a report that read a different copy would not be reporting the ledger.
     """
-    transactions = InMemoryUnitOfWork()
-    ledger = InMemoryLedgerQuery(journal, documents)
+    unit = transactions if transactions is not None else InMemoryUnitOfWork()
     sink = None if output_dir is None else FilesystemOutputSink(output_dir)
     return ExecuteProcessUseCase(
         profiles=profiles,
@@ -1259,8 +1464,8 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             verifier=SatcfdiSignatureVerifier(),
             projector=project_document,
             documents=documents,
-            flags=InMemoryReviewFlagStore(),
-            transactions=transactions,
+            flags=flags if flags is not None else InMemoryReviewFlagStore(),
+            transactions=unit,
             clock=clock,
         ),
         clock=clock,
@@ -1268,7 +1473,9 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             sink=FilesystemCsfArtifactSink(root, clock.now),
             parser=PdfCsfParser(),
             resolver=resolve_contributor_profile,
-            artifacts=InMemoryCsfArtifactRepository(),
+            artifacts=(
+                csf_artifacts if csf_artifacts is not None else InMemoryCsfArtifactRepository()
+            ),
             profiles=profiles,
             clock=clock,
         ),
@@ -1296,12 +1503,12 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             sink=sink,
             obligation=_demo_obligation(profiles),
         ),
-        transactions=transactions,
+        transactions=unit,
     )
 
 
 def _demo_obligation(
-    profiles: InMemoryContributorProfileRepository,
+    profiles: ContributorProfileRepository,
 ) -> Callable[[Rfc], DiotObligation]:
     """§9's obligation, read from the persisted profile the onboarding stage wrote.
 

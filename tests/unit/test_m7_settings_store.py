@@ -1,0 +1,124 @@
+"""M7: the configuration screen's store — what it loads, and what it may claim on a save.
+
+Two properties, both about not lying to a person:
+
+- a value a previous launch saved comes back, and a file this build did not write degrades to
+  the defaults instead of refusing to start or half-loading a form;
+- ``saved`` is said only when a file holds the value. With no path the store keeps the value in
+  memory and says ``saved_for_session``, which is the difference between a configuration that
+  survives the window and one that does not.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from sat_descarga_masiva.composition.providers.desktop import SettingsStore
+
+VALUES = {
+    "cliente": "BBB010101BBB",
+    "carpeta_descargas": "cfdi 2026",
+    "ejercicio": "2025",
+    "regimen": "RESICO",
+}
+
+
+def _saved(tmp_path: Path) -> Path:
+    """A store with a file, holding ``VALUES``."""
+    path = tmp_path / "configuracion.conf"
+    store = SettingsStore(path)
+    assert store.save(dict(VALUES)) == ()
+    return path
+
+
+def test_a_save_is_read_back_by_the_next_launch(tmp_path: Path) -> None:
+    path = _saved(tmp_path)
+
+    again = SettingsStore(path)
+
+    assert again.values() == VALUES
+    assert again.durable is True
+
+
+def test_a_store_with_no_path_is_explicitly_a_session(tmp_path: Path) -> None:
+    store = SettingsStore()
+
+    assert store.durable is False
+    assert store.save(dict(VALUES)) == ()
+    assert store.values() == VALUES, "the value is kept — in memory, which is what it says"
+
+
+def test_unknown_and_malformed_lines_are_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "configuracion.conf"
+    path.write_text(
+        "# escrito a mano\ncliente=AAA010101AAA\nbasura\nsin_signo\n=solo valor\n",
+        encoding="utf-8",
+    )
+
+    store = SettingsStore(path)
+
+    assert store.values()["cliente"] == "AAA010101AAA"
+    assert store.values()["carpeta_descargas"] == "descargas", "the default holds the field"
+    assert set(store.values()) == set(SettingsStore.FIELDS)
+
+
+def test_a_missing_field_keeps_its_default(tmp_path: Path) -> None:
+    path = tmp_path / "configuracion.conf"
+    path.write_text("ejercicio=2024\n", encoding="utf-8")
+
+    store = SettingsStore(path)
+
+    assert store.values()["ejercicio"] == "2024"
+    assert store.values()["cliente"], "a missing field is the default, never an empty one"
+
+
+def test_a_value_its_own_save_would_refuse_is_ignored(tmp_path: Path) -> None:
+    """A corrupted file cannot put the store in a state it could never have written."""
+    path = tmp_path / "configuracion.conf"
+    path.write_text("cliente=\ncarpeta_descargas=../../etc\n", encoding="utf-8")
+
+    store = SettingsStore(path)
+
+    assert store.values()["cliente"], "required fields fall back rather than empty out"
+    assert store.values()["carpeta_descargas"] == "descargas"
+
+
+def test_an_unreadable_file_leaves_the_defaults(tmp_path: Path) -> None:
+    directory = tmp_path / "configuracion.conf"
+    directory.mkdir()  # a directory where a file was expected: the read fails
+
+    store = SettingsStore(directory)
+
+    assert store.values()["carpeta_descargas"] == "descargas"
+
+
+def test_an_unwritable_path_is_refused_and_changes_nothing(tmp_path: Path) -> None:
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory", encoding="utf-8")
+    store = SettingsStore(blocker / "configuracion.conf")
+    before = store.values()
+
+    errors = store.save(dict(VALUES))
+
+    assert [error.reason for error in errors] == ["storage_unavailable"]
+    assert store.values() == before
+
+
+def test_every_field_a_save_writes_is_a_field_a_load_reads(tmp_path: Path) -> None:
+    path = _saved(tmp_path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+
+    assert [line.split("=", 1)[0] for line in lines] == list(SettingsStore.FIELDS)
+
+
+@pytest.mark.parametrize("field", SettingsStore.FIELDS)
+def test_no_field_can_hold_a_secret_shape(tmp_path: Path, field: str) -> None:
+    """The file is configuration: a password or a key has no field here to land in."""
+    path = _saved(tmp_path)
+    text = path.read_text(encoding="utf-8").lower()
+
+    for forbidden in ("password", "contrasena", "contraseña", "private", ".key", ".cer"):
+        assert forbidden not in text
+    assert field in SettingsStore.FIELDS

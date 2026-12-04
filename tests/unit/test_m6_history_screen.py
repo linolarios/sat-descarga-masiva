@@ -37,6 +37,7 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
 from sat_descarga_masiva.composition import demo_assets
 from sat_descarga_masiva.composition.demo_assets import DemoAssets
 from sat_descarga_masiva.composition.providers.desktop import (
+    DEMO_RFC,
     DesktopScreenProvider,
     build_screen_provider,
 )
@@ -44,7 +45,8 @@ from sat_descarga_masiva.domain.model.results import Package
 from sat_descarga_masiva.domain.model.source import sha256_hex
 
 PERIOD = Period(2026, 11)
-RUN_ID = "process-2026-11"
+#: §7's run identity: the taxpayer *and* the month, so two clients never share a row.
+RUN_ID = f"process-{DEMO_RFC}-2026-11"
 
 
 def _provider(tmp_path: Path, **kwargs: object) -> DesktopScreenProvider:

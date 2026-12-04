@@ -27,6 +27,7 @@ from sat_descarga_masiva.application.ports.desktop_progress import (
 from sat_descarga_masiva.application.ports.desktop_screens import (
     ConfigurationView,
     DownloadView,
+    ExportRecord,
     FieldError,
     HistoryRecord,
     HistoryView,
@@ -55,6 +56,20 @@ def _record_to_wire(record: HistoryRecord) -> dict[str, Any]:
         "documents": record.documents,
         "packages": record.packages,
         "detail": record.detail,
+        "client_rfc": record.client_rfc,
+        "started_at": None if record.started_at is None else record.started_at.isoformat(),
+        "finished_at": None if record.finished_at is None else record.finished_at.isoformat(),
+        "exports": [_export_to_wire(export) for export in record.exports],
+    }
+
+
+def _export_to_wire(export: ExportRecord) -> dict[str, Any]:
+    """One report: its kind, its name, whether the file is there — never a directory."""
+    return {
+        "kind": export.kind,
+        "file_name": export.file_name,
+        "present": export.present,
+        "generated_by_this_run": export.generated_by_this_run,
     }
 
 

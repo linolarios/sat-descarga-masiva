@@ -9,7 +9,11 @@ tables). Each repository still executes its own defensive
 bare ``sqlite3.connect(":memory:")`` usable in tests); ``init_schema`` is the
 entry point that migrates an existing database — pre-M2 databases carry
 ``PRAGMA user_version = 0`` because M1 never versioned the schema. Migration only
-adds: it never drops, recreates or rewrites existing rows.
+adds: it never drops, recreates or rewrites existing rows — with one deliberate
+exception, :func:`upgrade_run_identities`, which rewrites *run ids* (never the
+rows' owners, never accounting facts) so that a database recorded before run ids
+named their taxpayer answers to the same identity the application now mints. It
+runs on ``open_database``, not inside ``init_schema``, and it is idempotent.
 
 Datetimes are normalized to tz-aware UTC on write so cursor-resume math never
 mixes naive and aware timestamps. Money is never stored here as REAL/FLOAT; the
@@ -24,6 +28,7 @@ import sqlite3
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 from sat_descarga_masiva.application.ports.accounting import FXSource
 from sat_descarga_masiva.contabilidad.journal import (
@@ -61,6 +66,8 @@ from sat_descarga_masiva.domain.model.pipeline_run import (
     PipelineFlow,
     PipelineRun,
     StageReport,
+    legacy_process_run_period,
+    process_run_id,
 )
 from sat_descarga_masiva.domain.model.review import (
     ReviewFlag,
@@ -795,6 +802,164 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
+
+
+def upgrade_run_identities(conn: sqlite3.Connection) -> int:
+    """Re-key pre-taxpayer run ids to the taxpayer each row itself names (§7).
+
+    Before M7 a Process run's id was ``process-YYYY-MM`` — the month and nothing else — so
+    two clients processing one period shared a primary key and the second client's upsert
+    overwrote the first client's run row. The fix is the id
+    (:func:`~sat_descarga_masiva.domain.model.pipeline_run.process_run_id`), which leaves
+    every database recorded under the old shape needing the same correction applied to its
+    values. No column, table or index changes: this rewrite is why the schema version stays
+    where it is.
+
+    Three passes, and each one follows the same rule: **the taxpayer comes from the row
+    that holds the id**, never from a surviving run. A run row names its own client and
+    period; a document names the ``contributor_rfc`` whose stage last saw it; a job names
+    its ``client_rfc``. Those columns were written by the writer that also wrote the id, so
+    reading the owner back out of them is re-reading a recorded fact, not guessing one.
+
+    What this deliberately does *not* do:
+
+    - It never re-points a dependent reference at another taxpayer's run. When the old
+      overwrite bug already destroyed a run row, that taxpayer's documents and jobs keep
+      citing ``process-{their RFC}-{month}`` — a run this database no longer has. A
+      dangling reference to the right taxpayer is the honest outcome; attributing the row
+      to the survivor would be a lie, and inventing the lost History row is forbidden.
+    - It never touches an id it cannot verify: a non-legacy id is left alone, and so is a
+      legacy id whose month disagrees with the row's own ``period`` column (an internally
+      inconsistent row is preserved verbatim rather than re-dated), or an id whose owner
+      column does not hold a valid RFC.
+    - It never clobbers: if the taxpayer-scoped id is already present — a row recorded after
+      the fix — the legacy row is left as it stands rather than colliding with it.
+
+    Accounting is untouched by construction: no accounting table carries a run id, and an
+    ``entry_key`` is derived from the document and the rule, so no posting moves and no
+    idempotency key changes.
+
+    Idempotent (a second call finds no legacy id left) and all-or-nothing (one ``BEGIN
+    IMMEDIATE``; any failure rolls the whole rewrite back). Returns the number of rows it
+    re-keyed, across the three tables.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        changed = _rekey_runs(conn) + _rekey_documents(conn) + _rekey_download_jobs(conn)
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return changed
+
+
+def _taxpayer_scoped_run_id(legacy_id: str, owner: str) -> str | None:
+    """The taxpayer-scoped form of ``legacy_id``, or ``None`` when it cannot be attributed.
+
+    The month is the only thing a legacy id states, so it comes from the id. The owner
+    comes from the row holding that id. ``None`` means "leave this id alone": either it is
+    not a legacy Process id at all, or its owner column holds something that is not an RFC —
+    in which case this database cannot name a taxpayer and must not invent one.
+    """
+    month = legacy_process_run_period(legacy_id)
+    if month is None:
+        return None
+    try:
+        return process_run_id(Rfc(owner), month)
+    except ValueError:
+        return None
+
+
+def _rekey_runs(conn: sqlite3.Connection) -> int:
+    """`pipeline_runs.run_id`, when the row's own ``period`` confirms the id's month."""
+    rows = conn.execute(
+        "SELECT run_id, client_rfc, period FROM pipeline_runs WHERE flow = ?",
+        (PipelineFlow.PROCESS.value,),
+    ).fetchall()
+    taken = {row["run_id"] for row in conn.execute("SELECT run_id FROM pipeline_runs")}
+    changed = 0
+    for row in rows:
+        month = legacy_process_run_period(row["run_id"])
+        if month is None or row["period"] != month:
+            continue
+        new_id = _taxpayer_scoped_run_id(row["run_id"], row["client_rfc"])
+        if new_id is None or new_id in taken:
+            continue
+        conn.execute(
+            "UPDATE pipeline_runs SET run_id = ? WHERE run_id = ?", (new_id, row["run_id"])
+        )
+        taken.discard(row["run_id"])
+        taken.add(new_id)
+        changed += 1
+    return changed
+
+
+def _rekey_documents(conn: sqlite3.Connection) -> int:
+    """`documents.last_run_id`, owner = the document's own ``contributor_rfc``."""
+    rows = conn.execute(
+        "SELECT uuid, contributor_rfc, last_run_id FROM documents WHERE last_run_id IS NOT NULL"
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        new_id = _taxpayer_scoped_run_id(row["last_run_id"], row["contributor_rfc"])
+        if new_id is None:
+            continue
+        conn.execute("UPDATE documents SET last_run_id = ? WHERE uuid = ?", (new_id, row["uuid"]))
+        changed += 1
+    return changed
+
+
+def _rekey_download_jobs(conn: sqlite3.Connection) -> int:
+    """`download_jobs.pipeline_run_id`, owner = the job's own ``client_rfc``."""
+    rows = conn.execute(
+        "SELECT job_id, client_rfc, pipeline_run_id FROM download_jobs"
+        " WHERE pipeline_run_id IS NOT NULL"
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        new_id = _taxpayer_scoped_run_id(row["pipeline_run_id"], row["client_rfc"])
+        if new_id is None:
+            continue
+        conn.execute(
+            "UPDATE download_jobs SET pipeline_run_id = ? WHERE job_id = ?",
+            (new_id, row["job_id"]),
+        )
+        changed += 1
+    return changed
+
+
+def open_database(path: Path) -> sqlite3.Connection:
+    """Open (or create) an installation database, at the current schema version.
+
+    The one thing this module cannot do for itself: a caller has to say *which file*.
+    Every adapter takes a connection and ``init_schema`` migrates it, so the pair lives
+    here where the schema contract lives, and the choice of path stays in composition.
+
+    ``isolation_level=None`` is ``SqliteUnitOfWork``'s requirement, not a preference: the
+    driver must not open a transaction behind the unit's back, because then ``BEGIN
+    IMMEDIATE`` would raise and the unit's COMMIT would end a transaction it did not
+    begin. ``check_same_thread=False`` is required because the Process flow runs on a
+    worker thread — and it is exactly why composition hands one ``RLock`` to both the
+    unit of work and the screens' History read: on a shared connection a reader is a
+    participant in the writer's transaction, so the lock, not the driver's per-statement
+    serialization, is what keeps a half-written document out of a read.
+
+    It also brings a recorded *value* current: ``upgrade_run_identities`` re-keys the run
+    ids a pre-M7 build wrote (``process-YYYY-MM``, no taxpayer) to the taxpayer each row
+    names, so opening an installation is the one moment a legacy file is corrected — before
+    any screen reads it and before anything writes a new id. It changes no structure, so
+    ``PRAGMA user_version`` still says :data:`SCHEMA_VERSION` either way.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+    init_schema(conn)
+    # The values a recorded run answers to are part of opening a database, not part of its
+    # structure: ``upgrade_run_identities`` re-keys ids written before a Process run named
+    # its taxpayer, and changes nothing else. It stays out of ``init_schema`` so that
+    # "migration" keeps meaning "structure" — and so a schema version still says exactly
+    # which tables and columns a file has.
+    upgrade_run_identities(conn)
+    return conn
 
 
 def _job_from_row(row: sqlite3.Row) -> DownloadJob:

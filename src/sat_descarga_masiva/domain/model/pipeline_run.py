@@ -22,12 +22,44 @@ record: its own run row legitimately moves (RUNNING -> COMPLETED/FAILED).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
 from sat_descarga_masiva.domain.model.ledger import JobStatus
-from sat_descarga_masiva.domain.model.value_objects import Rfc
+from sat_descarga_masiva.domain.model.value_objects import Period, Rfc
+
+#: The identity a Process run had before it named its taxpayer: the period alone, so two
+#: clients processing one month shared a ``run_id`` and the repository's upsert let the
+#: second overwrite the first. Recognized — never minted — so a stored id can be led back
+#: to the row that owns it.
+_LEGACY_PROCESS_RUN_ID = re.compile(r"^process-(\d{4}-(?:0[1-9]|1[0-2]))$")
+
+
+def process_run_id(client_rfc: Rfc, period: str) -> str:
+    """The stable identity of one Process run: one row per taxpayer *and* period.
+
+    §7's run is "one flow execution for one client", and the two things a Process run is
+    about are the client and the month. So both are in the id, and the same client
+    re-running the same month answers to the same row (the repository's upsert updates it,
+    which is what keeps History at one entry per taxpayer-month and keeps a re-run from
+    booking anything twice), while two clients share nothing but the month.
+
+    Built from the same ``Rfc`` and the same period the run row itself records, so the id
+    and the row's ``client_rfc``/``period`` columns cannot disagree.
+    """
+    return f"process-{client_rfc.value}-{Period(period).value}"
+
+
+def legacy_process_run_period(run_id: str) -> str | None:
+    """The month a pre-taxpayer ``process-YYYY-MM`` id encodes, or ``None`` for any other id.
+
+    The only reader of the old shape: a stored id states a month and nothing about who
+    owns it, which is exactly why the owner has to come from the row's own ``client_rfc``.
+    """
+    match = _LEGACY_PROCESS_RUN_ID.match(run_id)
+    return None if match is None else match.group(1)
 
 
 class PipelineFlow(StrEnum):
@@ -53,7 +85,13 @@ class StageReport:
 
 @dataclass(frozen=True)
 class PipelineRun:
-    """One Download or Process run for one client."""
+    """One Download or Process run for one client.
+
+    ``run_id`` is the run's stable identity, and for a Process run it is
+    :func:`process_run_id`'s ``process-{RFC}-{YYYY-MM}``: the row a taxpayer re-processes
+    a month into is the row it already has. ``client_rfc``/``period`` carry the same two
+    facts as columns, so a stored id can be checked against its own row.
+    """
 
     run_id: str
     flow: PipelineFlow

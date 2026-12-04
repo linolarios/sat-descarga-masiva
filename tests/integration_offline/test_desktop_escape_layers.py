@@ -32,6 +32,7 @@ import pytest
 
 from fixtures.desktop_browser import CHROME, launch, probe, run_chrome, url
 from sat_descarga_masiva.composition.providers.desktop import (
+    DEMO_RFC,
     DesktopScreenProvider,
     ScriptedSatGateway,
     build_screen_provider,
@@ -206,7 +207,9 @@ def test_escape_at_the_menu_leaves_the_window_open(tmp_path: Path) -> None:
     assert seen.get("panel") == "menu"
     assert seen.get("selected") == "D", "the exit row is not reached by `Esc`"
     assert seen.get("focused") == "design-surface"
-    assert provider.runs.get("process-2026-11") is None, "no flow ran: nothing was activated"
+    assert provider.runs.get(f"process-{DEMO_RFC}-2026-11") is None, (
+        "no flow ran: nothing was activated"
+    )
 
 
 # --- D: the explicit exit -----------------------------------------------------

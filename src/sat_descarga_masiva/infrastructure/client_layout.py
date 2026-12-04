@@ -23,6 +23,12 @@ from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 
 _UNSAFE_IN_NAME = ("/", "\\", "\x00")
 
+#: The installation's one report directory, directly under the data root (§11 M4/M5 write
+#: ``/output/<Cliente>_<AAAAMM>.xlsx``). It is created by the sink, never by discovery, and
+#: it is named here because the code that *creates* it and the code that must never *offer*
+#: it as a client need the same string.
+OUTPUT_DIR_NAME = "output"
+
 
 @dataclass(frozen=True)
 class ClientPaths:
@@ -43,7 +49,9 @@ def discover_clients(data_root: Path) -> tuple[str, ...]:
     """Every client folder the data root holds, sorted; ``()`` when there is none.
 
     Hidden entries and anything resolving outside the data root are not clients, so
-    a stray file or a symlinked folder cannot become a menu entry.
+    a stray file or a symlinked folder cannot become a menu entry. Neither is
+    :data:`OUTPUT_DIR_NAME`: the reports directory lives at the data root by design, and a
+    directory the application itself writes is not a taxpayer somebody configured.
     """
     if not data_root.is_dir():
         return ()
@@ -51,7 +59,10 @@ def discover_clients(data_root: Path) -> tuple[str, ...]:
     names = [
         entry.name
         for entry in data_root.iterdir()
-        if not entry.name.startswith(".") and entry.is_dir() and _stays_inside(entry, resolved_root)
+        if not entry.name.startswith(".")
+        and entry.name != OUTPUT_DIR_NAME
+        and entry.is_dir()
+        and _stays_inside(entry, resolved_root)
     ]
     return tuple(sorted(names))
 

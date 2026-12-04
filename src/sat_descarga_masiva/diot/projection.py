@@ -45,7 +45,14 @@ from sat_descarga_masiva.domain.model.finding import Finding
 from sat_descarga_masiva.domain.model.perspective import Perspective
 from sat_descarga_masiva.domain.model.value_objects import Rfc
 
-__all__ = ["DiotProjection", "DiotRow", "MANIFIESTO_SI", "THIRD_PARTY_NACIONAL", "project_month"]
+__all__ = [
+    "DiotProjection",
+    "DiotRow",
+    "MANIFIESTO_SI",
+    "THIRD_PARTY_NACIONAL",
+    "diot_file_name",
+    "project_month",
+]
 
 #: The base roles a received purchase debits (§8/rule-4-3, §8/rule-4-4).
 _BASE_ROLES: Final[tuple[AccountRole, ...]] = (
@@ -125,7 +132,18 @@ class DiotProjection:
     @property
     def file_name(self) -> str:
         """§9's output convention: ``<Cliente>_DIOT_<AAAAMM>.txt``."""
-        return f"{self.client_rfc}_DIOT_{self.period.replace('-', '')}.txt"
+        return diot_file_name(self.client_rfc, self.period)
+
+
+def diot_file_name(client_rfc: str, period: str) -> str:
+    """The name §9 fixes for one taxpayer-month: ``<Cliente>_DIOT_<AAAAMM>.txt``.
+
+    Shared with the History screen for the same reason M4's is: the screen derives the
+    expected name from the run's own taxpayer and period and then asks the directory
+    whether the file is still there. Deterministic by contract, so a re-run of the month
+    overwrites it — the file proves a report *exists*, never which run wrote it.
+    """
+    return f"{client_rfc}_DIOT_{period.replace('-', '')}.txt"
 
 
 def project_month(

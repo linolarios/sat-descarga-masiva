@@ -33,7 +33,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
-from sat_descarga_masiva.application.ports.desktop import AppStateProvider
+from sat_descarga_masiva.application.ports.desktop import AppStateProvider, PersistenceScope
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.composition.providers.app_state import RealAppStateProvider
@@ -47,6 +47,7 @@ from sat_descarga_masiva.desktop import host
 from sat_descarga_masiva.desktop.demo import DEMO_WARNING, DemoAppStateProvider
 from sat_descarga_masiva.desktop.devserver import serve
 from sat_descarga_masiva.desktop.runtime_assets import TransportConfig, stage_runtime_assets
+from sat_descarga_masiva.infrastructure.client_layout import OUTPUT_DIR_NAME
 from sat_descarga_masiva.infrastructure.runtime import SystemClock
 
 __all__ = ["build_provider", "build_screen_provider", "main", "run_dev_server"]
@@ -60,6 +61,14 @@ USAGE = (
 #: The environment variable naming the installation the header reports (§7).
 DATA_ROOT_ENV = "SAT_DESCARGA_DATA_ROOT"
 
+#: The environment variable naming the database file explicitly — an operator override
+#: for the one file whose location a deployment may need to choose for itself.
+DB_PATH_ENV = "SAT_DESCARGA_DB_PATH"
+
+#: The installation's file names, all relative to :func:`storage_directory`.
+DB_FILE_NAME = "sat-descarga.sqlite3"
+SETTINGS_FILE_NAME = "configuracion.conf"
+
 
 def data_root() -> Path | None:
     """The installation this launch reports on, or ``None`` when it was not named.
@@ -69,6 +78,53 @@ def data_root() -> Path | None:
     """
     named = os.environ.get(DATA_ROOT_ENV)
     return Path(named).expanduser() if named else None
+
+
+def storage_directory() -> Path | None:
+    """The one directory this launch keeps durable state in, or ``None`` for a session.
+
+    One resolver, because three paths must agree: the database, ``configuracion.conf`` and
+    ``output/`` are three halves of one decision, and deriving them independently is how a
+    launch ends up with a durable database and session-only settings — reporting itself as
+    persistent while quietly forgetting the configuration.
+
+    ``SAT_DESCARGA_DATA_ROOT`` names it (§7: the folder a person configured). Failing that,
+    an explicitly named database file names it by implication — its parent directory — so an
+    operator override cannot desynchronize the other two. Neither set: ``None``, and this
+    launch persists nothing.
+    """
+    named = os.environ.get(DATA_ROOT_ENV)
+    if named:
+        return Path(named).expanduser()
+    database = os.environ.get(DB_PATH_ENV)
+    if database:
+        return Path(database).expanduser().parent
+    return None
+
+
+def database_path() -> Path | None:
+    """The database file, or ``None`` when this launch keeps nothing.
+
+    An explicit ``SAT_DESCARGA_DB_PATH`` wins (that is what *explicit* means); otherwise the
+    file is :data:`DB_FILE_NAME` inside :func:`storage_directory`.
+    """
+    named = os.environ.get(DB_PATH_ENV)
+    if named:
+        return Path(named).expanduser()
+    directory = storage_directory()
+    return None if directory is None else directory / DB_FILE_NAME
+
+
+def settings_path() -> Path | None:
+    """``configuracion.conf`` beside the database, so a saved setting outlives the window."""
+    directory = storage_directory()
+    return None if directory is None else directory / SETTINGS_FILE_NAME
+
+
+def output_directory() -> Path | None:
+    """The ``output/`` folder §11 M4/M5 write into, under the same directory as the rest."""
+    directory = storage_directory()
+    return None if directory is None else directory / OUTPUT_DIR_NAME
 
 
 def build_provider(
@@ -84,27 +140,45 @@ def build_provider(
     if demo:
         return DemoAppStateProvider()
     wiring = screens if screens is not None else build_screen_provider()
+    persisted = database_path() is not None
     return RealAppStateProvider(
         profiles=wiring.profiles,
         clock=SystemClock(),
         data_root=data_root(),
         selected=lambda: wiring.settings.values().get("cliente"),
+        # Said out loud because it is a property of the storage, not a promise: a launch
+        # with a database says its state survives, and one without says it does not.
+        persistence=PersistenceScope.PERSISTED if persisted else PersistenceScope.SESSION,
     )
 
 
-def build_screen_provider() -> DesktopScreenProvider:
+def build_screen_provider(*, demo: bool = False) -> DesktopScreenProvider:
     """The menu's data source: the real provider, wired with the flows it dispatches to.
 
     The screens run the application's own use cases; only the external boundaries (the
     SAT gateway, the sleeper, the credential source) are doubled, and only here. P2
     replaces the scripted gateway with the live one and nothing above this line changes.
 
+    The storage comes from :func:`storage_directory`, so the database, the configuration file
+    and the reports all follow the same decision. A ``--demo`` launch asks for none of them:
+    it shows a drawing, keeps nothing, and writes its reports into the workspace it removes
+    when the window closes.
+
     The concrete type is returned because the caller owns the launch's lifecycle: it closes
-    the provider, which is what releases the directory the retained originals live in. The
-    cast is the composition root acknowledging that it knows what it asked composition for;
-    everything above this line still sees only the port.
+    the provider, which is what releases the directory the retained originals live in — and
+    the database connection. The cast is the composition root acknowledging that it knows
+    what it asked composition for; everything above this line still sees only the port.
     """
-    return cast(DesktopScreenProvider, build_desktop_screen_provider())
+    if demo:
+        return cast(DesktopScreenProvider, build_desktop_screen_provider())
+    return cast(
+        DesktopScreenProvider,
+        build_desktop_screen_provider(
+            db_path=database_path(),
+            settings_path=settings_path(),
+            output_dir=output_directory(),
+        ),
+    )
 
 
 def run_dev_server(
@@ -140,7 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     demo = DEMO_FLAG in args
-    screens = build_screen_provider()
+    screens = build_screen_provider(demo=demo)
     provider = build_provider(demo=demo, screens=screens)
     progress = screens.progress
     if demo:

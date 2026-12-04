@@ -16,7 +16,15 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
 
-__all__ = ["AccountingWorkbook", "Cell", "OrderedRows", "Row", "SHEETS", "Sheet"]
+__all__ = [
+    "AccountingWorkbook",
+    "Cell",
+    "OrderedRows",
+    "Row",
+    "SHEETS",
+    "Sheet",
+    "workbook_file_name",
+]
 
 #: §11 M4's nine sheets, in the order the milestone names them.
 SHEETS: Final[tuple[str, ...]] = (
@@ -115,4 +123,17 @@ class AccountingWorkbook:
     @property
     def file_name(self) -> str:
         """§11 M4's output convention: ``<Cliente>_<AAAAMM>.xlsx``."""
-        return f"{self.client_rfc}_{self.period.replace('-', '')}.xlsx"
+        return workbook_file_name(self.client_rfc, self.period)
+
+
+def workbook_file_name(client_rfc: str, period: str) -> str:
+    """The name M4 fixes for one taxpayer-month: ``<Cliente>_<AAAAMM>.xlsx``.
+
+    The convention lives in exactly one place because a second reader needs it: the
+    History screen derives which file a run *should* have produced from that run's own
+    taxpayer and period, so it can report a report the file no longer backs as missing
+    instead of claiming it exists. Deterministic by contract (§11 M4), so a later run of
+    the same month overwrites the same file — which is why ownership is never inferred
+    from the name alone.
+    """
+    return f"{client_rfc}_{period.replace('-', '')}.xlsx"

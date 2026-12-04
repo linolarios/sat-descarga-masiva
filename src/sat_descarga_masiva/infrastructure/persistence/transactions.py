@@ -27,20 +27,39 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from threading import RLock
 
 
 class SqliteUnitOfWork:
     """Implements application.ports.transactions.UnitOfWork over one SQLite connection."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, *, lock: RLock | None = None) -> None:
         self._conn = conn
         # No implicit BEGIN: from here on, a transaction exists only because this
         # class opened one, and a stray statement autocommits instead of lingering.
         self._conn.isolation_level = None
+        # A connection shared with another thread (`check_same_thread=False`) makes a
+        # concurrent reader a *participant* in this transaction: its SELECT would run
+        # inside the unit and could return rows this unit has not committed. SQLite
+        # serializes statements; it does not isolate them. So the caller may hand in the
+        # one lock that also guards those reads, and the whole unit — BEGIN, every write,
+        # COMMIT/ROLLBACK — is held under it. No lock passed means the single-threaded
+        # case, where the driver's own serialization is all there is to need.
+        self._lock: RLock | None = lock
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
         """Begin immediately; commit on a clean exit, roll back on any exception."""
+        if self._lock is None:
+            with self._unit():
+                yield
+            return
+        with self._lock, self._unit():
+            yield
+
+    @contextmanager
+    def _unit(self) -> Iterator[None]:
+        """The transaction statements themselves — the boundary, and nothing else."""
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             yield

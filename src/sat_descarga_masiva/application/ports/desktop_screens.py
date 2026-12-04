@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
@@ -35,6 +36,7 @@ __all__ = [
     "ConfigurationField",
     "ConfigurationView",
     "DownloadView",
+    "ExportRecord",
     "FieldError",
     "HistoryRecord",
     "HistoryView",
@@ -203,11 +205,31 @@ class ProcessView:
 
 
 @dataclass(frozen=True)
+class ExportRecord:
+    """One report a period's run produced, and whether its file is still there.
+
+    Named, never pathed (B5): a page may say *which* file, never *where* on this machine.
+    The name is M4/M5's own convention, which is deterministic per taxpayer and period —
+    so the same taxpayer's second run of a month overwrites the first run's file. That is
+    why ``generated_by_this_run`` exists and ``present`` is read from the directory: an
+    artifact from an earlier attempt is listed (the file is there, and the user can still
+    open it) but a run that did not write it never claims it.
+    """
+
+    kind: str
+    file_name: str
+    present: bool
+    generated_by_this_run: bool = False
+
+
+@dataclass(frozen=True)
 class HistoryRecord:
     """One recorded run, as the history screen lists and opens it.
 
     ``outcome`` is an ``OperationStatus`` rather than free text so the list can be
-    styled without parsing a sentence.
+    styled without parsing a sentence. ``client_rfc`` and the two instants are the run's
+    own (§7): a list that named no taxpayer, or no time, would be a list of months
+    rather than a record of what this application did.
     """
 
     run_id: str
@@ -216,6 +238,10 @@ class HistoryRecord:
     documents: int = 0
     packages: int = 0
     detail: str | None = None
+    client_rfc: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    exports: tuple[ExportRecord, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -35,6 +35,7 @@ from fixtures.desktop_browser import (
 )
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenName
 from sat_descarga_masiva.composition.providers.desktop import (
+    DEMO_RFC,
     DesktopScreenProvider,
     ScriptedSatGateway,
     build_screen_provider,
@@ -237,9 +238,9 @@ def test_a_process_run_reports_the_stages_and_lands_in_history(tmp_path: Path) -
     for identifier in ("parsed=", "quarantined=", "onboarding", "ingestion"):
         assert identifier not in body, f"{identifier} is an internal identifier"
     # The run the screen listed is the run the orchestrator persisted.
-    assert seen.get("run") == "process-2026-11"
-    assert provider.runs.get("process-2026-11") is not None
-    assert "process-2026-11" in seen.get("detail", "")
+    assert seen.get("run") == f"process-{DEMO_RFC}-2026-11"
+    assert provider.runs.get(f"process-{DEMO_RFC}-2026-11") is not None
+    assert f"process-{DEMO_RFC}-2026-11" in seen.get("detail", "")
     assert "PROCESO" in seen.get("detail", "")
 
 
