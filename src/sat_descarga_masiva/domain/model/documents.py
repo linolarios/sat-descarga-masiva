@@ -10,7 +10,7 @@ has no status, no cancellation date and no amounts: those are other truths.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from sat_descarga_masiva.domain.model.perspective import Perspective
 from sat_descarga_masiva.domain.model.value_objects import Rfc, Uuid
@@ -25,6 +25,12 @@ class DocumentRecord:
     (`last_seen_at`, `last_run_id`); everything else is the identity of the
     artifact and is write-once (§6: a different hash is `SourceHashConflict`,
     never a silent replacement).
+
+    ``fecha`` is the CFDI's own header ``Fecha`` as a calendar date
+    (§8a/fiscal-document-fecha) — the date §7 and §11 M4 select a *period* by, so a report can
+    answer "is this document mine?" without re-reading the evidence. It is ``None`` for a
+    source that states no parsable date: never invented, never ``today``, and a document with
+    no date belongs to no period.
     """
 
     uuid: Uuid
@@ -39,3 +45,4 @@ class DocumentRecord:
     receptor_rfc: Rfc | None = None
     moneda: str | None = None
     last_run_id: str | None = None
+    fecha: date | None = None

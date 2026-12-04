@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from openpyxl import load_workbook  # type: ignore[import-untyped]
@@ -42,6 +43,7 @@ from sat_descarga_masiva.composition.seed_evidence import seed
 from sat_descarga_masiva.diot.obligation import DiotObligation
 from sat_descarga_masiva.diot.profiles.diot_2025 import DIOT_2025
 from sat_descarga_masiva.domain.model.value_objects import Rfc
+from sat_descarga_masiva.export.workbook import SHEETS
 from sat_descarga_masiva.infrastructure.client_layout import client_paths
 from sat_descarga_masiva.infrastructure.export.xlsx_workbook import OpenpyxlWorkbookWriter
 from sat_descarga_masiva.infrastructure.mapping.yaml_mapping import YamlMappingProvider
@@ -56,10 +58,10 @@ DATED = "123E4567-E89B-12D3-A456-426614174000"
 UNDATABLE = "4E80345D-917F-40BB-A98F-4A73939353C5"
 
 
-def _seed(root: Path, *, uuid: str, fecha: str) -> None:
+def _seed(root: Path, *, uuid: str, fecha: str, period: str = "2026-11") -> None:
     package = root.parent / f"evidencia-{uuid[:8]}.zip"
     package.write_bytes(build_package_bytes(("cfdi_tfd_4_0.xml",), fecha=fecha, uuid=uuid))
-    assert seed(root, RFC, package, period="2026-11") >= 1
+    assert seed(root, RFC, package, period=period) >= 1
 
 
 def _provider(tmp_path: Path, root: Path) -> DesktopScreenProvider:
@@ -72,11 +74,11 @@ def _provider(tmp_path: Path, root: Path) -> DesktopScreenProvider:
     return provider
 
 
-def _run(provider: DesktopScreenProvider) -> None:
+def _run(provider: DesktopScreenProvider, *, period: Period = NOVEMBER) -> None:
     view = provider.query(ScreenName.PROCESS)
     assert isinstance(view, ProcessView)
     assert view.available is True, view.detail
-    started = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=NOVEMBER)
+    started = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=period)
     assert started.accepted is True
     deadline = time.monotonic() + 60.0
     while provider.progress.snapshot().running:
@@ -168,6 +170,37 @@ def _workbook_cells(path: Path) -> set[str]:
         book.close()
 
 
+def _sheet_cells(path: Path, name: str) -> set[str]:
+    """Every non-empty cell of one sheet — the rows a reader of that sheet would see."""
+    book = load_workbook(path)
+    try:
+        return {
+            str(cell.value)
+            for row in book[name].iter_rows()
+            for cell in row
+            if cell.value is not None
+        }
+    finally:
+        book.close()
+
+
+def _reconciliation_value(path: Path, key: str) -> object:
+    book = load_workbook(path)
+    try:
+        for row in book["Reconciliacion"].iter_rows(min_row=2):
+            if row[0].value == key:
+                return row[1].value
+        raise AssertionError(f"{key} is not on Reconciliacion")
+    finally:
+        book.close()
+
+
+def _document_dates(root: Path) -> dict[str, str | None]:
+    """Each archived document's recorded ``fecha`` — the column the report scopes a period by."""
+    with sqlite3.connect(root / "sat-descarga.sqlite3") as conn:
+        return {row[0]: row[1] for row in conn.execute("SELECT uuid, fecha FROM documents")}
+
+
 def test_an_undated_cfdi_stays_available_for_review_and_reaches_no_report(tmp_path: Path) -> None:
     """The requirement, stated as the three things a person can check (§8a, §11 M4, §9).
 
@@ -245,10 +278,9 @@ def test_an_undated_cfdi_stays_available_for_review_and_reaches_no_report(tmp_pa
         assert december.written_as == f"{RFC}_202612.xlsx"
         december_cells = _workbook_cells(elsewhere / f"{RFC}_202612.xlsx")
         assert not any(UNDATABLE in cell for cell in december_cells)
-        # `Catalogo_Sin_Asiento` is archive-wide *by design*: it lists every document the ledger
-        # holds no entry for. So December's workbook does print the control document — and still
-        # cannot print the undated one, because it never became a document row to be listed.
-        assert any(DATED in cell for cell in december_cells)
+        # §11 M4's workbook is one client-period, so December lists December's documents only —
+        # the November document is not December's business, in any sheet.
+        assert not any(DATED in cell for cell in december_cells)
 
         # 3c. §9's only input is the ledger: no entry, no document row. An obligated client, so
         #     an empty draft is not the obligation's doing — there is nothing to declare.
@@ -267,3 +299,92 @@ def test_an_undated_cfdi_stays_available_for_review_and_reaches_no_report(tmp_pa
             assert draft.projection.rows == (), "no POSTED receipt exists, so no row is due"
     finally:
         connection.close()
+
+
+# --- the workbook is a per-period deliverable --------------------------------------
+
+DECEMBER = Period(2026, 12)
+#: A document the December run can date, so both months have one of their own.
+DEC = "7B1D6C2E-3F4A-4B5C-8D9E-0A1B2C3D4E5F"
+
+
+def _period_label(period: Period) -> str:
+    return f"{period.year:04d}-{period.month:02d}"
+
+
+def test_each_periods_workbook_lists_only_its_own_period_documents(tmp_path: Path) -> None:
+    """§11 M4's workbook is one client-period, so no sheet may print another month's document.
+
+    Both months are run for real, so the archive holds a November document and a December one,
+    each with its own journal entry. Each workbook is then rebuilt through the production use
+    case over that archive — after both runs, which is the case a re-export meets. Without the
+    period scope this test fails in *both* directions: November's workbook printed December's
+    un-booked-in-November document in `Catalogo_Sin_Asiento`, and `Reconciliacion` counted the
+    whole archive (2) instead of the month's 1.
+    """
+    root = tmp_path / "datos"
+    build_installation(root, RFC, evidence=False)
+    _seed(root, uuid=DATED, fecha="2026-11-05T10:00:00")
+    _seed(root, uuid=UNDATABLE, fecha="2026-13-45T99:99:99")
+    _seed(root, uuid=DEC, fecha="2026-12-04T09:00:00", period="2026-12")
+
+    provider = _provider(tmp_path, root)
+    try:
+        _run(provider, period=NOVEMBER)
+        _run(provider, period=DECEMBER)
+    finally:
+        provider.close()
+
+    reports = tmp_path / "informes"
+    connection = open_database(root / "sat-descarga.sqlite3")
+    try:
+        ledger = SqliteLedgerQuery(connection)
+        written: dict[str, Path] = {}
+        for period in (NOVEMBER, DECEMBER):
+            name = _period_label(period)
+            result = ExecuteExportUseCase(
+                ledger=ledger,
+                mapping=YamlMappingProvider(root / "mappings"),
+                writer=OpenpyxlWorkbookWriter(),
+                sink=FilesystemOutputSink(reports / name),
+            ).execute(client_rfc=Rfc(RFC), period=name)
+            assert result.written_as == f"{RFC}_{name.replace('-', '')}.xlsx"
+            written[name] = reports / name / result.written_as
+    finally:
+        connection.close()
+
+    assert set(written) == {"2026-11", "2026-12"}
+    november = _workbook_cells(written["2026-11"])
+    december = _workbook_cells(written["2026-12"])
+
+    # Both directions: each workbook prints its own document and none of the other month's.
+    assert any(DATED in cell for cell in november)
+    assert any(DEC in cell for cell in december)
+    assert not any(DEC in cell for cell in november), "December's document in November's workbook"
+    assert not any(DATED in cell for cell in december), "November's document in December's"
+    # The undatable artifact is a document row in neither month, so no sheet can name it.
+    assert not any(UNDATABLE in cell for cell in november)
+    assert not any(UNDATABLE in cell for cell in december)
+    # The catalog is the *listing* that used to span the archive: it is now the period's.
+    november_catalog = _sheet_cells(written["2026-11"], "Catalogo_Sin_Asiento")
+    december_catalog = _sheet_cells(written["2026-12"], "Catalogo_Sin_Asiento")
+    assert not any(DEC in cell for cell in november_catalog)
+    assert not any(DATED in cell for cell in december_catalog)
+
+    # The count is the month's, not the installation's: two documents are archived by now.
+    assert _reconciliation_value(written["2026-11"], "documentos_del_periodo") == Decimal(1)
+    assert _reconciliation_value(written["2026-12"], "documentos_del_periodo") == Decimal(1)
+    assert len(_document_uuids(root)) == 2, "the archive really holds both months' documents"
+
+    # The period comes from the column §8a/fiscal-document-fecha put there: each document's own
+    # header date, recorded with its projection. The undated artifact has no row at all.
+    assert _document_dates(root) == {DATED: "2026-11-05", DEC: "2026-12-04"}
+    assert UNDATABLE not in _document_dates(root)
+
+    # §11 M4's shape is untouched: still the nine sheets, in order.
+    for path in written.values():
+        book = load_workbook(path)
+        try:
+            assert book.sheetnames == list(SHEETS)
+        finally:
+            book.close()

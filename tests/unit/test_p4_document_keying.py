@@ -18,7 +18,7 @@ on a real file, because the key *is* the schema:
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -50,6 +50,7 @@ def _document(
     source_hash: str = HASH_A,
     last_seen_at: datetime = T0,
     last_run_id: str = "run-1",
+    fecha: date | None = date(2026, 1, 1),
 ) -> DocumentRecord:
     """One projection: A receives from B, or B issues to A — the same CFDI, two books."""
     emitido = perspective is Perspective.EMITIDO
@@ -66,6 +67,7 @@ def _document(
         last_seen_at=last_seen_at,
         moneda="MXN",
         last_run_id=last_run_id,
+        fecha=fecha,
     )
 
 
@@ -128,6 +130,34 @@ def test_a_resave_updates_only_the_projection_fields(
     assert stored is not None
     assert (stored.last_seen_at, stored.last_run_id) == (T1, "run-2")
     assert stored.first_seen_at == T0, "the first observation is identity"
+
+
+def test_the_fiscal_date_round_trips_and_a_resave_cannot_move_it(
+    repository: SqliteDocumentRepository,
+) -> None:
+    """§8a/fiscal-document-fecha: the header date is what a period selects by, so it is stored
+    with the projection — and, like every other identity fact, write-once (§6)."""
+    repository.save(_document(fecha=date(2026, 1, 15)))
+
+    stored = repository.get(A, UID)
+    assert stored is not None
+    assert stored.fecha == date(2026, 1, 15)
+
+    repository.save(_document(fecha=date(2026, 2, 1), last_seen_at=T1, last_run_id="run-2"))
+    moved = repository.get(A, UID)
+    assert moved is not None
+    assert moved.fecha == date(2026, 1, 15), "a re-save moves last_seen_at, never the date"
+
+
+def test_a_document_that_states_no_date_is_stored_without_one(
+    repository: SqliteDocumentRepository,
+) -> None:
+    """No date is invented: the column is NULL and no period will claim the document."""
+    repository.save(_document(fecha=None))
+
+    stored = repository.get(A, UID)
+    assert stored is not None
+    assert stored.fecha is None
 
 
 def test_one_taxpayers_conflict_is_not_anothers_overwrite(

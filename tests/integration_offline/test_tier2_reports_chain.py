@@ -15,7 +15,7 @@ never prints a figure the ledger did not post.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -115,7 +115,10 @@ def _raw(
     )
 
 
-def _document(uuid: Uuid, vendor: Rfc, *, tipo: str = "I") -> DocumentRecord:
+def _document(
+    uuid: Uuid, vendor: Rfc, *, tipo: str = "I", fecha: str = "2025-05-20"
+) -> DocumentRecord:
+    """One projection row, dated by its own raw's header ``Fecha`` (§8a)."""
     return DocumentRecord(
         uuid=uuid,
         contributor_rfc=CLIENT,
@@ -128,6 +131,7 @@ def _document(uuid: Uuid, vendor: Rfc, *, tipo: str = "I") -> DocumentRecord:
         source_hash=SOURCE_HASH,
         first_seen_at=RECORDED_AT,
         last_seen_at=RECORDED_AT,
+        fecha=date.fromisoformat(fecha),
     )
 
 
@@ -167,7 +171,9 @@ def _chain(raws: tuple[RawCfd, ...]) -> _Chain:
                 source_hash=SOURCE_HASH,
             )
         )
-        documents.save(_document(uuid, Rfc(raw.emisor_rfc), tipo=raw.tipo))
+        documents.save(
+            _document(uuid, Rfc(raw.emisor_rfc), tipo=raw.tipo, fecha=(raw.fecha or "")[:10])
+        )
         processed = project_document(
             raw,
             VERIFIED,
@@ -183,7 +189,13 @@ def _chain(raws: tuple[RawCfd, ...]) -> _Chain:
                 flag=flag,
                 occurred_at=RECORDED_AT,
             )
-    return _Chain(journal, documents, snapshots, flags, InMemoryLedgerQuery(journal, documents))
+    return _Chain(
+        journal,
+        documents,
+        snapshots,
+        flags,
+        InMemoryLedgerQuery(journal, documents),
+    )
 
 
 def _month() -> _Chain:

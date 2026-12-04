@@ -9,6 +9,9 @@ created tables per repository without ever setting a version).
 import sqlite3
 from datetime import UTC, datetime
 
+import pytest
+
+from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 from sat_descarga_masiva.domain.enums.catalog import Direction, ServiceType
 from sat_descarga_masiva.domain.model.contributor import (
     ContributorProfile,
@@ -151,6 +154,16 @@ def test_documents_is_a_projection_without_a_status_column() -> None:
     columns = _columns(conn, "documents")
     assert "status" not in columns  # §4: current projection, not a mutable status
     assert {"uuid", "source_hash", "first_seen_at", "last_seen_at"} <= columns
+
+
+def test_documents_carries_the_fiscal_date_the_workbook_scopes_a_period_by() -> None:
+    """v8: the document's own header ``Fecha`` — §11 M4 selects a month by it (§8a)."""
+    conn = _conn()
+    init_schema(conn)
+
+    assert "fecha" in _columns(conn, "documents")
+    types = {row[1]: row[2].upper() for row in conn.execute("PRAGMA table_info(documents)")}
+    assert types["fecha"] == "TEXT"  # a calendar date as text, like every other date here
 
 
 def test_no_fiscal_table_stores_real_numbers() -> None:
@@ -337,7 +350,7 @@ def test_a_v2_database_upgrades_to_the_current_version_and_keeps_its_profile_row
 
     init_schema(conn)
 
-    assert _user_version(conn) == SCHEMA_VERSION == 7
+    assert _user_version(conn) == SCHEMA_VERSION == 8
     assert "codigo_postal" in _columns(conn, "contributor_profiles")
     assert _table_names(conn) >= M2E_TABLES
     stored = SqliteContributorProfileRepository(conn).latest(RFC)
@@ -384,3 +397,76 @@ def test_the_profile_obligation_link_is_recorded_and_verified_not_db_enforced() 
         "code",
         "description",
     }
+
+
+# --- v8: a populated file whose rows cannot be dated is refused, not migrated ------
+
+#: The `documents` table as v7 built it: same shape, no ``fecha`` (§11 M4 selects by it now).
+_V7_DOCUMENTS = """
+CREATE TABLE documents (
+    contributor_rfc TEXT NOT NULL,
+    uuid TEXT NOT NULL,
+    perspective TEXT NOT NULL,
+    tipo TEXT NOT NULL,
+    version TEXT NOT NULL,
+    moneda TEXT,
+    emisor_rfc TEXT NOT NULL,
+    receptor_rfc TEXT,
+    source_hash TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    last_run_id TEXT,
+    PRIMARY KEY (contributor_rfc, uuid)
+)
+"""
+
+_V7_DOCUMENT_ROW = """
+INSERT INTO documents (
+    contributor_rfc, uuid, perspective, tipo, version, moneda, emisor_rfc, receptor_rfc,
+    source_hash, first_seen_at, last_seen_at, last_run_id
+) VALUES (?, ?, 'RECIBIDO', 'I', '4.0', 'MXN', 'BBB010101BBB', ?, ?, ?, ?, NULL)
+"""
+
+
+def _v7_documents_database(*, with_a_row: bool) -> sqlite3.Connection:
+    """A database stamped v7, whose ``documents`` predates the fiscal date."""
+    conn = _conn()
+    conn.execute(_V7_DOCUMENTS)
+    if with_a_row:
+        conn.execute(
+            _V7_DOCUMENT_ROW,
+            (RFC.value, UID, RFC.value, HASH, T0.isoformat(), T1.isoformat()),
+        )
+    conn.execute("PRAGMA user_version = 7")
+    conn.commit()
+    return conn
+
+
+def test_a_populated_pre_v8_database_is_refused_and_says_to_delete_it() -> None:
+    """Its rows cannot be dated, so migrating would print empty periods (§11 M4, §8a).
+
+    "No period" is not "no work": a workbook built from such rows would look like a month with
+    nothing to report. The file is development data and the evidence is on disk, so the honest
+    answer is a loud stop that says what to do.
+    """
+    conn = _v7_documents_database(with_a_row=True)
+
+    with pytest.raises(SetupError) as raised:
+        init_schema(conn)
+
+    assert raised.value.problem is SetupProblem.STALE_DATABASE
+    assert "Elimine el archivo de la base de datos" in str(raised.value)
+    assert "documents.fecha is missing" in raised.value.detail
+    assert _user_version(conn) == 7, "the refused file is left exactly as it was"
+    assert "fecha" not in _columns(conn, "documents")
+
+
+def test_an_empty_pre_v8_database_is_migrated_and_gains_the_column() -> None:
+    """No row to mis-date, so the additive ALTER is enough — the ladder still only adds."""
+    conn = _v7_documents_database(with_a_row=False)
+
+    init_schema(conn)
+
+    assert _user_version(conn) == SCHEMA_VERSION == 8
+    assert "fecha" in _columns(conn, "documents")
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0

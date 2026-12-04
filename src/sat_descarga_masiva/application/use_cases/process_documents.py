@@ -249,4 +249,7 @@ def _document_record(  # noqa: PLR0913 (these are §4's columns, not free choice
         first_seen_at=now,
         last_seen_at=now,
         last_run_id=run_id,
+        # §8a/fiscal-document-fecha: the date the run filtered on and the date §11 M4's
+        # workbook selects its period by, recorded with the projection it belongs to.
+        fecha=document.fecha,
     )

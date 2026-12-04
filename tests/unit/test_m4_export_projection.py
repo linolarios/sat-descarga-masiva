@@ -94,7 +94,13 @@ def _entry(
     )
 
 
-def _document(uuid: Uuid, *, perspective: Perspective, counterparty: Rfc) -> DocumentRecord:
+def _document(
+    uuid: Uuid,
+    *,
+    perspective: Perspective,
+    counterparty: Rfc,
+    fecha: date | None = date(2024, 5, 15),
+) -> DocumentRecord:
     return DocumentRecord(
         uuid=uuid,
         contributor_rfc=CLIENT,
@@ -106,6 +112,7 @@ def _document(uuid: Uuid, *, perspective: Perspective, counterparty: Rfc) -> Doc
         receptor_rfc=CLIENT if perspective is Perspective.RECIBIDO else counterparty,
         first_seen_at=RECORDED,
         last_seen_at=RECORDED,
+        fecha=fecha,
     )
 
 
@@ -116,6 +123,11 @@ REFUSED = _uuid("4")
 SKIPPED = _uuid("5")
 UNBOOKED = _uuid("6")
 MISSING = _uuid("7")
+#: Unbooked too, but dated in April: the workbook may not list it (§11 M4 is one period).
+PRIOR = _uuid("8")
+PRIOR_PERIOD = "2024-04"
+#: Archived, unbooked and undatable: it belongs to no period, so no workbook may list it.
+UNDATED = _uuid("9")
 
 
 def _entries() -> tuple[JournalEntryRecord, ...]:
@@ -168,6 +180,18 @@ def _documents() -> tuple[DocumentRecord, ...]:
         _document(REFUSED, perspective=Perspective.RECIBIDO, counterparty=VENDOR_B),
         _document(SKIPPED, perspective=Perspective.RECIBIDO, counterparty=VENDOR_B),
         _document(UNBOOKED, perspective=Perspective.RECIBIDO, counterparty=VENDOR_A),
+        _document(
+            PRIOR,
+            perspective=Perspective.RECIBIDO,
+            counterparty=VENDOR_A,
+            fecha=date(2024, 4, 20),
+        ),
+        _document(
+            UNDATED,
+            perspective=Perspective.RECIBIDO,
+            counterparty=VENDOR_A,
+            fecha=None,
+        ),
     )
 
 
@@ -179,7 +203,11 @@ def _report() -> object:
         documents=_documents(),
         mapping=MAPPING,
         review_flags={
-            REFUSED.value: (ReviewFlag(ReviewFlagType.UNKNOWN_SOURCE_STATE, "unresolved"),)
+            REFUSED.value: (ReviewFlag(ReviewFlagType.UNKNOWN_SOURCE_STATE, "unresolved"),),
+            # A flag on another period's document: the workbook is one period (§11 M4).
+            PRIOR.value: (ReviewFlag(ReviewFlagType.UNKNOWN_SOURCE_STATE, "unresolved"),),
+            # …and one on a document with no period at all: nowhere to print it.
+            UNDATED.value: (ReviewFlag(ReviewFlagType.UNKNOWN_SOURCE_STATE, "unresolved"),),
         },
     )
 
@@ -238,10 +266,22 @@ def test_the_iva_summary_nets_each_tax_role() -> None:
     assert totals["neto_iva_acreditable"] == Decimal("24.00")
 
 
-def test_a_document_the_ledger_never_recorded_is_listed_as_sin_asiento() -> None:
+def test_the_catalog_lists_the_periods_unbooked_document_and_no_other_periods() -> None:
+    """§11 M4's workbook is one client-period, so the catalog is one period's documents.
+
+    Three documents were never booked — ``UNBOOKED`` (May), ``PRIOR`` (April) and ``UNDATED``
+    (no date at all) — and only the May one may be listed. Without the other two this test would
+    pass on a sheet that listed the whole archive.
+    """
     sheet = _report().workbook.sheet("Catalogo_Sin_Asiento")  # type: ignore[attr-defined]
 
-    assert [row.values[0] for row in sheet.rows] == [UNBOOKED.value]
+    listed = [row.values[0] for row in sheet.rows]
+    assert listed == [UNBOOKED.value]
+    assert PRIOR.value not in listed
+    assert UNDATED.value not in listed
+    # …while the *lookup* stays archive-wide: the counterparty of an entry may be resolved from
+    # a document of another period, which is why `documents` is still handed in whole.
+    assert PRIOR.value in {document.uuid.value for document in _documents()}
 
 
 def test_review_state_is_where_a_human_looks() -> None:
@@ -252,6 +292,12 @@ def test_review_state_is_where_a_human_looks() -> None:
     reasons = " ".join(str(row.values[5]) for row in sheet.rows)
     assert ReviewFlagType.UNKNOWN_SOURCE_STATE.value in reasons
     assert "4.12" in {row.values[4] for row in sheet.rows}
+    # The all-states audit is intact, but scoped: flags on April's document and on a document
+    # with no date are not printed in May's workbook; May's subjects still are.
+    subjects = {row.values[0] for row in sheet.rows}
+    assert PRIOR.value not in subjects
+    assert UNDATED.value not in subjects
+    assert REFUSED.value in subjects
 
 
 def test_the_reconciliation_says_what_it_cannot_compute() -> None:
@@ -264,6 +310,9 @@ def test_the_reconciliation_says_what_it_cannot_compute() -> None:
     assert rows["saldos_iniciales"][1] is None
     assert rows["saldos_iniciales"][2] == "not_computed"
     assert rows["conciliacion_bancaria"][2] == "not_computed"
+    # The document count is the period's, not the archive's: eight documents were handed in,
+    # six of them May's.
+    assert rows["documentos_del_periodo"][1] == Decimal("6")
 
 
 def test_a_period_whose_facts_do_not_balance_is_reported_not_hidden() -> None:
@@ -304,7 +353,11 @@ def test_an_entry_without_an_archived_document_is_a_finding() -> None:
 
 def test_an_empty_period_says_so_instead_of_looking_complete() -> None:
     report = project_period(
-        period=PERIOD, client_rfc=CLIENT, entries=(), documents=(), mapping=MAPPING
+        period=PERIOD,
+        client_rfc=CLIENT,
+        entries=(),
+        documents=(),
+        mapping=MAPPING,
     )
 
     assert {finding.code for finding in report.findings} == {

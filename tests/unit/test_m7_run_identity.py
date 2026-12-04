@@ -448,7 +448,7 @@ def test_the_repair_changes_no_schema_version(tmp_path: Path) -> None:
     finally:
         connection.close()
 
-    assert version == SCHEMA_VERSION == 7
+    assert version == SCHEMA_VERSION == 8
 
 
 def test_a_legacy_document_keeps_citing_its_own_taxpayers_run(tmp_path: Path) -> None:

@@ -66,7 +66,13 @@ class ExecuteExportUseCase:
         self._review = review
 
     def execute(self, *, client_rfc: Rfc, period: str) -> ExportResult:
-        """Project, encode and store one period; the period is §7's ``YYYY-MM``."""
+        """Project, encode and store one period; the period is §7's ``YYYY-MM``.
+
+        The archive is read whole and handed over whole, because the workbook needs both answers:
+        the *lookup* (an entry's counterparty may be another month's document) and the *listing*,
+        which the projection scopes by each document's own recorded ``fecha``
+        (§8a/fiscal-document-fecha).
+        """
         validated = Period(period).value
         entries = self._ledger.entries_for(client_rfc, validated)
         documents = self._ledger.documents_for(client_rfc)

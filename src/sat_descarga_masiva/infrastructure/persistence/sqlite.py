@@ -81,7 +81,7 @@ from sat_descarga_masiva.domain.model.source import SourceIdentity
 from sat_descarga_masiva.domain.model.value_objects import RequestId, Rfc, Uuid
 from sat_descarga_masiva.domain.policy.money import amount_as_text, amount_from_text
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 """SQLite schema version written to ``PRAGMA user_version`` by ``init_schema``.
 
 1 = M1 ledger tables (download_jobs, download_cursors, source_records)
@@ -101,12 +101,17 @@ SCHEMA_VERSION = 7
 7 = multi-taxpayer document identity: ``documents`` is keyed by
     ``(contributor_rfc, uuid)`` instead of ``uuid`` alone, because one CFDI belongs to
     two taxpayers' books at once (§4/§7)
+8 = the document's own fiscal date: a nullable ``documents.fecha`` (the CFDI header
+    ``Fecha``, §8a/fiscal-document-fecha), which is what §11 M4's per-period workbook
+    selects a month by. A document with no date belongs to no period
 
 This project is in development and has no production database: a file written by a build
 before v7 has the old ``documents`` primary key, and ``CREATE TABLE IF NOT EXISTS`` will
 not change it. Such a file must be **deleted** before this build is used — there is no
 migration for it, no row copy and no refusal, by decision (a development reset, not a
-runtime behaviour).
+runtime behaviour). A file written before v8 is refused on open for the same reason in a
+different shape: its document rows carry no fiscal date, so its periods would read as empty
+rather than as unreadable (``_refuse_undated_documents``).
 """
 
 _CREATE_DOWNLOAD_JOBS = """
@@ -214,6 +219,7 @@ CREATE TABLE IF NOT EXISTS documents (
     emisor_rfc TEXT NOT NULL,
     receptor_rfc TEXT,
     source_hash TEXT NOT NULL,
+    fecha TEXT,
     first_seen_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
     last_run_id TEXT,
@@ -487,15 +493,24 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     # migrated (see ``SCHEMA_VERSION``). This version number exists so a file's age is
     # still recorded, and carries no statements.
     7: (),
+    # v8 adds ``documents.fecha`` — the CFDI's own header date, which §11 M4's workbook
+    # selects a period by. An additive column cannot be a statement this ladder carries
+    # (``CREATE TABLE IF NOT EXISTS`` cannot alter an existing table), so this step is
+    # empty and ``_ensure_document_fecha`` adds it, idempotently. **Rows written before
+    # v8 cannot be dated**, and nothing here can recover their month: such a file is
+    # refused on open (``_refuse_undated_documents``) rather than migrated, because
+    # migrating would advertise empty periods instead of an unreadable database.
+    8: (),
 }
 
 _DOCUMENT_COLUMNS = """
     uuid, contributor_rfc, perspective, tipo, version, moneda, emisor_rfc,
-    receptor_rfc, source_hash, first_seen_at, last_seen_at, last_run_id
+    receptor_rfc, source_hash, fecha, first_seen_at, last_seen_at, last_run_id
 """
 
 _INSERT_DOCUMENT = f"""
-INSERT INTO documents ({_DOCUMENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO documents ({_DOCUMENT_COLUMNS})
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _SELECT_DOCUMENT = f"""
@@ -747,6 +762,19 @@ def _ensure_run_link(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE download_jobs ADD COLUMN pipeline_run_id TEXT")
 
 
+def _ensure_document_fecha(conn: sqlite3.Connection) -> None:
+    """Add ``documents.fecha`` — the CFDI header date — to a database created before v8.
+
+    Additive and idempotent, the same shape as the run link: guarded by a column check and
+    skipped when the table is not there yet. The column is nullable because a document may state
+    no parsable ``Fecha``; rows written before v8 keep it NULL, which is why an *empty* old file
+    may be migrated and a *populated* one is refused (``_refuse_undated_documents``).
+    """
+    columns = _columns(conn, "documents")
+    if columns and "fecha" not in columns:
+        conn.execute("ALTER TABLE documents ADD COLUMN fecha TEXT")
+
+
 def _ensure_profile_postal_code(conn: sqlite3.Connection) -> None:
     """Add `contributor_profiles.codigo_postal` to a schema-2 database (M2-E).
 
@@ -822,10 +850,17 @@ def init_schema(conn: sqlite3.Connection) -> None:
     So the shape is checked *first* and the file is refused with a
     :data:`~sat_descarga_masiva.application.setup.SetupProblem.STALE_DATABASE`, whose fix is a
     reset (the file is development data; the evidence lives on disk beside it).
+
+    **A populated database from before v8 is refused for the same reason in a different shape.**
+    ``documents.fecha`` is what selects a document's period, and rows written before it existed
+    cannot be dated: migrating them would make every old month read as *empty* — a silently wrong
+    report instead of an unreadable file. An empty file of the same age migrates normally, since
+    there is no row to mis-date.
     """
     conn.row_factory = sqlite3.Row
     _refuse_legacy_documents(conn)
     version = _user_version(conn)
+    _refuse_undated_documents(conn, version)
     for step in range(version + 1, SCHEMA_VERSION + 1):
         for statement in _MIGRATIONS[step]:
             conn.execute(statement)
@@ -833,6 +868,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _ensure_profile_postal_code(conn)
     _ensure_entry_assumptions(conn)
     _ensure_line_resolved_account(conn)
+    _ensure_document_fecha(conn)
     if version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
@@ -849,6 +885,36 @@ def _refuse_legacy_documents(conn: sqlite3.Connection) -> None:
         " su UUID. Elimine el archivo de la base de datos (o use --reset) y vuelva a ejecutar.",
         problem=SetupProblem.STALE_DATABASE,
         detail="documents.contributor_rfc is missing: the file predates schema v7",
+    )
+
+
+def _refuse_undated_documents(conn: sqlite3.Connection, version: int) -> None:
+    """Refuse a populated database whose document rows cannot be dated (``SetupError``).
+
+    A file written before schema v8 has no ``documents.fecha``, and no code here can recover a
+    document's month from the row: the date is in the evidence, not in the projection. Adding
+    the column would succeed — and every old document would then claim no period, so §11 M4's
+    workbook would print an empty month as though there had been nothing to report. A wrong
+    answer is worse than a loud stop, so the file is refused: the database is disposable
+    development data and the evidence is on disk beside it, which makes the fix a reset.
+
+    An *empty* file of the same age is migrated normally: there is no row to mis-date.
+    """
+    if version >= SCHEMA_VERSION or not _table_exists(conn, "documents"):
+        return
+    if "fecha" in _columns(conn, "documents"):
+        return
+    if not int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]):
+        return
+    raise SetupError(
+        "esta base de datos es de una versión anterior: sus documentos no guardan la fecha de"
+        " su período, así que los reportes los verían fuera de todo mes. Elimine el archivo de"
+        " la base de datos y vuelva a ejecutar (la evidencia sigue en disco).",
+        problem=SetupProblem.STALE_DATABASE,
+        detail=(
+            "documents.fecha is missing and the file has document rows: cannot date them"
+            f" (schema {version} < {SCHEMA_VERSION})"
+        ),
     )
 
 
@@ -1178,6 +1244,7 @@ def _document_from_row(row: sqlite3.Row) -> DocumentRecord:
         emisor_rfc=Rfc(row["emisor_rfc"]),
         receptor_rfc=Rfc(row["receptor_rfc"]) if row["receptor_rfc"] is not None else None,
         source_hash=row["source_hash"],
+        fecha=date.fromisoformat(row["fecha"]) if row["fecha"] is not None else None,
         first_seen_at=_from_iso(row["first_seen_at"]),
         last_seen_at=_from_iso(row["last_seen_at"]),
         last_run_id=row["last_run_id"],
@@ -1361,6 +1428,7 @@ class SqliteDocumentRepository:
                     incoming.emisor_rfc.value,
                     incoming.receptor_rfc.value if incoming.receptor_rfc is not None else None,
                     incoming.source_hash,
+                    incoming.fecha.isoformat() if incoming.fecha is not None else None,
                     _iso(incoming.first_seen_at),
                     _iso(incoming.last_seen_at),
                     incoming.last_run_id,

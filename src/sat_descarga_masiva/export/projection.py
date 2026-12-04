@@ -46,6 +46,7 @@ from sat_descarga_masiva.export.validation import (
     posted_entries,
 )
 from sat_descarga_masiva.export.workbook import AccountingWorkbook, Row, Sheet
+from sat_descarga_masiva.fiscal.period import fiscal_month
 
 __all__ = ["PeriodReport", "project_period", "HEADERS"]
 
@@ -186,9 +187,17 @@ def project_period(  # noqa: PLR0913 (each argument is one fact the projection r
     ``review_flags`` is keyed by the subject id the ledger keys review state by — a UUID for a
     document, an ``entry_key`` for an entry — so the projection never queries a store and the
     caller decides how much review state to read.
+
+    ``documents`` is the client's **whole archive**, and it is deliberately not narrowed: it is
+    the *lookup* a report resolves references through (an entry's counterparty, the
+    entry-without-document join), and a counterparty may legitimately be a document of another
+    period. What the archive *listing* prints is period-scoped instead, by each document's own
+    ``fecha`` (§8a/fiscal-document-fecha): an April document is never printed in May's workbook,
+    and a document with no date belongs to no period at all.
     """
     ordered = _ordered(entries)
     index = {document.uuid.value: document for document in documents}
+    in_period = _documents_of(period, documents)
     findings = period_findings(period=period, entries=ordered, documents=documents)
     sheets = (
         _raw_sheet(ordered, index),
@@ -196,15 +205,34 @@ def project_period(  # noqa: PLR0913 (each argument is one fact the projection r
         _auxiliar_sheet("Auxiliar_Clientes", _CLIENT_ROLES, ordered, index),
         _auxiliar_sheet("Auxiliar_Proveedores", _VENDOR_ROLES, ordered, index),
         _iva_sheet(ordered),
-        _sin_asiento_sheet(ordered, documents),
-        _review_sheet(ordered, review_flags or {}),
-        _reconciliation_sheet(period, ordered, documents, findings),
+        _sin_asiento_sheet(ordered, in_period),
+        _review_sheet(
+            ordered,
+            review_flags or {},
+            period_documents=frozenset(document.uuid.value for document in in_period),
+        ),
+        _reconciliation_sheet(period, ordered, in_period, findings),
         _policy_sheet(ordered, mapping),
     )
     return PeriodReport(
         workbook=AccountingWorkbook(client_rfc=client_rfc.value, period=period, sheets=sheets),
         findings=findings,
     )
+
+
+def _documents_of(period: str, documents: Sequence[DocumentRecord]) -> tuple[DocumentRecord, ...]:
+    """The archive rows whose own fiscal month is this workbook's — the only ones it may list.
+
+    The period comes from the document's own header ``Fecha`` (§8a/fiscal-document-fecha), never
+    from when the row was written. A document whose source states no parsable date has no period,
+    so no workbook claims it.
+    """
+    return tuple(document for document in documents if _fiscal_period(document) == period)
+
+
+def _fiscal_period(document: DocumentRecord) -> str | None:
+    """The ``YYYY-MM`` a document belongs to, or ``None`` when it states no date."""
+    return None if document.fecha is None else fiscal_month(document.fecha)
 
 
 def _ordered(entries: Sequence[JournalEntryRecord]) -> tuple[JournalEntryRecord, ...]:
@@ -453,11 +481,15 @@ def _net(entries: Sequence[JournalEntryRecord], role: AccountRole) -> Decimal:
 def _sin_asiento_sheet(
     entries: Sequence[JournalEntryRecord], documents: Sequence[DocumentRecord]
 ) -> Sheet:
-    """The archive's documents the ledger holds no record for at all (§11 M4).
+    """The period's documents the ledger holds no record for at all (§11 M4).
 
-    Archive-wide on purpose: a CFDI that never became an accounting fact — out of scope, a
-    cancellation before posting, or a refusal — is exactly what this sheet is for, and it is
-    what a contador reconciles against their own list.
+    Period-scoped like the rest of the workbook: every row is a document whose own header states
+    this period's month — a CFDI that never became an accounting fact *in its own month*: out of
+    scope, a cancellation before posting, or a refusal. A document of another month is not the
+    reader's question here; it belongs to that month's workbook.
+
+    ``documents`` arrives already filtered by `_documents_of`; the ``booked`` set is this
+    period's entries, so a document booked in this month is a fact and not a catalog row.
     """
     booked = {entry.source_uuid.value for entry in entries}
     rows = tuple(
@@ -478,13 +510,21 @@ def _sin_asiento_sheet(
 
 
 def _review_sheet(
-    entries: Sequence[JournalEntryRecord], flags: Mapping[str, tuple[ReviewFlag, ...]]
+    entries: Sequence[JournalEntryRecord],
+    flags: Mapping[str, tuple[ReviewFlag, ...]],
+    *,
+    period_documents: frozenset[str],
 ) -> Sheet:
     """`Requiere_Revision`: what is not an accounting fact, and what carries an open flag.
 
     Two kinds of row, both audit facts: an entry whose state is not `POSTED`
     (§8/posting-state-vs-review-state: `PROPOSED` is a refusal, `SKIPPED` is out of scope), and
     each review flag the caller read for a subject, with the reason a human decides on.
+
+    The all-states rule crosses periods — a flag is opened whenever its cause is found — but the
+    *workbook* is one period, so a subject is printed only when it belongs to it: an entry of the
+    period's own ledger, or a document whose own `fecha` falls in the period. A flag on another
+    month's document is that month's business.
     """
     rows: list[Row] = [
         Row(
@@ -500,7 +540,10 @@ def _review_sheet(
         for entry in entries
         if entry.posting_state is not PostingState.POSTED
     ]
+    booked = {entry.entry_key for entry in entries}
     for subject, subject_flags in sorted(flags.items()):
+        if subject not in booked and subject not in period_documents:
+            continue
         for flag in subject_flags:
             rows.append(
                 Row(
@@ -539,6 +582,9 @@ def _reconciliation_sheet(
     The opening-balance identities of §8 are printed as `not_computed` with the reason, never
     as a zero: a report that showed ``0`` for a figure it never computed would be lying in the
     one row a reader is most likely to trust.
+
+    ``documents`` is the period's own archive — the rows whose header states this month — so the
+    document count is a fact about the workbook, not about every month the installation holds.
     """
     posted = posted_entries(entries)
     debe = sum((entry_total(entry, LineSide.DEBE) for entry in posted), ZERO)
@@ -547,7 +593,14 @@ def _reconciliation_sheet(
         Row(("asientos_posteados", Decimal(len(posted)), "ok", "POSTED entries of the period")),
         Row(("suma_debe", debe, "ok" if debe == haber else "unbalanced", "Debe of POSTED")),
         Row(("suma_haber", haber, "ok" if debe == haber else "unbalanced", "Haber of POSTED")),
-        Row(("documentos_archivo", Decimal(len(documents)), "ok", "the whole archive")),
+        Row(
+            (
+                "documentos_del_periodo",
+                Decimal(len(documents)),
+                "ok",
+                "documents whose own Fecha is in this period",
+            )
+        ),
         Row(
             (
                 "saldos_iniciales",
