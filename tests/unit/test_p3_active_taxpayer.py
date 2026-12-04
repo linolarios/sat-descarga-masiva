@@ -178,6 +178,23 @@ def test_an_installation_with_no_client_folder_selects_nobody(tmp_path: Path) ->
         provider.close()
 
 
+def test_verify_reports_on_the_active_taxpayer_and_never_on_the_demo(tmp_path: Path) -> None:
+    """``[V]``'s probes answer for the active taxpayer; with none, they answer for nobody.
+
+    The chart this build ships is the demo's, so a readiness screen that resolved it for the
+    demo RFC would report a passing check on behalf of a taxpayer nobody selected — the same
+    silent substitution the rest of this correction removes.
+    """
+    provider = _launch(tmp_path, _installation(tmp_path))
+    try:
+        checks = {check.check: check.ok for check in provider.query(ScreenName.VERIFY).checks}
+
+        assert checks["credentials"] is False
+        assert checks["mapping"] is False
+    finally:
+        provider.close()
+
+
 def test_the_only_client_is_selected_without_any_save(tmp_path: Path) -> None:
     root = _installation(tmp_path, CLIENT_A)
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
@@ -434,6 +451,30 @@ def test_without_a_taxpayer_nothing_is_sent_and_nothing_is_written(tmp_path: Pat
         assert gateway.submissions == 0
         assert provider.runs.for_client(Rfc(CLIENT_A)) == ()
         assert provider.runs.for_client(Rfc(CLIENT_B)) == ()
+    finally:
+        provider.close()
+
+
+def test_the_field_shows_the_saved_choice_and_never_a_stale_one(tmp_path: Path) -> None:
+    """``[C]`` reflects the selection it saved, and refuses to *look like* a lost one.
+
+    Before: the form shows the client that was saved. After its folder is deleted, the same
+    field reads as nothing chosen — not as the missing name, and not as another taxpayer the
+    installation happens to hold.
+    """
+    root = _installation(tmp_path, CLIENT_A, CLIENT_B, CLIENT_C)
+    settings = tmp_path / "configuracion.conf"
+    settings.write_text(f"cliente={CLIENT_A}\n", encoding="utf-8")
+    provider = _launch(tmp_path, root, settings_path=settings)
+    try:
+        fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
+        assert fields["cliente"].value == CLIENT_A
+
+        shutil.rmtree(root / CLIENT_A)
+
+        fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
+        assert (fields["cliente"].value, fields["cliente"].options) == ("", (CLIENT_B, CLIENT_C))
+        assert provider.query(ScreenName.DOWNLOAD).detail == "no_taxpayer"
     finally:
         provider.close()
 

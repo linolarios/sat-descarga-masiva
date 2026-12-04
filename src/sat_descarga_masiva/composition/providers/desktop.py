@@ -641,10 +641,18 @@ class SettingsStore:
 
         ``options`` is filled for ``cliente`` and empty everywhere else, so the page draws
         one dropdown and three text boxes without being told which is which by name.
+
+        A ``cliente`` no folder answers to is drawn as *nothing chosen*, not as a value: the
+        dropdown's first entry is the empty one, and a selection whose folder has since been
+        deleted must not sit in the form looking like a choice a person can act on.
+        ``values`` keeps saying what the file says; the form says what this installation can
+        actually do.
         """
         with self._lock:
             values = dict(self._values)
         choices = self._known()
+        if self.CLIENT_FIELD in values and choices and values[self.CLIENT_FIELD] not in choices:
+            values[self.CLIENT_FIELD] = ""
         return ConfigurationView(
             fields=tuple(
                 ConfigurationField(
@@ -1209,8 +1217,16 @@ class DesktopScreenProvider:
         return sha256_hex(assets.package.content) == assets.manifest.sha256
 
     def _mapping_resolves(self) -> bool:
-        """The chart this installation books with resolves every role a rule can name."""
-        mapping = self._mapping.mapping_for(Rfc(self._active() or self._rfc))
+        """The chart this installation books with resolves every role a rule can name.
+
+        Asked for the *active* taxpayer and for nobody else: the chart this build ships is the
+        demo's and refuses any other client, so with no taxpayer selected there is no chart to
+        report on — and a readiness screen must not answer for the demo RFC nobody chose.
+        """
+        active = self._active()
+        if active is None:
+            return False
+        mapping = self._mapping.mapping_for(Rfc(active))
         return mapping.unresolved(AccountRole) == ()
 
     def _fiscal_parses(self) -> bool:
@@ -1465,13 +1481,6 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     ``commit=False``, because ``SqliteUnitOfWork`` is the transaction boundary and their own
     COMMIT would end the unit early. The connection, and the one lock it shares with the
     History read, belong to the provider, which closes them in ``close()``.
-
-    ``data_root`` is the installation the screens act *for*: given one, ``cliente`` in the
-    settings is a choice among the client folders found there, and every screen resolves its
-    taxpayer from that selection on each request — so a save in ``[C]`` changes who the next
-    operation acts for, with no restart. Given ``None`` (a demo launch, a test, a session with
-    no installation named) there are no folders to resolve against and the provider keeps
-    ``rfc``, the session client it has always used.
 
     ``data_root`` is the installation the screens act *for*: given one, ``cliente`` in the
     settings is a choice among the client folders found there, and every screen resolves its
