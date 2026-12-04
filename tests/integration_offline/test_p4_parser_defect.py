@@ -21,6 +21,7 @@ No network, no credentials: the gateway is scripted, the evidence is a synthetic
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -30,6 +31,9 @@ import pytest
 
 from fixtures.package_builder import build_package_bytes
 from sat_descarga_masiva.application.ports.desktop_screens import (
+    HistoryRecord,
+    HistoryView,
+    OperationStatus,
     Period,
     ProcessView,
     ScreenAction,
@@ -139,5 +143,134 @@ def test_our_own_bug_fails_the_run_and_is_not_counted_as_a_document(
         assert "bug en _text" in stages[0]["message"]
 
         assert _documents(root) == 0, "the defect happened before anything was persisted"
+    finally:
+        provider.close()
+
+
+# --- a failed run writes nothing, and touches nothing it did not write -------------
+
+
+def _output_hashes(root: Path) -> dict[str, str]:
+    """Every file in ``output/`` by name and content hash — the period's reports, byte for byte."""
+    output = root / "output"
+    if not output.is_dir():
+        return {}
+    return {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(output.iterdir())
+        if path.is_file()
+    }
+
+
+def _history_record(provider: DesktopScreenProvider) -> HistoryRecord:
+    """The period's row on the History screen — the run as the application reports it (§7)."""
+    view = provider.query(ScreenName.HISTORY)
+    assert isinstance(view, HistoryView), view.detail
+    record = next((row for row in view.records if row.period == NOVEMBER), None)
+    assert record is not None, "the attempt is a recorded run, failed or not"
+    return record
+
+
+def test_a_fiscal_defect_leaves_the_previous_runs_reports_byte_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§7: a stage failure prevents later stages — including their *side effects* on disk.
+
+    The first run of the month is real: the fiscal stage parses the document, accounting keys an
+    entry and the export stage writes ``<RFC>_202611.xlsx``. Then our own mapping helper is made
+    to raise, and the month is run again. Nothing downstream may execute — so the workbook and
+    the period's DIOT (a file an earlier, obligated configuration could have left) must be the
+    *same bytes* afterwards, and History must name the fiscal stage as the failure.
+    """
+    from sat_descarga_masiva.infrastructure.fiscal import satcfdi_fiscal_parser as module
+
+    root = _installation(tmp_path)
+    output = root / "output"
+    output.mkdir(parents=True, exist_ok=True)
+    (output / f"{RFC}_DIOT_202611.txt").write_bytes(b"DIOT del intento anterior\n")
+
+    provider = _provider(tmp_path, root)
+    try:
+        _run(provider)
+        first = provider.progress.report
+        assert first is not None
+        assert first.status == "completed", "the control run is the one that wrote the reports"
+        before = _output_hashes(root)
+        assert set(before) == {f"{RFC}_202611.xlsx", f"{RFC}_DIOT_202611.txt"}
+
+        def boom(value: object | None) -> str | None:
+            raise ValueError("bug en _text")
+
+        monkeypatch.setattr(module, "_text", boom)
+        _run(provider)
+
+        row = _run_row(root)
+        assert row["status"] == "failed"
+        assert row["failed_stage"] == "fiscal"
+        stages = row["per_stage"]
+        assert isinstance(stages, list)
+        assert [stage["stage"] for stage in stages] == ["fiscal"], "export and DIOT did not run"
+
+        assert _output_hashes(root) == before, "a failed run rewrote the period's reports"
+
+        record = _history_record(provider)
+        assert record.outcome is OperationStatus.FAILED
+        assert record.detail == "fiscal"
+        assert record.documents == 0
+        workbook = next(export for export in record.exports if export.kind == "xlsx")
+        assert workbook.present is True, "the earlier attempt's file is still on disk"
+        assert workbook.generated_by_this_run is False, "and this run never claims it"
+    finally:
+        provider.close()
+
+
+def test_a_run_that_parses_nothing_leaves_the_periods_reports_untouched(tmp_path: Path) -> None:
+    """The other way a fiscal stage fails: nothing parsed, because the only evidence is refused.
+
+    §11 says a CFDI 3.3 is never a partial parse, so a taxpayer whose evidence is that file has
+    ``parsed=0`` and ``quarantined=1`` — §7's "nothing parsed" case, which is not a defect but is
+    still a fiscal failure. The month already has reports on disk (an earlier, obligated
+    configuration's workbook and DIOT); running it again must not regenerate, truncate or clear
+    them: export and DIOT do not execute at all.
+    """
+    root = tmp_path / "datos"
+    build_installation(root, RFC, evidence=False)
+    package = tmp_path / "evidencia.zip"
+    package.write_bytes(build_package_bytes(("cfdi_ingreso_3_3.xml",), fecha="2026-11-07T10:00:00"))
+    assert seed(root, RFC, package, period="2026-11") >= 1
+
+    output = root / "output"
+    output.mkdir(parents=True, exist_ok=True)
+    (output / f"{RFC}_202611.xlsx").write_bytes(b"libro del intento anterior\n")
+    (output / f"{RFC}_DIOT_202611.txt").write_bytes(b"DIOT del intento anterior\n")
+    before = _output_hashes(root)
+
+    provider = _provider(tmp_path, root)
+    try:
+        _run(provider)
+
+        row = _run_row(root)
+        assert row["status"] == "failed"
+        assert row["failed_stage"] == "fiscal"
+        stages = row["per_stage"]
+        assert isinstance(stages, list)
+        ran = [stage["stage"] for stage in stages]
+        assert ran == ["onboarding", "fiscal"], "export and DIOT did not run"
+        assert {"accounting", "export", "diot"}.isdisjoint(ran)
+        fiscal = stages[-1]
+        assert dict(fiscal["counts"])["parsed"] == 0
+        assert dict(fiscal["counts"])["quarantined"] == 1
+        assert "3.3" in (fiscal["message"] or ""), "the report says why nothing parsed"
+
+        assert _output_hashes(root) == before, "a failed run touched the period's reports"
+        assert _documents(root) == 0, "a quarantined artifact is not a document"
+
+        record = _history_record(provider)
+        assert record.outcome is OperationStatus.FAILED
+        assert record.detail == "fiscal", "History names the stage that failed"
+        assert record.documents == 0
+        assert all(export.generated_by_this_run is False for export in record.exports)
+        assert {export.kind for export in record.exports} == {"xlsx", "diot"}
+        assert all(export.present is True for export in record.exports)
     finally:
         provider.close()

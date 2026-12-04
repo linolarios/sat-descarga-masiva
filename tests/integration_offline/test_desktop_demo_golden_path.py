@@ -23,12 +23,17 @@ why ``postings`` is 1 and ``refused`` is 0.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from pathlib import Path
 
 import pytest
+from openpyxl import load_workbook  # type: ignore[import-untyped]
 
+from fixtures.package_builder import build_package_bytes, package_members
 from sat_descarga_masiva.application.ports.desktop_screens import (
+    HistoryView,
+    OperationStatus,
     Period,
     ScreenAction,
     ScreenName,
@@ -38,6 +43,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
     DesktopScreenProvider,
     build_screen_provider,
 )
+from sat_descarga_masiva.composition.seed_evidence import seed
 from sat_descarga_masiva.contabilidad.journal import PostingState
 from sat_descarga_masiva.domain.model.value_objects import Rfc, Uuid
 from support.installation import build_installation
@@ -138,3 +144,136 @@ def test_the_run_left_the_documents_the_extraction_derived(tmp_path: Path) -> No
     assert len(entries) == 1
     assert entries[0].posting_state is PostingState.PROPOSED
     assert entries[0].mapping_version == "demo-1"
+
+
+# --- a partial run: two documents parsed, one refused ------------------------------
+
+
+#: The two documents November can date, and the one the fiscal stage refuses (§11: 3.3).
+FIRST = "9F3C2C4E-1B7A-4E4F-9A11-0A1B2C3D4E5F"
+SECOND = "8E2B1B3D-0A69-4D3E-8911-9F0A1B2C3D4E"
+#: The name the extractor gives the refused member: a package names an artifact after its TFD
+#: UUID, so the fiscal stage's note and the file on disk carry the same identifier.
+REFUSED = Path(package_members(("cfdi_ingreso_3_3.xml",))[0].name).stem
+
+
+def _seed(root: Path, tmp_path: Path, fixture: str, *, fecha: str, uuid: str | None) -> None:
+    """Store and extract one member as its own package — the layout a download leaves (§6)."""
+    name = fixture if uuid is None else uuid[:8]
+    package = tmp_path / f"evidencia-{name}.zip"
+    package.write_bytes(build_package_bytes((fixture,), fecha=fecha, uuid=uuid))
+    assert seed(root, demo_assets.DEMO_RFC, package, period="2026-11") >= 1
+
+
+def _table_values(root: Path, sql: str) -> set[str]:
+    with sqlite3.connect(root / "sat-descarga.sqlite3") as conn:
+        return {row[0] for row in conn.execute(sql)}
+
+
+def _workbook_cells(path: Path) -> set[str]:
+    """Every non-empty cell of every sheet, as text: what the report *prints*, nothing else."""
+    book = load_workbook(path)
+    try:
+        return {
+            str(cell.value)
+            for sheet in book.worksheets
+            for row in sheet.iter_rows()
+            for cell in row
+            if cell.value is not None
+        }
+    finally:
+        book.close()
+
+
+def test_a_package_with_one_refused_document_completes_and_reports_the_refusal(
+    tmp_path: Path,
+) -> None:
+    """§7's rule for a *partial* batch: `FAILED` means nothing parsed, and here two did.
+
+    The month holds two CFDI 4.0 the fiscal stage parses and one CFDI 3.3 it refuses (§11: an
+    unsupported version is never a partial parse, so it is quarantined rather than projected).
+    The run completes, the two valid documents reach the ledger and the workbook, and the refused
+    one reaches neither — it stays in the archive, named by the fiscal stage's own note, with no
+    document row and no review fact (today's honest behaviour; see
+    ``test_p4_undated_document.py`` for why a persisted flag would need a subject kind this
+    application does not have).
+
+    History reports the completed run and its parsed-document count. The *quarantine* count is
+    not a History field: it lives in the run's persisted stage report, which is what the panel
+    reads for counts — asserted here from the run row's own fiscal report.
+
+    The DIOT is checked at its only input, the ledger: the demo constancia establishes no DIOT
+    obligation, so the stage drafts, refuses the file and reports ``not_obligated`` — the refused
+    document is excluded because no entry and no document row exist for it, not because the
+    obligation hid it (``test_p4_undated_document.py`` drives the obligated case).
+    """
+    root = build_installation(tmp_path / "datos", demo_assets.DEMO_RFC, evidence=False)
+    _seed(root, tmp_path, "cfdi_tfd_4_0.xml", fecha="2026-11-05T10:00:00", uuid=FIRST)
+    _seed(root, tmp_path, "cfdi_tfd_4_0.xml", fecha="2026-11-06T10:00:00", uuid=SECOND)
+    _seed(root, tmp_path, "cfdi_ingreso_3_3.xml", fecha="2026-11-07T10:00:00", uuid=None)
+
+    provider = build_screen_provider(workdir=tmp_path / "work" / "source", data_root=root)
+    assert isinstance(provider, DesktopScreenProvider)
+    try:
+        started = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
+        assert started.accepted is True
+        _settle(provider)
+
+        report = provider.progress.report
+        assert report is not None
+        assert report.status == "completed", "two documents parsed: this is not a failed run"
+        assert report.failed_stage is None
+        assert report.documents == 2
+
+        counts = {stage.stage: dict(stage.counts) for stage in report.stages}
+        assert counts["fiscal"] == {
+            "parsed": 2,
+            "quarantined": 1,
+            "failed": 0,
+            "conflicted": 0,
+            "out_of_period": 0,
+            "undated": 0,
+        }
+        assert {"accounting", "export", "diot"}.issubset(counts), "the run went all the way"
+
+        # The two valid documents are real facts: a projection row and a keyed entry each.
+        for uuid in (FIRST, SECOND):
+            record = provider.documents.get(Rfc(demo_assets.DEMO_RFC), Uuid(uuid))
+            assert record is not None, uuid
+            assert provider.journal.for_source(Rfc(demo_assets.DEMO_RFC), Uuid(uuid))
+        assert _table_values(root, "SELECT uuid FROM documents") == {FIRST, SECOND}
+        assert _table_values(root, "SELECT source_uuid FROM journal_entries") == {FIRST, SECOND}
+
+        # The refused one is retained as evidence, named by the note, and nothing else.
+        extracted = root / demo_assets.DEMO_RFC / "source" / "extracted"
+        assert sorted(extracted.rglob(f"{REFUSED}.xml")), "the refused artifact was dropped"
+        fiscal_note = next(stage.message for stage in report.stages if stage.stage == "fiscal")
+        assert REFUSED in (fiscal_note or ""), "the note says which artifact it was"
+        assert "3.3" in (fiscal_note or ""), "and why it was refused"
+        assert not any(
+            REFUSED in subject
+            for subject in _table_values(root, "SELECT subject_id FROM review_flags")
+        ), "a persisted review fact would need a subject kind this application does not have"
+
+        # Excel: both valid documents are printed, the refused artifact is not.
+        cells = _workbook_cells(root / "output" / f"{demo_assets.DEMO_RFC}_202611.xlsx")
+        assert {FIRST, SECOND} <= cells
+        assert not any(REFUSED in cell for cell in cells)
+
+        # History: one completed run for the month, naming the taxpayer and its two documents.
+        history = provider.query(ScreenName.HISTORY)
+        assert isinstance(history, HistoryView)
+        record = next(row for row in history.records if row.period == PERIOD)
+        assert record.outcome is OperationStatus.COMPLETED
+        assert record.detail is None, "no stage failed, so none is named"
+        assert record.documents == 2
+        assert record.client_rfc == demo_assets.DEMO_RFC
+        # History lists what exists: the workbook this run wrote. §9's draft was refused for
+        # lack of a stated obligation, and a refusal writes no file, so there is none to list.
+        assert {export.kind for export in record.exports} == {"xlsx"}
+        assert next(iter(record.exports)).generated_by_this_run is True
+        assert counts["diot"]["files"] == 0
+        diot_message = next(stage.message for stage in report.stages if stage.stage == "diot")
+        assert diot_message in {"not_obligated", "obligation_undetermined"}
+    finally:
+        provider.close()

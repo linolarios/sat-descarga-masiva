@@ -77,6 +77,18 @@ def _orphan_leg(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Every table's row count — what inspection must not change, whatever it finds."""
+    tables = [
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        if not row[0].startswith("sqlite_")
+    ]
+    return {
+        table: int(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]) for table in tables
+    }
+
+
 # --- the three classes ------------------------------------------------------
 
 
@@ -90,6 +102,14 @@ def test_a_document_citing_a_missing_run_is_historical_and_not_broken(tmp_path: 
         assert "documents.last_run_id" in _classes(report)[ReferenceClass.HISTORICAL]
         assert report.clean is True, "a missing run row does not make the document invalid"
         assert report.broken == ()
+
+        # Recognised as legitimate *and left alone*: the document is the evidence that run
+        # produced, and inspection is a read (``inspect_database`` never wrote).
+        kept = conn.execute(
+            "SELECT contributor_rfc, last_run_id FROM documents WHERE uuid = 'u-1'"
+        ).fetchone()
+        assert kept is not None, "inspection deleted the row it had just called legitimate"
+        assert tuple(kept) == (RFC, "process-2026-11")
     finally:
         conn.close()
 
@@ -144,6 +164,45 @@ def test_a_clean_database_reports_nothing(tmp_path: Path) -> None:
         assert report.findings == ()
         assert report.clean is True
         assert report_lines(report) == ("inspect: no dangling references",)
+    finally:
+        conn.close()
+
+
+def test_inspecting_a_clean_database_removes_no_rows(tmp_path: Path) -> None:
+    """A sound file classifies as sound — and inspection is a read, so nothing may vanish."""
+    conn = _database(tmp_path)
+    try:
+        _document(conn, "u-1", run_id=None)
+        before = _counts(conn)
+
+        report = inspect_database(conn, known_taxpayers=(RFC,))
+
+        assert report.clean is True
+        assert before["documents"] == 1, "the fixture really has a row to lose"
+        assert _counts(conn) == before
+    finally:
+        conn.close()
+
+
+def test_inspecting_a_broken_database_removes_no_rows_either(tmp_path: Path) -> None:
+    """Broken is a *diagnosis*, not a licence to delete: the honest record of an edited file is
+    the file itself, and a repository that "repaired" it would erase the only evidence of what
+    happened (§4; §8: a fact is written once and never erased)."""
+    conn = _database(tmp_path)
+    try:
+        _document(conn, "u-1", run_id=None)
+        _orphan_leg(conn)
+        before = _counts(conn)
+
+        report = inspect_database(conn, known_taxpayers=(RFC,))
+
+        assert report.clean is False
+        assert "journal_lines.entry_key" in _classes(report)[ReferenceClass.BROKEN]
+        assert _counts(conn) == before
+        kept = conn.execute(
+            "SELECT entry_key FROM journal_lines WHERE entry_key = 'orphan'"
+        ).fetchone()
+        assert kept is not None and tuple(kept) == ("orphan",)
     finally:
         conn.close()
 

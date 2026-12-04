@@ -18,9 +18,12 @@ and this module pins both on the real adapters:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from pathlib import Path
+
+from openpyxl import load_workbook  # type: ignore[import-untyped]
 
 from fixtures.package_builder import build_package_bytes
 from sat_descarga_masiva.application.ports.desktop_screens import (
@@ -29,11 +32,21 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     ScreenAction,
     ScreenName,
 )
+from sat_descarga_masiva.application.use_cases.export_period import ExecuteExportUseCase
+from sat_descarga_masiva.application.use_cases.generate_diot import GenerateDiotUseCase
 from sat_descarga_masiva.composition.providers.desktop import (
     DesktopScreenProvider,
     build_screen_provider,
 )
 from sat_descarga_masiva.composition.seed_evidence import seed
+from sat_descarga_masiva.diot.obligation import DiotObligation
+from sat_descarga_masiva.diot.profiles.diot_2025 import DIOT_2025
+from sat_descarga_masiva.domain.model.value_objects import Rfc
+from sat_descarga_masiva.infrastructure.client_layout import client_paths
+from sat_descarga_masiva.infrastructure.export.xlsx_workbook import OpenpyxlWorkbookWriter
+from sat_descarga_masiva.infrastructure.mapping.yaml_mapping import YamlMappingProvider
+from sat_descarga_masiva.infrastructure.output.filesystem_output import FilesystemOutputSink
+from sat_descarga_masiva.infrastructure.persistence.sqlite import SqliteLedgerQuery, open_database
 from support.installation import build_installation
 
 RFC = "AAA010101AAA"
@@ -124,3 +137,133 @@ def test_an_undatable_cfdi_is_counted_failed_and_never_posted(tmp_path: Path) ->
         assert counts["refused"] == 0
     finally:
         provider.close()
+
+
+# --- available for review, absent from every report --------------------------------
+
+
+def _review_flag_subjects(root: Path) -> set[str]:
+    with sqlite3.connect(root / "sat-descarga.sqlite3") as conn:
+        return {row[0] for row in conn.execute("SELECT subject_id FROM review_flags")}
+
+
+def _extracted_artifacts(root: Path, uuid: str) -> list[Path]:
+    """Every extracted file the archive holds for ``uuid`` — the evidence, as a person sees it."""
+    extracted = client_paths(root, RFC).source / "extracted"
+    return sorted(extracted.rglob(f"{uuid}.xml")) if extracted.is_dir() else []
+
+
+def _workbook_cells(path: Path) -> set[str]:
+    """Every non-empty cell of every sheet, as text: what the report *prints*, nothing else."""
+    book = load_workbook(path)
+    try:
+        return {
+            str(cell.value)
+            for sheet in book.worksheets
+            for row in sheet.iter_rows()
+            for cell in row
+            if cell.value is not None
+        }
+    finally:
+        book.close()
+
+
+def test_an_undated_cfdi_stays_available_for_review_and_reaches_no_report(tmp_path: Path) -> None:
+    """The requirement, stated as the three things a person can check (§8a, §11 M4, §9).
+
+    * **Available for review.** An undatable CFDI is *evidence*, so the run must not swallow it:
+      its bytes stay in the archive under ``source/extracted/<tipo>/<uuid>.xml`` and the fiscal
+      stage's own message names that artifact and the reason (§7: the count travels with a
+      note, never a bare number).
+
+    * **…and nothing more, today.** This is today's honest behaviour, asserted so that a future
+      change is a conscious one: there is no ``documents`` row, no ``review_flags`` row and no
+      journal fact for it. A persisted review fact would need a subject this application does
+      not have — `ReviewSubjectKind` is ``DOCUMENT`` (keyed on a TFD UUID) or ``JOURNAL_ENTRY``
+      (keyed on a fingerprint), and an artifact whose date cannot be read yields neither. If
+      per-artifact flagging is ever added, this test fails on purpose.
+
+    * **Excluded from the period's reports.** The dated document is in the workbook the run
+      wrote, and the undated one is in no sheet — of *any* period's workbook, nor in a DIOT
+      draft built from the same ledger. Both reports are produced by the real use cases over
+      the run's own SQLite ledger, so the exclusion is the projection's, not this test's.
+
+    The DIOT half is checked where §9 actually reads: the ledger. Its draft is POSTED-only, and
+    this fixture's sello does not verify (so the dated document is PROPOSED and no row is
+    expected for *any* vendor) — what proves the undated document cannot be declared is that it
+    holds no entry and no document row for the draft to find.
+    """
+    root = tmp_path / "datos"
+    build_installation(root, RFC, evidence=False)
+    _seed(root, uuid=DATED, fecha="2026-11-05T10:00:00")
+    _seed(root, uuid=UNDATABLE, fecha="2026-13-45T99:99:99")
+
+    provider = _provider(tmp_path, root)
+    try:
+        _run(provider)
+    finally:
+        provider.close()
+
+    # 1. The evidence is retained, and the stage message names it and its reason.
+    assert _extracted_artifacts(root, UNDATABLE), "the artifact was dropped instead of kept"
+    with sqlite3.connect(root / "sat-descarga.sqlite3") as conn:
+        row = conn.execute(
+            "SELECT per_stage_json FROM pipeline_runs WHERE run_id = ?",
+            ("process-AAA010101AAA-2026-11",),
+        ).fetchone()
+    assert row is not None
+    fiscal_note = next(stage for stage in json.loads(row[0]) if stage["stage"] == "fiscal")
+    assert UNDATABLE in (fiscal_note["message"] or ""), "the note points at the artifact"
+    assert "not readable" in (fiscal_note["message"] or "")
+
+    # 2. Today's honest absence: no projection, no review fact, no accounting fact.
+    assert UNDATABLE not in _document_uuids(root)
+    assert UNDATABLE not in _journal_source_uuids(root)
+    assert UNDATABLE not in _review_flag_subjects(root), (
+        "a persisted review fact for an undatable artifact would need a subject kind this "
+        "application does not have: see ReviewSubjectKind"
+    )
+    assert DATED in _document_uuids(root), "the dated document is the control"
+
+    # 3a. The workbook the run itself wrote for November names the dated document and not it.
+    november = _workbook_cells(root / "output" / f"{RFC}_202611.xlsx")
+    assert any(DATED in cell for cell in november), "the control document is in the report"
+    assert not any(UNDATABLE in cell for cell in november)
+
+    # 3b. No *other* period's workbook can name it either: the same real use case, over the
+    #     same ledger, for the neighbouring month.
+    connection = open_database(root / "sat-descarga.sqlite3")
+    try:
+        ledger = SqliteLedgerQuery(connection)
+        elsewhere = tmp_path / "otros"
+        december = ExecuteExportUseCase(
+            ledger=ledger,
+            mapping=YamlMappingProvider(root / "mappings"),
+            writer=OpenpyxlWorkbookWriter(),
+            sink=FilesystemOutputSink(elsewhere),
+        ).execute(client_rfc=Rfc(RFC), period="2026-12")
+        assert december.written_as == f"{RFC}_202612.xlsx"
+        december_cells = _workbook_cells(elsewhere / f"{RFC}_202612.xlsx")
+        assert not any(UNDATABLE in cell for cell in december_cells)
+        # `Catalogo_Sin_Asiento` is archive-wide *by design*: it lists every document the ledger
+        # holds no entry for. So December's workbook does print the control document — and still
+        # cannot print the undated one, because it never became a document row to be listed.
+        assert any(DATED in cell for cell in december_cells)
+
+        # 3c. §9's only input is the ledger: no entry, no document row. An obligated client, so
+        #     an empty draft is not the obligation's doing — there is nothing to declare.
+        uuids = {document.uuid.value for document in ledger.documents_for(Rfc(RFC))}
+        assert UNDATABLE not in uuids
+        assert DATED in uuids
+        diot = GenerateDiotUseCase(
+            ledger=ledger,
+            profile=DIOT_2025,
+            obligation=lambda _client: DiotObligation.OBLIGATED,
+        )
+        for period in ("2026-11", "2026-12"):
+            draft = diot.execute(client_rfc=Rfc(RFC), period=period)
+            assert draft.obligation is DiotObligation.OBLIGATED
+            assert not any(UNDATABLE in row.vendor_rfc for row in draft.projection.rows)
+            assert draft.projection.rows == (), "no POSTED receipt exists, so no row is due"
+    finally:
+        connection.close()
