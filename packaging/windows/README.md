@@ -114,6 +114,23 @@ abrir sin configuración para comprobar el estado de bienvenida. Habla con la ap
 Chrome DevTools Protocol sobre el puerto de depuración que WebView2 honra en
 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
 
+Las **dos** formas de salir se prueban, porque son dos y una persona usa las dos: la primera
+ventana se va con la tecla **Salir** (`S`) —bridge `exit` → página `shutdown` → host
+`window.destroy()`, el camino de la propia aplicación— y la que sigue a la actualización se va con
+la **X** de la barra de título, que es `WM_CLOSE` dirigido al **formulario** de la aplicación. Ese
+detalle importa: un proceso WinForms tiene además ventanas de infraestructura de nivel superior
+(`WindowsFormsParkingWindow` y compañía), y un mensaje enviado a una de ellas se ignora en
+silencio, lo que parece «la aplicación no responde a la X» cuando en realidad es «la prueba cerró
+la ventana equivocada». Por eso la ventana se elige por su título (`SAT-CFDI CONTABILIDAD`) y, si
+no aparece, el fallo lista todas las ventanas del proceso con su clase y su título.
+
+`quit_paths_check.py` comprueba esa selección y las dos ramas en cualquier máquina, con Win32 y
+CDP falsos (la ventana señuelo va primero, igual que en la realidad):
+
+```powershell
+python packaging\windows\quit_paths_check.py
+```
+
 ```powershell
 python -m pip install -r packaging\windows\requirements-ci.txt
 python packaging\windows\smoke_test.py `

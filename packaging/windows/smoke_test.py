@@ -17,8 +17,13 @@ Qué prueba, en orden, y por qué cada paso importa:
 3. **Un flujo representativo**: la tecla ``[V]`` abre la pantalla de verificación, que corre
    siete sondas locales a través del bridge y del proveedor reales. Se comprueba que la
    pantalla se abre con contenido, y que ``Escape`` la cierra.
-4. **Cierre limpio**: ``WM_CLOSE`` a la ventana, que es la ruta que una persona usa al cerrar;
-   el proceso debe terminar con código 0.
+4. **Cierre limpio, por las dos puertas**: la primera ventana se va con la tecla **Salir**
+   (``S``), que es el camino de la propia aplicación —el bridge contesta ``exit``, la página
+   llama ``shutdown`` y el host destruye la ventana—; la ventana que sigue a la actualización se
+   va con la **X** de la barra de título, que es ``WM_CLOSE`` dirigido al formulario de la
+   aplicación (no a cualquier ventana de nivel superior del proceso: WinForms también tiene las
+   suyas, y mensajear una de esas no cierra nada). El proceso debe terminar con código 0 en
+   ambas.
 5. **Actualización**: se vuelve a ejecutar el instalador encima y se comprueba que la
    configuración y la base de datos del contribuyente siguen intactas, y que la aplicación
    vuelve a abrir con los mismos datos.
@@ -30,6 +35,7 @@ clic en un diálogo del sistema) y la descarga real contra el SAT (necesita una 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -50,6 +56,10 @@ import websocket  # websocket-client: herramienta de CI, no dependencia de la ap
 
 APP_EXE = "SAT-Descarga-Masiva.exe"
 APP_DIR_NAME = "SAT-CFDI Contabilidad"
+#: The form's caption, as `desktop/host.py` sets it. The smoke test does not import the package
+#: (it drives the installed application), so the title is repeated here: it is the only way to
+#: tell the application's own window from the helper windows its process also owns.
+WINDOW_TITLE = "SAT-CFDI CONTABILIDAD"
 RFC = "AAA010101AAA"
 WM_CLOSE = 0x0010
 
@@ -61,8 +71,20 @@ class SmokeFailure(RuntimeError):
 # --- Windows: procesos y ventanas -------------------------------------------
 
 
-def _windows_of(pid: int) -> list[int]:
-    """Every top-level window owned by ``pid``."""
+def _window_text(hwnd: int) -> str:
+    buffer = ctypes.create_unicode_buffer(512)
+    ctypes.windll.user32.GetWindowTextW(hwnd, buffer, len(buffer))
+    return buffer.value
+
+
+def _window_class(hwnd: int) -> str:
+    buffer = ctypes.create_unicode_buffer(256)
+    ctypes.windll.user32.GetClassNameW(hwnd, buffer, len(buffer))
+    return buffer.value
+
+
+def _windows_of(pid: int, *, visible_only: bool = True) -> list[int]:
+    """Every top-level window owned by ``pid``, in Z-order."""
     user32 = ctypes.windll.user32
     found: list[int] = []
 
@@ -70,7 +92,7 @@ def _windows_of(pid: int) -> list[int]:
     def callback(hwnd: int, _param: int) -> bool:
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value == pid and user32.IsWindowVisible(hwnd):
+        if owner.value == pid and (not visible_only or user32.IsWindowVisible(hwnd)):
             found.append(hwnd)
         return True
 
@@ -78,16 +100,35 @@ def _windows_of(pid: int) -> list[int]:
     return found
 
 
+def _window_inventory(pid: int) -> str:
+    """Every top-level window with its class and title, so a wrong guess names itself."""
+    described = [
+        f"{_window_class(hwnd)!r} title={_window_text(hwnd)!r} "
+        f"visible={bool(ctypes.windll.user32.IsWindowVisible(hwnd))}"
+        for hwnd in _windows_of(pid, visible_only=False)
+    ]
+    return "; ".join(described) or "(no top-level windows at all)"
+
+
 def close_window(pid: int, timeout: float = 60.0) -> None:
-    """Ask the window to close the way a person does: WM_CLOSE, not a kill."""
+    """Ask the application's own window to close, the way the title-bar X does.
+
+    ``WM_CLOSE`` and not a kill, to the form and not to whatever came first: a WinForms process
+    owns infrastructure top-level windows too (parking windows, WebView2 helpers), and a message
+    posted to one of those is ignored — which is indistinguishable from "the app ignores X",
+    while it is only "the test closed the wrong window".
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
-        windows = _windows_of(pid)
-        if windows:
-            ctypes.windll.user32.PostMessageW(windows[0], WM_CLOSE, 0, 0)
-            return
+        for hwnd in _windows_of(pid):
+            if _window_text(hwnd) == WINDOW_TITLE:
+                ctypes.windll.user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                return
         time.sleep(0.5)
-    raise SmokeFailure("the application never created a visible window")
+    raise SmokeFailure(
+        f"no visible window titled {WINDOW_TITLE!r} to close; top-level windows: "
+        f"{_window_inventory(pid)}"
+    )
 
 
 # --- Chrome DevTools Protocol ------------------------------------------------
@@ -252,61 +293,91 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_app(app: Path, *, data_root: Path, appdata: Path, expect_selected: bool) -> dict[str, Any]:
-    """Launch, prove the window works, use one screen, close cleanly. Returns what it saw."""
+def _press(devtools: DevTools, key: str) -> None:
+    """Dispatch one keydown, the way the page listens for it."""
+    devtools.eval(
+        "document.dispatchEvent(new KeyboardEvent('keydown',{key:"
+        + json.dumps(key)
+        + ",bubbles:true}))"
+    )
+
+
+def _observe_surface(devtools: DevTools, *, expect_selected: bool) -> dict[str, Any]:
+    """Read what the window says about itself, then open one screen and close it.
+
+    Everything here goes through the same bridge and the same frontend a person uses; nothing is
+    read from the package.
+    """
+    observed: dict[str, Any] = {}
+    observed["bridge"] = devtools.wait_for(
+        "document.documentElement.dataset.satBridge", timeout=120
+    )
+    if observed["bridge"] != "ready":
+        raise SmokeFailure(f"the bridge never became ready: {observed['bridge']!r}")
+    observed["taxpayer"] = devtools.eval("document.documentElement.dataset.satTaxpayer")
+    observed["client"] = devtools.eval("document.querySelector('.client-value').textContent")
+    observed["credential"] = devtools.eval("document.documentElement.dataset.satCredential")
+    observed["status"] = devtools.eval("document.querySelector('.status-label').textContent")
+    observed["title"] = devtools.eval("document.title")
+    if expect_selected:
+        if observed["taxpayer"] != "selected":
+            raise SmokeFailure(f"no taxpayer was selected: {observed}")
+        if RFC not in (observed["client"] or ""):
+            raise SmokeFailure(f"the header does not name the client: {observed}")
+    # One representative flow: [V] runs the seven local probes through the bridge.
+    _press(devtools, "V")
+    devtools.wait_for("document.querySelector('#screen').getAttribute('data-screen') === 'verify'")
+    observed["panel"] = devtools.eval("document.querySelector('#screen').textContent")
+    if "CREDENCIALES" not in (observed["panel"] or ""):
+        raise SmokeFailure("the verification screen opened without its probes")
+    _press(devtools, "Escape")
+    devtools.wait_for("document.querySelector('#screen').getAttribute('aria-hidden') === 'true'")
+    return observed
+
+
+def run_app(
+    app: Path,
+    *,
+    data_root: Path,
+    appdata: Path,
+    expect_selected: bool,
+    quit_via: str = "key",
+) -> dict[str, Any]:
+    """Launch, prove the window works, use one screen, quit the way a person would.
+
+    ``quit_via="key"`` presses the Salir key (``S``), which is the application's own path:
+    bridge answers ``exit`` → page calls ``shutdown`` → host ``window.destroy()``.
+    ``quit_via="close"`` posts ``WM_CLOSE`` to the application's window, which is what the
+    title-bar **X** sends. Both must end in a clean exit, so both are exercised.
+    """
     port = _free_port()
     env = dict(os.environ)
     env["APPDATA"] = str(appdata)
     env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={port}"
     process = subprocess.Popen([str(app)], env=env, cwd=str(app.parent))
-    observed: dict[str, Any] = {}
+    observed: dict[str, Any] = {"quit": quit_via}
     try:
         devtools = DevTools(_target(port)["webSocketDebuggerUrl"])
         try:
-            observed["bridge"] = devtools.wait_for(
-                "document.documentElement.dataset.satBridge", timeout=120
-            )
-            if observed["bridge"] != "ready":
-                raise SmokeFailure(f"the bridge never became ready: {observed['bridge']!r}")
-            observed["taxpayer"] = devtools.eval("document.documentElement.dataset.satTaxpayer")
-            observed["client"] = devtools.eval(
-                "document.querySelector('.client-value').textContent"
-            )
-            observed["credential"] = devtools.eval("document.documentElement.dataset.satCredential")
-            observed["status"] = devtools.eval(
-                "document.querySelector('.status-label').textContent"
-            )
-            observed["title"] = devtools.eval("document.title")
-            if expect_selected:
-                if observed["taxpayer"] != "selected":
-                    raise SmokeFailure(f"no taxpayer was selected: {observed}")
-                if RFC not in (observed["client"] or ""):
-                    raise SmokeFailure(f"the header does not name the client: {observed}")
-            # One representative flow: [V] runs the seven local probes through the bridge.
-            devtools.eval(
-                "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'V', bubbles: true}))"
-            )
-            devtools.wait_for(
-                "document.querySelector('#screen').getAttribute('data-screen') === 'verify'"
-            )
-            observed["panel"] = devtools.eval("document.querySelector('#screen').textContent")
-            if "CREDENCIALES" not in (observed["panel"] or ""):
-                raise SmokeFailure("the verification screen opened without its probes")
-            devtools.eval(
-                "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))"
-            )
-            devtools.wait_for(
-                "document.querySelector('#screen').getAttribute('aria-hidden') === 'true'"
-            )
+            observed.update(_observe_surface(devtools, expect_selected=expect_selected))
+            if quit_via == "key":
+                # Quit the real way: Salir (S) → bridge `exit` → page `shutdown` →
+                # host `window.destroy()`. Fire-and-forget: destroying the window drops the CDP
+                # socket mid-eval, which is the success signal here, not an error.
+                with contextlib.suppress(SmokeFailure):
+                    _press(devtools, "S")
         finally:
             devtools.close()
-        close_window(process.pid)
+        if quit_via == "close":
+            # The X button, after the socket is released so a dying page cannot be evaluated.
+            close_window(process.pid)
     finally:
         try:
             code = process.wait(timeout=90)
         except subprocess.TimeoutExpired:
             process.kill()
-            raise SmokeFailure("the application did not exit after being asked to close") from None
+            how = "the Salir key (S)" if quit_via == "key" else "the title-bar X (WM_CLOSE)"
+            raise SmokeFailure(f"the application did not exit after {how}") from None
     if code != 0:
         raise SmokeFailure(f"the application exited with {code}, not 0")
     observed["exit"] = code
@@ -344,7 +415,7 @@ def main() -> int:
     config = seed(appdata, data_root)
     before = digest(config)
 
-    print("primer arranque ...")
+    print("primer arranque, saliendo con la tecla Salir (S) ...")
     first = run_app(app, data_root=data_root, appdata=appdata, expect_selected=True)
     print(f"  encabezado: {first['client']} | FIEL: {first['credential']} | {first['status']}")
 
@@ -359,8 +430,10 @@ def main() -> int:
     if not database.is_file():
         raise SmokeFailure("the upgrade removed the client database")
 
-    print("arranque después de la actualización ...")
-    second = run_app(app, data_root=data_root, appdata=appdata, expect_selected=True)
+    print("arranque después de la actualización, cerrando con la X del título ...")
+    second = run_app(
+        app, data_root=data_root, appdata=appdata, expect_selected=True, quit_via="close"
+    )
     if second["client"] != first["client"]:
         raise SmokeFailure("the upgrade changed which client the window reports")
 
@@ -376,8 +449,8 @@ def main() -> int:
         )
 
     print(
-        "OK: instalación, ventana, bridge, pantalla de verificación, cierre limpio, "
-        "actualización y primer arranque guiado"
+        "OK: instalación, ventana, bridge, pantalla de verificación, salida por Salir (S), "
+        "salida por la X del título, actualización y primer arranque guiado"
     )
     shutil.rmtree(scratch, ignore_errors=True)
     return 0
