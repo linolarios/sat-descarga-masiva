@@ -33,14 +33,44 @@ from sat_descarga_masiva.composition.providers.desktop import (
     SourceWorkspace,
     build_screen_provider,
 )
+from support import launches
 from support.installation import build_installation
 
 PERIOD = Period(2026, 11)
 
 
 def _launch_dirs() -> set[Path]:
-    """The directories a launch owns, as the operating system sees them."""
-    return set(Path(tempfile.gettempdir()).glob("sat-desktop-source-*"))
+    """The launch workspaces that exist right now, under *this test's* root (§6a, hermeticity).
+
+    The suite points ``SourceWorkspace.create()`` at a per-test directory
+    (``tests/conftest.launch_workspace_is_hermetic``); scanning global ``/tmp`` here would
+    answer for the machine instead of for the launch, and would fail on another test's
+    leftovers.
+    """
+    return launches.launch_directories()
+
+
+def test_the_suite_keeps_a_launch_out_of_the_shared_temp_directory() -> None:
+    """The hermeticity every other test relies on, pinned where it can be seen.
+
+    ``SourceWorkspace.create()`` is an ``mkdtemp``: unless the suite points it somewhere it
+    owns, every launch a test builds lands in the shared system temp directory, where one
+    test's leftovers are visible to another's — and to every other process on the machine.
+    This asserts the two halves that matter: the directory is created under the base the
+    fixture chose, and the guard's scan therefore sees *this* test's launches and no one else's.
+    """
+    system_temp = Path(tempfile.gettempdir())
+    root = launches.launch_root()
+    assert root != system_temp, "the suite must not point launches at the shared temp directory"
+
+    workspace = SourceWorkspace.create()
+    try:
+        assert workspace.path.parent == root
+        assert workspace.owned is True
+        assert workspace.path in _launch_dirs(), "the guard sees this test's own launch"
+    finally:
+        assert workspace.close() is True
+    assert _launch_dirs() == set(), "and only its own: closing leaves the root empty"
 
 
 def _settle(provider: DesktopScreenProvider, *, limit: float = 10.0) -> None:

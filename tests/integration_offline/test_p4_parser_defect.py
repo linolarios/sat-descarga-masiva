@@ -206,9 +206,11 @@ def test_a_fiscal_defect_leaves_the_previous_runs_reports_byte_unchanged(
 
         row = _run_row(root)
         assert row["status"] == "failed"
-        assert row["failed_stage"] == "fiscal"
         stages = row["per_stage"]
         assert isinstance(stages, list)
+        # The stage's own message is the diagnosis: a failed *onboarding* step here would be a
+        # different fault entirely (and a different test), so name it if it happens.
+        assert row["failed_stage"] == "fiscal", [stage.get("message") for stage in stages]
         assert [stage["stage"] for stage in stages] == ["fiscal"], "export and DIOT did not run"
 
         assert _output_hashes(root) == before, "a failed run rewrote the period's reports"

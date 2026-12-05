@@ -219,6 +219,7 @@ __all__ = [
     "ScriptedSatGateway",
     "SettingsStore",
     "SourceWorkspace",
+    "WORKSPACE_ROOT_ENV",
     "build_screen_provider",
 ]
 
@@ -428,8 +429,15 @@ class SourceWorkspace:
 
     @classmethod
     def create(cls, *, prefix: str = "sat-desktop-source-") -> SourceWorkspace:
-        """A directory this launch owns: the desktop entry point's case."""
-        return cls(Path(tempfile.mkdtemp(prefix=prefix)), owned=True)
+        """A directory this launch owns: the desktop entry point's case.
+
+        It is created under :data:`WORKSPACE_ROOT_ENV` when that is set and under the system
+        temp directory otherwise. The override exists for the same reason
+        ``SAT_DESCARGA_INSTALL_DIR`` does: a caller that owns a scratch area (a test, an
+        operator, a staged environment) can put a launch's directory inside it, so a launch
+        never writes into a shared location it does not control.
+        """
+        return cls(Path(tempfile.mkdtemp(prefix=prefix, dir=_workspace_root())), owned=True)
 
     @classmethod
     def at(cls, path: Path) -> SourceWorkspace:
@@ -459,6 +467,21 @@ class SourceWorkspace:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+#: The base a launch's owned workspace is created under. Unset means the system temp directory;
+#: anything else names a directory the caller owns, and it is created if it is not there yet.
+WORKSPACE_ROOT_ENV: Final[str] = "SAT_DESCARGA_LAUNCH_DIR"
+
+
+def _workspace_root() -> str | None:
+    """The base for an owned workspace, or ``None`` for the system temp directory."""
+    named = os.environ.get(WORKSPACE_ROOT_ENV)
+    if not named:
+        return None
+    root = Path(named).expanduser()
+    root.mkdir(parents=True, exist_ok=True)
+    return str(root)
 
 
 class OperationState:

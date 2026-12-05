@@ -276,13 +276,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     opened: list[host.Surface] = []
     dialog = host.PywebviewDirectoryChooser(lambda: opened[0].window if opened else None)
     screens = build_screen_provider(demo=demo, dialog=None if demo else dialog)
-    provider = build_provider(demo=demo, screens=screens)
-    progress = screens.progress
-    if demo:
-        # Only a launch that is *showing* the demo says so; a real one has nothing to warn
-        # about, and a warning it printed anyway would teach people to ignore the line.
-        print(DEMO_WARNING, file=sys.stderr)
     try:
+        # Everything that can raise comes *after* the provider exists and inside this guard:
+        # the launch that created the workspace is the one that removes it, whatever fails
+        # next — a settings file, the database, the window, or an exception during the run.
+        provider = build_provider(demo=demo, screens=screens)
+        progress = screens.progress
+        if demo:
+            # Only a launch that is *showing* the demo says so; a real one has nothing to warn
+            # about, and a warning it printed anyway would teach people to ignore the line.
+            print(DEMO_WARNING, file=sys.stderr)
         if DEV_SERVER_FLAG in args:
             # The dev server has no window to open a native dialog on: the picker answers
             # ``directory_unavailable`` there, which is the honest answer for a browser tab.
