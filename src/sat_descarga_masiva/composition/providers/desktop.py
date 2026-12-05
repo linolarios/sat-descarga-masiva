@@ -169,7 +169,11 @@ from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId,
 from sat_descarga_masiva.export.workbook import workbook_file_name
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
 from sat_descarga_masiva.fiscal.projection import project_document
-from sat_descarga_masiva.infrastructure.client_layout import client_paths, known_clients
+from sat_descarga_masiva.infrastructure.client_layout import (
+    choose_client,
+    client_paths,
+    known_clients,
+)
 from sat_descarga_masiva.infrastructure.csf.pdf_parser import PdfCsfParser
 from sat_descarga_masiva.infrastructure.export.xlsx_workbook import OpenpyxlWorkbookWriter
 from sat_descarga_masiva.infrastructure.fiscal.satcfdi_fiscal_parser import SatcfdiFiscalParser
@@ -209,7 +213,6 @@ from sat_descarga_masiva.infrastructure.source.filesystem_sink import Filesystem
 from sat_descarga_masiva.infrastructure.source.periods import evidence_months
 
 __all__ = [
-    "DEMO_CLIENT",
     "DEMO_RFC",
     "DesktopScreenProvider",
     "InMemoryRequestRepository",
@@ -223,9 +226,11 @@ __all__ = [
     "build_screen_provider",
 ]
 
-#: The client the shell's read model already shows, and the synthetic RFC the demo runs
-#: under. A real RFC is public data (it is printed on every invoice), never a secret.
-DEMO_CLIENT: Final[str] = "ACME SA DE CV"
+#: The synthetic RFC the demo runs under. A real RFC is public data (it is printed on every
+#: invoice), never a secret. There is deliberately **no** demo *client name* here: ``cliente``
+#: is a folder this installation holds, so a name filled in for a fresh install would be a
+#: choice no folder answers to — the form would print ``SIN SELECCIONAR`` while the header,
+#: resolving the only folder, already named the taxpayer.
 DEMO_RFC: Final[str] = "AAA010101AAA"
 
 #: The periods the **demo** offers: the month of the pinned design instant and the two before
@@ -643,7 +648,11 @@ class SettingsStore:
         self._clients = clients
         self._values: dict[str, str] = {
             self.ROOT_FIELD: "",
-            self.CLIENT_FIELD: DEMO_CLIENT,
+            # No selection is the honest default for a fresh installation: the choice is a
+            # folder, and until somebody picks one there is no folder to name. What the
+            # application can act for is the resolver's answer (``complete``), not a value
+            # invented here.
+            self.CLIENT_FIELD: "",
             self.PATH_FIELD: "descargas",
             "regimen": "",
         }
@@ -666,7 +675,9 @@ class SettingsStore:
         does not recognise is not a reason to refuse to start. The same applies to a value
         its own ``save`` would have refused — a corrupted ``cliente=../..`` falls back to
         the default instead of putting the store in a state it could never have written.
-        Defaults are the floor, so a missing field is never an empty field.
+        Defaults are the floor, so a missing field never reaches the screen as *no value at
+        all*: ``carpeta_descargas`` keeps its ``descargas`` and the client keeps the empty
+        selection, which is a value the form draws as ``SIN SELECCIONAR``.
         """
         if self._path is None:
             return
@@ -689,9 +700,27 @@ class SettingsStore:
             return dict(self._values)
 
     def complete(self) -> bool:
-        """Every required field holds something — the readiness check, not a copy check."""
+        """Is there a taxpayer this installation can act for, and a download folder to use?
+
+        The readiness check, not a copy check: ``[V]`` asking "is every box non-empty" would
+        call a fresh installation incomplete when it holds exactly one client — the app works
+        for that client without anybody saving a selection — and would call an installation
+        with *two* clients complete while every screen refuses with ``ambiguous_taxpayer``.
+
+        So ``cliente`` is resolved the way the rest of the launch resolves it
+        (``client_layout.choose_client``): the saved name when it is a folder, the only folder
+        when there is one, nobody otherwise. A store with **no folder source at all** has
+        nothing to judge a value against, so it answers for what it holds — the same rule
+        ``_client_refusals`` applies.
+        """
         with self._lock:
-            return all(self._values.get(name, "").strip() for name in self.REQUIRED)
+            values = dict(self._values)
+        if not values.get(self.PATH_FIELD, "").strip():
+            return False
+        client = values.get(self.CLIENT_FIELD, "").strip()
+        if self._clients is None:
+            return bool(client)
+        return choose_client(self._known(), client) is not None
 
     def writable(self) -> bool:
         """Can a save land? Answered by *looking*, never by creating anything.

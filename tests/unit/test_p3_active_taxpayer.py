@@ -30,7 +30,6 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
 )
 from sat_descarga_masiva.composition.providers.app_state import RealAppStateProvider
 from sat_descarga_masiva.composition.providers.desktop import (
-    DEMO_CLIENT,
     DEMO_RFC,
     DesktopScreenProvider,
     ScriptedCredentialSource,
@@ -217,15 +216,43 @@ def test_the_only_client_is_selected_without_any_save(tmp_path: Path) -> None:
 
 
 def test_two_clients_without_a_selection_select_nobody(tmp_path: Path) -> None:
-    """The store's synthetic default is not a client, so it selects nobody — not the demo."""
+    """Nothing is chosen, so nobody is selected — not the demo, and not the first folder."""
     root = _installation(tmp_path, CLIENT_A, CLIENT_B)
     provider = _launch(tmp_path, root)
     try:
-        assert provider.settings.values()["cliente"] == DEMO_CLIENT
+        assert provider.settings.values()["cliente"] == ""
         # Two taxpayers and no selection is *ambiguous*, not "none": the answer names the
         # state a person can fix (choose one), and the header says the same word.
         assert provider.query(ScreenName.DOWNLOAD).detail == "ambiguous_taxpayer"
         assert provider.query(ScreenName.PROCESS).detail == "ambiguous_taxpayer"
+    finally:
+        provider.close()
+
+
+def test_verification_says_the_configuration_is_incomplete_while_it_is_ambiguous(
+    tmp_path: Path,
+) -> None:
+    """``[V]``'s CONFIGURACIÓN check agrees with the header, so the two cannot disagree."""
+    root = _installation(tmp_path, CLIENT_A, CLIENT_B)
+    provider = _launch(tmp_path, root)
+    try:
+        checks = {check.check: check.ok for check in provider.query(ScreenName.VERIFY).checks}
+
+        assert checks["settings"] is False
+    finally:
+        provider.close()
+
+
+def test_verification_is_ready_for_the_only_client_without_any_save(tmp_path: Path) -> None:
+    """One folder and nothing saved is a configuration that works, and ``[V]`` says so."""
+    root = _installation(tmp_path, CLIENT_A)
+    provider = _launch(tmp_path, root)
+    try:
+        assert provider.settings.values()["cliente"] == ""
+
+        checks = {check.check: check.ok for check in provider.query(ScreenName.VERIFY).checks}
+
+        assert checks["settings"] is True
     finally:
         provider.close()
 

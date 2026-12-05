@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from sat_descarga_masiva.composition.providers.desktop import SettingsStore
+from sat_descarga_masiva.infrastructure.client_layout import known_clients
 
 #: The fields a person actually types; the other two are read-only (see below).
 VALUES = {
@@ -67,14 +68,22 @@ def test_unknown_and_malformed_lines_are_ignored(tmp_path: Path) -> None:
     assert set(store.values()) == set(SettingsStore.FIELDS)
 
 
-def test_a_missing_field_keeps_its_default(tmp_path: Path) -> None:
+def test_a_missing_field_keeps_its_default_and_the_client_starts_unchosen(
+    tmp_path: Path,
+) -> None:
+    """``carpeta_descargas`` has a default; ``cliente``'s default is *no selection*.
+
+    A name written in for the client would be a choice the file never made, and on a fresh
+    installation it would be a name no folder answers to — the form would say one thing and
+    the header another.
+    """
     path = tmp_path / "configuracion.conf"
     path.write_text("carpeta_descargas=cfdi 2024\n", encoding="utf-8")
 
     store = SettingsStore(path)
 
     assert store.values()["carpeta_descargas"] == "cfdi 2024"
-    assert store.values()["cliente"], "a missing field is the default, never an empty one"
+    assert store.values()["cliente"] == ""
 
 
 def test_a_value_its_own_save_would_refuse_is_ignored(tmp_path: Path) -> None:
@@ -191,3 +200,61 @@ def test_the_filesystem_root_is_too_broad_to_be_a_data_folder() -> None:
     errors = store.choose_root(Path("/"))
 
     assert [error.reason for error in errors] == ["too_broad"]
+
+
+# --- the readiness answer ----------------------------------------------------
+#
+# ``complete`` is what ``[V]``'s CONFIGURACIÓN check asks. It answers for a taxpayer the
+# application can *act for*, which is not the same question as "is the field non-empty": a
+# fresh installation holding one client works without anybody saving a selection, and an
+# installation holding several works for none of them until one is chosen.
+
+
+def _installation(tmp_path: Path, *clients: str) -> Path:
+    """A data root holding client folders named the way §7 says they are named."""
+    root = tmp_path / "datos"
+    for name in clients:
+        (root / name).mkdir(parents=True)
+    return root
+
+
+def test_the_only_client_makes_the_configuration_complete_without_a_save(tmp_path: Path) -> None:
+    """Nothing is chosen and nothing needs to be: the installation holds exactly one client."""
+    root = _installation(tmp_path, "AAA010101AAA")
+    store = SettingsStore(tmp_path / "configuracion.conf", clients=lambda: known_clients(root))
+
+    assert store.values()["cliente"] == ""
+    assert store.complete() is True
+
+
+def test_two_clients_and_no_selection_is_not_complete(tmp_path: Path) -> None:
+    """Two folders and nothing chosen is *ambiguous*, so the check does not claim otherwise."""
+    root = _installation(tmp_path, "AAA010101AAA", "BBB010101BBB")
+    store = SettingsStore(tmp_path / "configuracion.conf", clients=lambda: known_clients(root))
+
+    assert store.complete() is False
+
+
+def test_a_selection_whose_folder_is_gone_is_not_complete(tmp_path: Path) -> None:
+    """The folder is the fact. A saved name whose folder left answers for nobody."""
+    path = tmp_path / "configuracion.conf"
+    root = _installation(tmp_path, "AAA010101AAA", "BBB010101BBB", "DDD010101DDD")
+    store = SettingsStore(path, clients=lambda: known_clients(root))
+    assert store.save({"cliente": "AAA010101AAA"}) == ()
+    assert store.complete() is True
+
+    (root / "AAA010101AAA").rmdir()
+
+    assert store.values()["cliente"] == "AAA010101AAA", "the file says what it says"
+    assert store.complete() is False, "and the check answers for what the disk holds"
+
+
+def test_a_store_with_no_folder_source_judges_the_client_its_file_names() -> None:
+    """A session store has no folders to read, so the value it holds is the whole answer."""
+    store = SettingsStore()
+
+    assert store.complete() is False, "nothing chosen yet"
+
+    assert store.save({"cliente": "OTRO DESPACHO"}) == ()
+
+    assert store.complete() is True
