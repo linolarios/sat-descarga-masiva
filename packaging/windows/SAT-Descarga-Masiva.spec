@@ -40,6 +40,27 @@ for package in ("webview", "pythonnet", "clr_loader"):
     binaries += package_binaries
     hiddenimports += package_hiddenimports
 
+#: satcfdi opens a database **at import time**: ``satcfdi/catalogs/__init__.py`` does
+#: ``sqlite3.connect(os.path.join(os.path.dirname(__file__), "catalogs.db"))`` at module
+#: level, and nothing in the application imports it lazily. A freeze that ships the module
+#: but not its data therefore dies before any window exists, with
+#: ``sqlite3.OperationalError: unable to open database file`` — the exact failure the first
+#: Windows run produced behind its "Unhandled exception in script" dialog.
+#:
+#: Collected whole, and deliberately *outside* the loop above: that loop swallows a
+#: collection error because a Windows-only GUI package need not exist on the machine that
+#: reads this spec, but satcfdi is a hard dependency of every launch. Failing loudly here is
+#: better than producing an installer that cannot start. ``collect_all`` brings the 45 MB
+#: ``catalogs.db`` and the XSD/XSLT trees the CFDI transforms read; the installer grows by
+#: the size of the catalog and that is the cost of the product working.
+#:
+#: The database is opened read-only in practice — satcfdi only runs ``SELECT``s against it —
+#: so a copy under ``Program Files`` is fine and no writable copy is ever needed.
+satcfdi_datas, satcfdi_binaries, satcfdi_hiddenimports = collect_all("satcfdi")
+datas += satcfdi_datas
+binaries += satcfdi_binaries
+hiddenimports += satcfdi_hiddenimports
+
 analysis = Analysis(
     [str(Path(SPECPATH) / "entry.py")],
     pathex=[],
