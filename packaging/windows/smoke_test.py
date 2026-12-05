@@ -8,7 +8,9 @@ honra en ``WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS``).
 Qué prueba, en orden, y por qué cada paso importa:
 
 1. **Instalación silenciosa** del ``.exe`` que produce Inno Setup. Si el asistente no puede
-   instalar sin que nadie mire, no sirve para un contador.
+   instalar sin que nadie mire, no sirve para un contador. El ``.exe`` *instalador* se exige
+   antes de ejecutarlo; la aplicación *instalada* se exige después, porque es el instalador
+   quien la deja ahí: pedirla antes hace fallar la prueba en cualquier equipo, siempre.
 2. **Primer arranque con datos ya elegidos**: se siembra ``configuracion.conf`` como lo haría
    una instalación anterior, con una carpeta de datos y un contribuyente. La ventana tiene que
    reportar *ese* contribuyente — el encabezado sale del mismo resolutor que las pantallas.
@@ -166,7 +168,8 @@ class DevTools:
 # --- the steps ---------------------------------------------------------------
 
 
-def install(setup: Path, *, label: str) -> None:
+def install(setup: Path, *, label: str) -> Path:
+    """Run the setup silently. Returns the log Inno wrote, for whichever step fails next."""
     log = Path(tempfile.gettempdir()) / f"sat-install-{label}.log"
     completed = subprocess.run(
         [
@@ -183,6 +186,22 @@ def install(setup: Path, *, label: str) -> None:
     if completed.returncode != 0:
         tail = log.read_text(encoding="utf-16", errors="replace")[-3000:] if log.exists() else ""
         raise SmokeFailure(f"the installer failed ({completed.returncode}); log tail:\n{tail}")
+    return log
+
+
+def missing_app_report(app: Path, log: Path) -> str:
+    """What the disk and the installer log say, so a misplaced install is one line to read."""
+    places = [f"expected at {app}"]
+    try:
+        entries = sorted(entry.name for entry in app.parent.iterdir())
+        places.append(f"{app.parent} holds {entries}")
+    except OSError as error:
+        places.append(f"{app.parent} cannot be listed: {error}")
+    try:
+        tail = log.read_text(encoding="utf-16", errors="replace")[-2000:]
+    except OSError:
+        tail = "(the installer wrote no log)"
+    return f"the installer did not place the app; {'; '.join(places)}\ninstall log tail:\n{tail}"
 
 
 def seed(appdata: Path, data_root: Path) -> Path:
@@ -281,9 +300,11 @@ def main() -> int:
     setup: Path = arguments.setup
     app: Path = arguments.app
 
-    for path in (setup, app):
-        if not path.exists():
-            raise SmokeFailure(f"missing build output: {path}")
+    # Before installing, only the artefact we are about to *run* has to exist. The installed
+    # application does not exist yet — the installer is what creates it — so demanding it here
+    # would fail every run, on any machine, in the first two seconds.
+    if not setup.exists():
+        raise SmokeFailure(f"missing build output: {setup}")
 
     scratch = Path(tempfile.mkdtemp(prefix="sat-smoke-"))
     appdata = scratch / "appdata"
@@ -291,7 +312,14 @@ def main() -> int:
     data_root.mkdir(parents=True)
 
     print(f"instalando {setup.name} ...")
-    install(setup, label="fresh")
+    install_log = install(setup, label="fresh")
+
+    # After installing, the installer's own output has to be where the shortcut says. This is
+    # the assertion the install is judged by: a silent setup that returns 0 and writes nothing
+    # is a failed install, not a passing one.
+    if not app.exists():
+        raise SmokeFailure(missing_app_report(app, install_log))
+
     config = seed(appdata, data_root)
     before = digest(config)
 

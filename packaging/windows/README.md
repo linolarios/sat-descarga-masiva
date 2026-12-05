@@ -102,3 +102,10 @@ python packaging\windows\smoke_test.py `
 
 No cubre el selector nativo de carpetas (necesita un clic en un diálogo del sistema) ni una
 descarga real contra el SAT (necesita una FIEL y red).
+
+Las dos rutas se comprueban en momentos distintos, y el orden importa: `--setup` se exige **antes**
+de ejecutarlo, `--app` se exige **después** de instalar, porque es el instalador quien deja ahí el
+programa. Si el instalador termina con código 0 y el ejecutable no está en esa ruta, la prueba falla
+nombrando la carpeta esperada, listando lo que sí quedó en ella y mostrando la cola del registro de
+Inno: así «no se instaló» y «se instaló en otro lado» (`DefaultDirName`, `/DIR`, elevación) se
+distinguen sin adivinar.
