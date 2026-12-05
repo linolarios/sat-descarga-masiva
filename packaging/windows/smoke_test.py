@@ -168,6 +168,25 @@ class DevTools:
 # --- the steps ---------------------------------------------------------------
 
 
+def _read_install_log(log: Path) -> str:
+    """Read Inno's log as whatever it actually is.
+
+    Inno Setup's Unicode build writes UTF-16LE and does not always write a BOM, so reading the
+    file as ``utf-16`` is a coin toss: on a BOM-less file the codec refuses the stream outright
+    (``UnicodeError: UTF-16 stream does not start with BOM``), which happens *inside* the failure
+    path and replaces the installer's real error with a decoding one. A log is evidence; it has
+    to be readable, so the encoding is sniffed instead of assumed.
+    """
+    if not log.exists():
+        return ""
+    raw = log.read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):  # UTF-16 with a BOM
+        return raw.decode("utf-16", "replace")
+    if b"\x00" in raw[:64]:  # UTF-16LE without a BOM: what Inno's Unicode build writes
+        return raw.decode("utf-16-le", "replace")
+    return raw.decode("utf-8", "replace")  # ANSI, or a UTF-8 log from another tool
+
+
 def install(setup: Path, *, label: str) -> Path:
     """Run the setup silently. Returns the log Inno wrote, for whichever step fails next."""
     log = Path(tempfile.gettempdir()) / f"sat-install-{label}.log"
@@ -184,8 +203,10 @@ def install(setup: Path, *, label: str) -> Path:
         check=False,
     )
     if completed.returncode != 0:
-        tail = log.read_text(encoding="utf-16", errors="replace")[-3000:] if log.exists() else ""
-        raise SmokeFailure(f"the installer failed ({completed.returncode}); log tail:\n{tail}")
+        raise SmokeFailure(
+            f"the installer failed ({completed.returncode}); log tail:\n"
+            f"{_read_install_log(log)[-3000:]}"
+        )
     return log
 
 
@@ -197,10 +218,7 @@ def missing_app_report(app: Path, log: Path) -> str:
         places.append(f"{app.parent} holds {entries}")
     except OSError as error:
         places.append(f"{app.parent} cannot be listed: {error}")
-    try:
-        tail = log.read_text(encoding="utf-16", errors="replace")[-2000:]
-    except OSError:
-        tail = "(the installer wrote no log)"
+    tail = _read_install_log(log)[-2000:] or "(the installer wrote no log)"
     return f"the installer did not place the app; {'; '.join(places)}\ninstall log tail:\n{tail}"
 
 
