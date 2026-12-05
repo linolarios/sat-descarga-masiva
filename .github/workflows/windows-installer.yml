@@ -59,6 +59,12 @@ jobs:
           "SAT-Descarga-Masiva-Setup-x64.exe: {0:N1} MB (sin firmar)" -f ($setup.Length / 1MB)
       # Install, launch, use one screen, close cleanly, upgrade over the top, and start again
       # with no configuration at all. WebView2 is exercised because the window is WebView2.
+      # The harness's own logic is checked first: it is pure Python and Win32 fakes, so a
+      # broken window selection or a diagnostic that cannot describe a hang fails in seconds
+      # instead of after a 90-second timeout on an installed application.
+      - name: check the smoke test's own quit paths
+        shell: pwsh
+        run: python packaging\windows\quit_paths_check.py
       - name: smoke test the installed application
         shell: pwsh
         run: |

@@ -23,7 +23,10 @@ Qué prueba, en orden, y por qué cada paso importa:
    va con la **X** de la barra de título, que es ``WM_CLOSE`` dirigido al formulario de la
    aplicación (no a cualquier ventana de nivel superior del proceso: WinForms también tiene las
    suyas, y mensajear una de esas no cierra nada). El proceso debe terminar con código 0 en
-   ambas.
+   ambas. Antes de pulsar se le pregunta al bridge, por la API pública, qué contesta para
+   ``S``; y mientras se espera la salida se anota qué hacen la ventana y la página. Un fallo
+   aquí no es «no salió» sino una traza: si la petición llegó al bridge, si la ventana se
+   escondió (el host la esconde antes de salir) y si el proceso siguió vivo sin ventanas.
 5. **Actualización**: se vuelve a ejecutar el instalador encima y se comprueba que la
    configuración y la base de datos del contribuyente siguen intactas, y que la aplicación
    vuelve a abrir con los mismos datos.
@@ -62,6 +65,13 @@ APP_DIR_NAME = "SAT-CFDI Contabilidad"
 WINDOW_TITLE = "SAT-CFDI CONTABILIDAD"
 RFC = "AAA010101AAA"
 WM_CLOSE = 0x0010
+#: How long the application has to leave after the quit gesture. Generous on purpose: this runs
+#: on a shared runner and a slow exit is not a failure, a hang is. The timeout is what separates
+#: the two; it is never a longer wait *instead* of an explanation.
+EXIT_TIMEOUT = 90.0
+#: When the after-quit probe goes out — late enough that a healthy page has already asked to
+#: close, early enough to catch the window before it disappears.
+PING_AFTER = 3.0
 
 
 class SmokeFailure(RuntimeError):
@@ -108,6 +118,20 @@ def _window_inventory(pid: int) -> str:
         for hwnd in _windows_of(pid, visible_only=False)
     ]
     return "; ".join(described) or "(no top-level windows at all)"
+
+
+def _form_state(pid: int) -> str:
+    """Where the application's own window is: ``visible``, ``hidden`` or ``absent``.
+
+    ``hidden`` is a state worth naming, not a detail: pywebview's teardown hides the form
+    before it exits, so a hidden form with a live process says the close *was* received and
+    the toolkit is on its way out — which is a different defect from a message that never
+    landed, and looks the same from outside.
+    """
+    for hwnd in _windows_of(pid, visible_only=False):
+        if _window_text(hwnd) == WINDOW_TITLE:
+            return "visible" if ctypes.windll.user32.IsWindowVisible(hwnd) else "hidden"
+    return "absent"
 
 
 def close_window(pid: int, timeout: float = 60.0) -> None:
@@ -194,6 +218,21 @@ class DevTools:
                 raise SmokeFailure(f"page error for {expression!r}: {result.get('description')}")
             return result.get("value")
 
+    def try_eval(self, expression: str, *, timeout: float = 3.0) -> Any:
+        """Evaluate without betting the step on the answer.
+
+        A page that is being torn down can leave an evaluation unanswered forever, and a
+        diagnostic read that costs the whole exit timeout would hide the very thing it is
+        measuring. A timed-out request is simply skipped by the next ``eval`` (it only
+        accepts the id it asked for), so the socket resynchronizes by itself.
+        """
+        previous = self._socket.gettimeout()
+        self._socket.settimeout(timeout)
+        try:
+            return self.eval(expression)
+        finally:
+            self._socket.settimeout(previous)
+
     def wait_for(self, expression: str, *, timeout: float = 60.0) -> Any:
         """Poll an expression until it is truthy, and fail naming it when it never is."""
         deadline = time.time() + timeout
@@ -204,6 +243,111 @@ class DevTools:
                 return value
             time.sleep(0.5)
         raise SmokeFailure(f"the page never reached {expression!r}; last value: {value!r}")
+
+
+# --- what the page says about itself ----------------------------------------
+
+#: One read of the page's own visible state, as JSON: the bridge marker it sets, which screen
+#: is open, what the status line says, and the answer to the after-quit probe if one arrived.
+#: Everything here is something a person could see by looking at the window.
+_PAGE_STATE = (
+    "(function(){var d=document.documentElement;var s=document.querySelector('#screen');"
+    "var t=document.querySelector('.status-label');"
+    "return JSON.stringify({bridge:d.dataset.satBridge||null,mode:d.dataset.satMode||null,"
+    "status:t?t.textContent:null,screen:s?s.getAttribute('data-screen'):null,"
+    "ping:window.__smokePing===undefined?null:window.__smokePing});})()"
+)
+
+#: The Salir key, asked of the bridge without pressing it. ``activate_menu`` answers ``exit``
+#: without touching the bridge's state machine, so this is a contract probe, not a rehearsal.
+_EXIT_PROBE = (
+    "window.__smokeExit=null;"
+    "window.pywebview.api.activate_menu('smoke-preflight',{key:'S'}).then("
+    "function(r){window.__smokeExit=r;},function(e){window.__smokeExit={error:String(e)};});"
+)
+
+#: The probe that goes out *after* the gesture. Once ``request_shutdown`` has claimed the close
+#: the bridge answers ``BRIDGE_CLOSED`` to everything, so this one fact separates "the page
+#: never asked" from "it asked and the process did not leave".
+_AFTER_QUIT_PING = (
+    "window.__smokePing=null;window.pywebview.api.ping('smoke-after-quit',{}).then("
+    "function(r){window.__smokePing=r;},function(e){window.__smokePing={error:String(e)};});"
+)
+
+
+def _drop(devtools: DevTools, expression: str) -> None:
+    """Evaluate something nobody waits for.
+
+    The Salir key makes the window destroy itself, so the reply to an evaluation already in
+    flight may never arrive. That silence is the success signal here, not an error.
+    """
+    with contextlib.suppress(Exception):
+        devtools.try_eval(expression)
+
+
+def _page_state(devtools: DevTools) -> dict[str, Any]:
+    """What the page says about itself, or that it is not there to ask."""
+    try:
+        raw = devtools.try_eval(_PAGE_STATE)
+    except Exception as error:  # a page that went away closes the socket mid-read
+        return {"page": "unreachable", "why": type(error).__name__}
+    try:
+        state = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        state = None
+    if not isinstance(state, dict):
+        return {"page": "unreadable"}
+    return {"page": "alive", **state}
+
+
+def _exit_answer(devtools: DevTools, *, timeout: float = 30.0) -> dict[str, Any]:
+    """What the installed application answers for the Salir key, asked through its own API.
+
+    Asked *before* the key is pressed, because an application that does not answer ``exit`` is
+    a different defect from one that answers and then fails to leave — and the exit code alone
+    cannot tell them apart. The page's status line cannot either: a refusal and a hang both
+    leave the window open.
+    """
+    _drop(devtools, _EXIT_PROBE)
+    answer = devtools.wait_for("window.__smokeExit", timeout=timeout)
+    if not isinstance(answer, dict) or answer.get("result") != {"action": "exit"}:
+        raise SmokeFailure(
+            f"the application does not answer exit for the Salir key (S): {answer!r}"
+        )
+    return answer
+
+
+def _short(answer: Any) -> str:
+    """The bridge's answer in one phrase: it is the fact the whole report turns on."""
+    if answer is None:
+        return "no answer"
+    if isinstance(answer, dict) and answer.get("ok") is False:
+        code = (answer.get("error") or {}).get("code")
+        return f"error {code}"
+    if isinstance(answer, dict) and answer.get("ok") is True:
+        return "ok, still open"
+    return repr(answer)
+
+
+def _diagnosis(page: dict[str, Any]) -> str:
+    """The one reading the timeline supports — and nothing past it."""
+    answer = page.get("ping")
+    if isinstance(answer, dict) and answer.get("ok") is False:
+        code = (answer.get("error") or {}).get("code")
+        if code == "BRIDGE_CLOSED":
+            return (
+                "the bridge had already claimed the close, so the request did arrive: the "
+                "process did not leave after it"
+            )
+        return f"the bridge answered the after-quit probe with {code}"
+    if isinstance(answer, dict) and answer.get("ok") is True:
+        return (
+            "the bridge was still open after the gesture: the page never asked to close, so "
+            "the request never reached the bridge"
+        )
+    if page.get("page") == "alive":
+        return "the page was still alive and never answered the after-quit probe"
+    return f"the page could not be read ({page.get('page')}): only the windows speak"
 
 
 # --- the steps ---------------------------------------------------------------
@@ -294,11 +438,16 @@ def digest(path: Path) -> str:
 
 
 def _press(devtools: DevTools, key: str) -> None:
-    """Dispatch one keydown, the way the page listens for it."""
-    devtools.eval(
+    """Dispatch one keydown, the way the page listens for it.
+
+    Fire and forget: ``S`` makes the window destroy itself, so the reply to this evaluation
+    may never come — and not coming is what a successful quit looks like from here.
+    """
+    _drop(
+        devtools,
         "document.dispatchEvent(new KeyboardEvent('keydown',{key:"
         + json.dumps(key)
-        + ",bubbles:true}))"
+        + ",bubbles:true}))",
     )
 
 
@@ -335,6 +484,63 @@ def _observe_surface(devtools: DevTools, *, expect_selected: bool) -> dict[str, 
     return observed
 
 
+def _await_exit(
+    devtools: DevTools,
+    process: subprocess.Popen[bytes],
+    *,
+    quit_via: str,
+    timeout: float = EXIT_TIMEOUT,
+) -> int:
+    """Wait for the process to leave, recording what the page and the windows did meanwhile.
+
+    This used to be ``process.wait(90)`` and one sentence on failure — which cannot tell "the
+    page never asked to close" from "the window closed and Python stayed alive". Both look
+    like a hang and they are defects in different layers, so the wait samples both and keeps
+    the transitions; the after-quit probe says whether the bridge ever claimed the close.
+    """
+    how = "the Salir key (S)" if quit_via == "key" else "the title-bar X (WM_CLOSE)"
+    started = time.time()
+    deadline = started + timeout
+    lines: list[str] = []
+    previous: tuple[Any, ...] | None = None
+    last_alive: dict[str, Any] = {}
+    ping: Any = None
+    probed = False
+    while True:
+        code = process.poll()
+        elapsed = time.time() - started
+        if not probed and elapsed >= PING_AFTER:
+            _drop(devtools, _AFTER_QUIT_PING)
+            probed = True
+        state = _page_state(devtools)
+        if state.get("page") == "alive":
+            last_alive = state  # the last thing the page said while it could still say it
+        if state.get("ping") is not None:
+            ping = state["ping"]  # kept past the window: this is the answer the report turns on
+        window = _form_state(process.pid)
+        signature = (window, state.get("bridge"), state.get("status"), _short(state.get("ping")))
+        if signature != previous:
+            previous = signature
+            lines.append(
+                f"  t+{elapsed:5.1f}s window={window} page={state['page']} "
+                f"bridge={state.get('bridge')!r} status={state.get('status')!r} "
+                f"bridge after the gesture: {_short(state.get('ping'))}"
+            )
+        if code is not None:
+            return code
+        if time.time() >= deadline:
+            break
+        time.sleep(0.2)
+    timeline = "\n".join(lines)
+    reading = {"page": last_alive.get("page", "unknown"), "ping": ping}
+    raise SmokeFailure(
+        f"the application did not leave after {how}: still running {timeout:.0f}s later\n"
+        f"timeline:\n{timeline}\n"
+        f"reading: {_diagnosis(reading)}\n"
+        f"windows: {_window_inventory(process.pid)}"
+    )
+
+
 def run_app(
     app: Path,
     *,
@@ -348,7 +554,8 @@ def run_app(
     ``quit_via="key"`` presses the Salir key (``S``), which is the application's own path:
     bridge answers ``exit`` → page calls ``shutdown`` → host ``window.destroy()``.
     ``quit_via="close"`` posts ``WM_CLOSE`` to the application's window, which is what the
-    title-bar **X** sends. Both must end in a clean exit, so both are exercised.
+    title-bar **X** sends. Both must end in a clean exit, so both are exercised — and a
+    failure says which gesture was used and how far it got.
     """
     port = _free_port()
     env = dict(os.environ)
@@ -360,27 +567,25 @@ def run_app(
         devtools = DevTools(_target(port)["webSocketDebuggerUrl"])
         try:
             observed.update(_observe_surface(devtools, expect_selected=expect_selected))
+            # The contract before the gesture: an application that does not answer `exit`
+            # and one that answers and never leaves leave the same window in the same place.
+            observed["exit_answer"] = _exit_answer(devtools)
             if quit_via == "key":
-                # Quit the real way: Salir (S) → bridge `exit` → page `shutdown` →
-                # host `window.destroy()`. Fire-and-forget: destroying the window drops the CDP
-                # socket mid-eval, which is the success signal here, not an error.
-                with contextlib.suppress(SmokeFailure):
-                    _press(devtools, "S")
+                _press(devtools, "S")
+            else:
+                close_window(process.pid)
+            # The socket stays open on purpose: while the page lives it is the only thing
+            # that can still say whether the close request arrived.
+            observed["exit"] = _await_exit(devtools, process, quit_via=quit_via)
         finally:
-            devtools.close()
-        if quit_via == "close":
-            # The X button, after the socket is released so a dying page cannot be evaluated.
-            close_window(process.pid)
+            with contextlib.suppress(Exception):
+                devtools.close()
     finally:
-        try:
-            code = process.wait(timeout=90)
-        except subprocess.TimeoutExpired:
+        if process.poll() is None:  # a launch never outlives the step that started it
             process.kill()
-            how = "the Salir key (S)" if quit_via == "key" else "the title-bar X (WM_CLOSE)"
-            raise SmokeFailure(f"the application did not exit after {how}") from None
-    if code != 0:
-        raise SmokeFailure(f"the application exited with {code}, not 0")
-    observed["exit"] = code
+            process.wait()
+    if observed["exit"] != 0:
+        raise SmokeFailure(f"the application exited with {observed['exit']}, not 0")
     return observed
 
 

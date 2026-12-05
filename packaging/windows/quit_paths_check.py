@@ -6,20 +6,25 @@ WinForms process owns infrastructure windows besides its form, so the message we
 ignores it — indistinguishable from "the application ignores the X".
 
 This check reproduces that shape on any machine. Win32 is faked (the decoy window is listed first,
-exactly like the parking window), CDP is faked, and the four properties that matter are asserted:
+exactly like the parking window), CDP is faked, and the five properties that matter are asserted:
 
 1. ``close_window`` messages the form, never the decoy;
 2. with no form at all it fails, names the title it wanted, and lists what it found — posting
    nothing;
 3. ``quit_via="key"`` dispatches the Salir key and sends no window message;
-4. ``quit_via="close"`` sends ``WM_CLOSE`` to the form and does not press Salir.
+4. ``quit_via="close"`` sends ``WM_CLOSE`` to the form and does not press Salir;
+5. an application that takes the gesture and never leaves is reported with the gesture, the
+   timeline, the bridge's own answer and every window of the process — because the Windows run
+   that started this file only ever said "did not exit after the Salir key (S)", and that
+   sentence cannot tell the four possible failures apart.
 
-Run ``python packaging\\windows\\quit_paths_check.py``. Exit code 0 means all four hold.
+Run ``python packaging\\windows\\quit_paths_check.py``. Exit code 0 means all five hold.
 """
 
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
 import types
 from pathlib import Path
@@ -80,22 +85,42 @@ class FakeUser32:
 
 
 class FakeProcess:
-    """A launched application that exits with 0 as soon as it is waited for."""
+    """A launched application that either leaves at once or never leaves at all."""
 
-    def __init__(self, pid: int) -> None:
+    def __init__(self, pid: int, *, alive: bool = False) -> None:
         self.pid = pid
-        self.returncode = 0
+        self.alive = alive
+        self.returncode: int | None = None if alive else 0
         self.killed = False
 
-    def wait(self, timeout: float | None = None) -> int:
+    def poll(self) -> int | None:
         return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        return 0 if self.returncode is None else self.returncode
 
     def kill(self) -> None:
         self.killed = True
+        self.returncode = -9
+
+
+#: What the page answers to the probe that goes out after the quit gesture, once the bridge
+#: has claimed the close: ``request_shutdown`` turns every later call into ``BRIDGE_CLOSED``.
+BRIDGE_CLOSED_PING = {"id": "smoke-after-quit", "ok": False, "error": {"code": "BRIDGE_CLOSED"}}
+EXIT_ANSWER = {"id": "smoke-preflight", "ok": True, "result": {"action": "exit"}}
+PAGE_STATE = json.dumps(
+    {
+        "bridge": "ready",
+        "mode": "pywebview",
+        "status": "SISTEMA LISTO",
+        "screen": None,
+        "ping": BRIDGE_CLOSED_PING,
+    }
+)
 
 
 class FakeDevTools:
-    """Records every expression the smoke test evaluates."""
+    """Records every expression the smoke test evaluates, and answers the three it reads."""
 
     instances: list[FakeDevTools] = []
 
@@ -108,10 +133,19 @@ class FakeDevTools:
 
     def eval(self, expression: str) -> Any:
         self.expressions.append(expression)
+        if "status-label" in expression:  # the page-state read
+            return PAGE_STATE
+        if "__smokeExit" in expression:  # the pre-flight contract probe
+            return EXIT_ANSWER
         return None
+
+    def try_eval(self, expression: str, *, timeout: float = 3.0) -> Any:
+        return self.eval(expression)
 
     def wait_for(self, expression: str, *, timeout: float = 60.0) -> Any:
         self.expressions.append(expression)
+        if "__smokeExit" in expression:
+            return EXIT_ANSWER
         return "ready"
 
 
@@ -123,6 +157,8 @@ def install_fakes() -> None:
     smoke_test.DevTools = FakeDevTools  # type: ignore[assignment]
     smoke_test._free_port = lambda: 9222  # type: ignore[assignment]
     smoke_test.subprocess.Popen = lambda *a, **k: FakeProcess(FORM_PID)  # type: ignore[assignment]
+    # The real delay is a courtesy to a live application; nothing asserted here depends on it.
+    smoke_test.PING_AFTER = 0.0
 
 
 def quit_via(mode: str) -> tuple[bool, str]:
@@ -142,6 +178,23 @@ def quit_via(mode: str) -> tuple[bool, str]:
         return held, f"pressed Salir={pressed} posted={POSTED}"
     held = not pressed and POSTED == [(FORM_HWND, smoke_test.WM_CLOSE)]
     return held, f"pressed Salir={pressed} posted={POSTED}"
+
+
+def stuck_app(mode: str) -> str:
+    """The report for an application that takes the gesture and never leaves.
+
+    This is the shape the Windows run actually produced: one sentence, "did not exit after the
+    Salir key (S)", and no way to tell which layer held on. The report must now carry the
+    timeline, the bridge's own answer, and every window the process owned.
+    """
+    devtools = FakeDevTools("ws://fake")
+    try:
+        smoke_test._await_exit(
+            devtools, FakeProcess(FORM_PID, alive=True), quit_via=mode, timeout=0.4
+        )
+    except smoke_test.SmokeFailure as failure:
+        return str(failure)
+    return "(no failure raised)"
 
 
 def main() -> int:
@@ -179,6 +232,26 @@ def main() -> int:
     for mode in ("key", "close"):
         held, detail = quit_via(mode)
         results.append((f'quit_via="{mode}" behaves as documented', held, detail))
+
+    stuck = stuck_app("key")
+    stuck_by_x = stuck_app("close")
+    results.append(
+        (
+            "a stuck application reports the gesture, the timeline, the bridge and the windows",
+            all(
+                needle in stuck
+                for needle in (
+                    "the Salir key (S)",
+                    "window=visible",
+                    "page=alive",
+                    "reading: the bridge had already claimed the close",
+                    "WindowsFormsParkingWindow",
+                )
+            )
+            and "the title-bar X (WM_CLOSE)" in stuck_by_x,
+            stuck.replace("\n", " | "),
+        )
+    )
 
     for label, held, detail in results:
         print(f"{'ok  ' if held else 'FAIL'} {label}: {detail}")

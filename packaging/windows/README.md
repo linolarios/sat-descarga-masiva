@@ -124,8 +124,35 @@ silencio, lo que parece «la aplicación no responde a la X» cuando en realidad
 la ventana equivocada». Por eso la ventana se elige por su título (`SAT-CFDI CONTABILIDAD`) y, si
 no aparece, el fallo lista todas las ventanas del proceso con su clase y su título.
 
+Antes de pulsar, la prueba le pregunta al bridge qué contesta para `S`
+(`activate_menu`, que es de solo lectura: contesta `exit` sin tocar su máquina de estados). Esa
+pregunta separa dos defectos que desde fuera se ven iguales —«esta compilación no contesta
+`exit`» y «contestó y no se fue»—, y el código de salida por sí solo nunca los distingue. Después
+del gesto, mientras espera, la prueba va anotando lo que hacen la ventana y la página, y manda una
+segunda sonda al bridge: si contesta `BRIDGE_CLOSED` es que el cierre **sí** llegó y el proceso no
+se fue; si contesta `ok`, es que la página nunca pidió cerrar. Un fallo se lee así:
+
+```
+the application did not leave after the Salir key (S): still running 90s later
+timeline:
+  t+  0.0s window=visible page=alive bridge='ready' status='SISTEMA LISTO' bridge after the gesture: no answer
+  t+  3.4s window=hidden page=alive bridge='ready' status='SISTEMA LISTO' bridge after the gesture: error BRIDGE_CLOSED
+reading: the bridge had already claimed the close, so the request did arrive: the process did not leave after it
+windows: 'WindowsFormsParkingWindow' title='' visible=True; 'WinForms10.Window.808' title='SAT-CFDI CONTABILIDAD' visible=False
+```
+
+`window=hidden` no es un detalle: el *teardown* de pywebview esconde el formulario antes de salir,
+así que una ventana escondida con proceso vivo dice que el cierre se recibió y el toolkit se quedó
+a medio camino; una ventana ausente con proceso vivo dice lo contrario. Son defectos distintos en
+capas distintas, y antes la prueba los reportaba con la misma frase.
+
 `quit_paths_check.py` comprueba esa selección y las dos ramas en cualquier máquina, con Win32 y
-CDP falsos (la ventana señuelo va primero, igual que en la realidad):
+CDP falsos (la ventana señuelo va primero, igual que en la realidad). Son cinco propiedades: la
+ventana correcta es la que recibe el mensaje; sin formulario el fallo nombra el título y lista lo
+que encontró; pulsar Salir no manda ningún mensaje de ventana; la X manda `WM_CLOSE` al
+formulario y no pulsa Salir; y una aplicación que acepta el gesto y no se va produce el informe
+con la traza, la respuesta del bridge y todas las ventanas del proceso. Corre también en el CI de
+Windows, antes de la prueba de humo, porque es puro Python y falla en un segundo:
 
 ```powershell
 python packaging\windows\quit_paths_check.py
@@ -140,6 +167,13 @@ python packaging\windows\smoke_test.py `
 
 No cubre el selector nativo de carpetas (necesita un clic en un diálogo del sistema) ni una
 descarga real contra el SAT (necesita una FIEL y red).
+
+Lo que sí se puede probar sin una máquina Windows está probado: `make desktop-smoke` abre una
+ventana pywebview **real** (GTK, con `DISPLAY`) y la cierra **desde la página** —Salir →
+`menu:activate` → bridge `exit` → `shutdown` → `window.destroy()` → `closed` → la vuelta del
+bucle—, que es la misma cadena de cierre hasta el toolkit, incluido el hilo que pywebview levanta
+para atender la llamada. Si esa prueba se cuelga, el cierre está roto de nuestro lado; si pasa, lo
+que queda por explicar pertenece al backend de Windows (WinForms + WebView2) y no al host.
 
 Las dos rutas se comprueban en momentos distintos, y el orden importa: `--setup` se exige **antes**
 de ejecutarlo, `--app` se exige **después** de instalar, porque es el instalador quien deja ahí el

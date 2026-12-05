@@ -92,6 +92,45 @@ def test_the_native_window_serves_the_surface_and_closes_cleanly(tmp_path: Path)
     assert surface.bridge.closed is True
 
 
+def test_the_page_can_ask_for_the_close_and_the_loop_returns(tmp_path: Path) -> None:
+    """The quit as the product does it: the *page* quits, not Python.
+
+    The test above calls ``surface.api.shutdown`` from a Python driver thread, which proves the
+    host's half. The application's real path is one step longer: the page presses Salir, the
+    bridge answers ``exit``, and the page calls ``window.pywebview.api.shutdown()``. That call
+    arrives on a thread pywebview starts for it (``util.js_bridge_call``) and the host destroys
+    the window *inside* it, so the destroy runs on a thread pywebview is still using to answer
+    the page — the exact shape the Windows runner hung in, and the reason this test exists.
+
+    If this test ever hangs, that is the finding, not a flake: the tier is opt-in for it.
+    """
+    webview = _require_environment()
+    staged = stage_runtime_assets(tmp_path / "staged", transport=TransportConfig.native())
+    surface = host.create_surface(DemoAppStateProvider(), staged, webview=webview)
+    loaded = threading.Event()
+    surface.window.events.loaded += loaded.set
+    observed: dict[str, object] = {}
+    asked = threading.Event()
+
+    def drive() -> None:
+        assert loaded.wait(20), "the page never finished loading"
+        # The page's own quit, all the way: Salir → `menu:activate` → bridge `exit` → page
+        # `shutdown` → host `window.destroy()` → toolkit `closed` → the loop returns.
+        surface.window.evaluate_js(
+            "document.dispatchEvent(new KeyboardEvent('keydown',{key:'S',bubbles:true}))"
+        )
+        observed["bridge"] = surface.window.evaluate_js(
+            "document.documentElement.dataset.satBridge"
+        )
+        asked.set()
+
+    webview.start(drive, gui=select_backend())
+
+    assert asked.is_set(), "the page never asked for the close"
+    assert observed["bridge"] in (None, "ready"), "the page never reached the bridge at all"
+    assert surface.bridge.closed is True
+
+
 def test_the_staging_root_belongs_to_the_caller_not_the_window(tmp_path: Path) -> None:
     """`create_surface` builds; whoever staged the root removes it.
 
