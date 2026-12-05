@@ -25,3 +25,8 @@ htmlcov/
 .idea/
 sat-descarga-masiva/
 !src/sat_descarga_masiva/composition/demo_assets/paquete.zip
+
+# Windows packaging: built by packaging/windows/build.ps1, never committed
+packaging/windows/dist/
+packaging/windows/Output/
+packaging/windows/vendor/
