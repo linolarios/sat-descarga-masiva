@@ -1,0 +1,342 @@
+"""La prueba de humo del instalador: instalar, abrir, usar, cerrar, actualizar.
+
+Corre en el runner de Windows, después de ``build.ps1``. No importa el paquete: habla con la
+*aplicación instalada* como lo haría una persona, y con el mismo protocolo que usan los
+navegadores de prueba (Chrome DevTools Protocol sobre el puerto de depuración que WebView2
+honra en ``WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS``).
+
+Qué prueba, en orden, y por qué cada paso importa:
+
+1. **Instalación silenciosa** del ``.exe`` que produce Inno Setup. Si el asistente no puede
+   instalar sin que nadie mire, no sirve para un contador.
+2. **Primer arranque con datos ya elegidos**: se siembra ``configuracion.conf`` como lo haría
+   una instalación anterior, con una carpeta de datos y un contribuyente. La ventana tiene que
+   reportar *ese* contribuyente — el encabezado sale del mismo resolutor que las pantallas.
+3. **Un flujo representativo**: la tecla ``[V]`` abre la pantalla de verificación, que corre
+   siete sondas locales a través del bridge y del proveedor reales. Se comprueba que la
+   pantalla se abre con contenido, y que ``Escape`` la cierra.
+4. **Cierre limpio**: ``WM_CLOSE`` a la ventana, que es la ruta que una persona usa al cerrar;
+   el proceso debe terminar con código 0.
+5. **Actualización**: se vuelve a ejecutar el instalador encima y se comprueba que la
+   configuración y la base de datos del contribuyente siguen intactas, y que la aplicación
+   vuelve a abrir con los mismos datos.
+
+Lo que **no** prueba, y se dice en el reporte: el selector nativo de carpetas (necesita un
+clic en un diálogo del sistema) y la descarga real contra el SAT (necesita una FIEL y red).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from ctypes import wintypes
+from pathlib import Path
+from typing import Any
+from urllib.error import URLError
+from urllib.request import urlopen
+
+import websocket  # websocket-client: herramienta de CI, no dependencia de la aplicación
+
+APP_EXE = "SAT-Descarga-Masiva.exe"
+APP_DIR_NAME = "SAT-CFDI Contabilidad"
+RFC = "AAA010101AAA"
+WM_CLOSE = 0x0010
+
+
+class SmokeFailure(RuntimeError):
+    """A step of the smoke test did not hold. Never a silent pass."""
+
+
+# --- Windows: procesos y ventanas -------------------------------------------
+
+
+def _windows_of(pid: int) -> list[int]:
+    """Every top-level window owned by ``pid``."""
+    user32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def callback(hwnd: int, _param: int) -> bool:
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(callback, 0)
+    return found
+
+
+def close_window(pid: int, timeout: float = 60.0) -> None:
+    """Ask the window to close the way a person does: WM_CLOSE, not a kill."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        windows = _windows_of(pid)
+        if windows:
+            ctypes.windll.user32.PostMessageW(windows[0], WM_CLOSE, 0, 0)
+            return
+        time.sleep(0.5)
+    raise SmokeFailure("the application never created a visible window")
+
+
+# --- Chrome DevTools Protocol ------------------------------------------------
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _target(port: int, timeout: float = 90.0) -> dict[str, Any]:
+    """The page target WebView2 exposes, once it exists."""
+    deadline = time.time() + timeout
+    last: Exception | None = None
+    while time.time() < deadline:
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/json", timeout=5) as response:
+                targets = json.load(response)
+            for target in targets:
+                if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+                    return target
+        except (URLError, OSError, ValueError) as error:
+            last = error
+        time.sleep(0.5)
+    raise SmokeFailure(f"WebView2 never exposed a page on port {port}: {last}")
+
+
+class DevTools:
+    """One page, one websocket, one evaluation at a time."""
+
+    def __init__(self, url: str) -> None:
+        self._socket = websocket.create_connection(url, timeout=30)
+        self._next_id = 0
+
+    def close(self) -> None:
+        self._socket.close()
+
+    def eval(self, expression: str) -> Any:
+        self._next_id += 1
+        request_id = self._next_id
+        self._socket.send(
+            json.dumps(
+                {
+                    "id": request_id,
+                    "method": "Runtime.evaluate",
+                    "params": {
+                        "expression": expression,
+                        "returnByValue": True,
+                        "awaitPromise": True,
+                    },
+                }
+            )
+        )
+        while True:
+            message = json.loads(self._socket.recv())
+            if message.get("id") != request_id:
+                continue
+            if "error" in message:
+                raise SmokeFailure(f"CDP error for {expression!r}: {message['error']}")
+            result = message["result"]["result"]
+            if result.get("subtype") == "error":
+                raise SmokeFailure(f"page error for {expression!r}: {result.get('description')}")
+            return result.get("value")
+
+    def wait_for(self, expression: str, *, timeout: float = 60.0) -> Any:
+        """Poll an expression until it is truthy, and fail naming it when it never is."""
+        deadline = time.time() + timeout
+        value: Any = None
+        while time.time() < deadline:
+            value = self.eval(expression)
+            if value:
+                return value
+            time.sleep(0.5)
+        raise SmokeFailure(f"the page never reached {expression!r}; last value: {value!r}")
+
+
+# --- the steps ---------------------------------------------------------------
+
+
+def install(setup: Path, *, label: str) -> None:
+    log = Path(tempfile.gettempdir()) / f"sat-install-{label}.log"
+    completed = subprocess.run(
+        [
+            str(setup),
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/NOCANCEL",
+            f"/LOG={log}",
+        ],
+        timeout=900,
+        check=False,
+    )
+    if completed.returncode != 0:
+        tail = log.read_text(encoding="utf-16", errors="replace")[-3000:] if log.exists() else ""
+        raise SmokeFailure(f"the installer failed ({completed.returncode}); log tail:\n{tail}")
+
+
+def seed(appdata: Path, data_root: Path) -> Path:
+    """The state a previous launch would have left: a folder, a client, a download folder."""
+    client = data_root / RFC
+    (client / "identidad").mkdir(parents=True, exist_ok=True)
+    (client / "source" / "raw").mkdir(parents=True, exist_ok=True)
+    installation = appdata / "sat-descarga"
+    installation.mkdir(parents=True, exist_ok=True)
+    config = installation / "configuracion.conf"
+    config.write_text(
+        "\n".join(
+            [
+                f"carpeta_datos={data_root}",
+                f"cliente={RFC}",
+                "carpeta_descargas=descargas",
+                "regimen=",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return config
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run_app(app: Path, *, data_root: Path, appdata: Path, expect_selected: bool) -> dict[str, Any]:
+    """Launch, prove the window works, use one screen, close cleanly. Returns what it saw."""
+    port = _free_port()
+    env = dict(os.environ)
+    env["APPDATA"] = str(appdata)
+    env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={port}"
+    process = subprocess.Popen([str(app)], env=env, cwd=str(app.parent))
+    observed: dict[str, Any] = {}
+    try:
+        devtools = DevTools(_target(port)["webSocketDebuggerUrl"])
+        try:
+            observed["bridge"] = devtools.wait_for(
+                "document.documentElement.dataset.satBridge", timeout=120
+            )
+            if observed["bridge"] != "ready":
+                raise SmokeFailure(f"the bridge never became ready: {observed['bridge']!r}")
+            observed["taxpayer"] = devtools.eval("document.documentElement.dataset.satTaxpayer")
+            observed["client"] = devtools.eval(
+                "document.querySelector('.client-value').textContent"
+            )
+            observed["credential"] = devtools.eval("document.documentElement.dataset.satCredential")
+            observed["status"] = devtools.eval(
+                "document.querySelector('.status-label').textContent"
+            )
+            observed["title"] = devtools.eval("document.title")
+            if expect_selected:
+                if observed["taxpayer"] != "selected":
+                    raise SmokeFailure(f"no taxpayer was selected: {observed}")
+                if RFC not in (observed["client"] or ""):
+                    raise SmokeFailure(f"the header does not name the client: {observed}")
+            # One representative flow: [V] runs the seven local probes through the bridge.
+            devtools.eval(
+                "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'V', bubbles: true}))"
+            )
+            devtools.wait_for(
+                "document.querySelector('#screen').getAttribute('data-screen') === 'verify'"
+            )
+            observed["panel"] = devtools.eval("document.querySelector('#screen').textContent")
+            if "CREDENCIALES" not in (observed["panel"] or ""):
+                raise SmokeFailure("the verification screen opened without its probes")
+            devtools.eval(
+                "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))"
+            )
+            devtools.wait_for(
+                "document.querySelector('#screen').getAttribute('aria-hidden') === 'true'"
+            )
+        finally:
+            devtools.close()
+        close_window(process.pid)
+    finally:
+        try:
+            code = process.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise SmokeFailure("the application did not exit after being asked to close") from None
+    if code != 0:
+        raise SmokeFailure(f"the application exited with {code}, not 0")
+    observed["exit"] = code
+    return observed
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--setup", type=Path, required=True)
+    parser.add_argument("--app", type=Path, required=True)
+    arguments = parser.parse_args()
+    setup: Path = arguments.setup
+    app: Path = arguments.app
+
+    for path in (setup, app):
+        if not path.exists():
+            raise SmokeFailure(f"missing build output: {path}")
+
+    scratch = Path(tempfile.mkdtemp(prefix="sat-smoke-"))
+    appdata = scratch / "appdata"
+    data_root = scratch / "datos"
+    data_root.mkdir(parents=True)
+
+    print(f"instalando {setup.name} ...")
+    install(setup, label="fresh")
+    config = seed(appdata, data_root)
+    before = digest(config)
+
+    print("primer arranque ...")
+    first = run_app(app, data_root=data_root, appdata=appdata, expect_selected=True)
+    print(f"  encabezado: {first['client']} | FIEL: {first['credential']} | {first['status']}")
+
+    database = data_root / "sat-descarga.sqlite3"
+    if not database.is_file():
+        raise SmokeFailure("the application never created its database in the data folder")
+
+    print("actualizando encima ...")
+    install(setup, label="upgrade")
+    if digest(config) != before:
+        raise SmokeFailure("the upgrade changed the user's configuration file")
+    if not database.is_file():
+        raise SmokeFailure("the upgrade removed the client database")
+
+    print("arranque después de la actualización ...")
+    second = run_app(app, data_root=data_root, appdata=appdata, expect_selected=True)
+    if second["client"] != first["client"]:
+        raise SmokeFailure("the upgrade changed which client the window reports")
+
+    print("primer arranque sin configuración previa (estado guiado) ...")
+    fresh_appdata = scratch / "appdata-vacia"
+    fresh_root = scratch / "datos-vacios"
+    fresh_root.mkdir(parents=True)
+    empty = run_app(app, data_root=fresh_root, appdata=fresh_appdata, expect_selected=False)
+    print(f"  encabezado: {empty['client']} | {empty['status']}")
+    if "BIENVENIDO" not in (empty["status"] or ""):
+        raise SmokeFailure(
+            f"a launch with no folder chosen did not greet the user; status was {empty['status']!r}"
+        )
+
+    print(
+        "OK: instalación, ventana, bridge, pantalla de verificación, cierre limpio, "
+        "actualización y primer arranque guiado"
+    )
+    shutil.rmtree(scratch, ignore_errors=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except SmokeFailure as failure:
+        print(f"FALLO: {failure}", file=sys.stderr)
+        raise SystemExit(1) from failure

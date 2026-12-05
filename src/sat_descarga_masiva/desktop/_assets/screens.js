@@ -106,7 +106,7 @@
     state_unavailable: "NO SE PUDO LEER LA INSTALACIÓN",
     // The data folder: not chosen yet, or chosen and gone. Two answers, because one is fixed
     // by picking a folder and the other by finding where it went.
-    no_root_chosen: "ELIGE LA CARPETA DE DATOS EN CONFIGURACIÓN",
+    no_root_chosen: "EMPECEMOS: ELIJA LA CARPETA DE SUS CLIENTES EN CONFIGURACIÓN",
     root_unavailable: "LA CARPETA ELEGIDA YA NO EXISTE",
     storage_unavailable: "NO SE PUDO ABRIR EL ALMACENAMIENTO",
     // Processing is offered only for a taxpayer with a chart, a constancia and evidence.

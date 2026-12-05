@@ -71,7 +71,9 @@
     state_unavailable: "ESTADO NO DISPONIBLE",
     // The data folder is the first thing a fresh installation lacks, so its two answers are
     // the first two reasons a person will ever read here.
-    no_root_chosen: "ELIGE LA CARPETA DE DATOS EN CONFIGURACIÓN",
+    // The first sentence a fresh installation shows, so it is a welcome and a next step
+    // rather than a diagnosis: the folder is the one thing that is missing.
+    no_root_chosen: "BIENVENIDO: ELIJA LA CARPETA DE SUS CLIENTES",
     root_unavailable: "LA CARPETA ELEGIDA YA NO EXISTE"
   };
 

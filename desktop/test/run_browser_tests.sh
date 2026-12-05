@@ -5,8 +5,9 @@
 # this runner dumps the DOM and reads that attribute. A page that never finishes
 # leaves no marker, which is a failure here — silence is not a pass.
 #
-# No server is needed: the pages load ../bridge.js and ../menu-actions.js from disk and
-# supply their own transport doubles (desktop/test/fake-bridge.js).
+# No server is needed: the pages load the packaged runtime from
+# ../../src/sat_descarga_masiva/desktop/_assets/ and supply their own transport doubles
+# (desktop/test/fake-bridge.js).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CHROME=${CHROME:-google-chrome}

@@ -1,0 +1,75 @@
+# The Windows deliverable: a frozen app and an unsigned Inno Setup installer, built on the one
+# platform that can build them. There is no cross-compilation here on purpose — PyInstaller
+# cannot freeze a Linux host into a working WebView2 application, and a green job that produced
+# an .exe nobody launched would be worse than no job at all.
+#
+# `ci.yml` is untouched: the Linux gates (`make check`, `make browser`, clean clone) keep running
+# exactly as before, and this job adds the Windows half.
+name: Windows installer
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUNBUFFERED: "1"
+  # A build-machine install, never a developer's: the app reads this and writes its
+  # `configuracion.conf` inside it, so nothing here can pick up or leave a real installation.
+  SAT_DESCARGA_INSTALL_DIR: ${{ github.workspace }}\.ci-install
+jobs:
+  installer:
+    name: installer (windows, unsigned)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: a compiler for the wizard is on PATH
+        run: choco install innosetup --no-progress -y
+      # Step 0's gate, run the way a user's machine runs the app: a wheel in a clean venv and
+      # no checkout anywhere on the path. It must stage every asset, font included.
+      - name: the wheel carries and stages its own frontend
+        shell: pwsh
+        run: |
+          python -m pip install --quiet hatchling
+          python -m hatchling build -t wheel
+          $wheel = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
+          $venv = Join-Path $env:RUNNER_TEMP "wheel-venv"
+          python -m venv $venv
+          $py = Join-Path $venv "Scripts\python.exe"
+          & $py -m pip install --quiet $wheel
+          Push-Location $env:RUNNER_TEMP
+          try {
+            & $py "$env:GITHUB_WORKSPACE\packaging\windows\check_wheel.py"
+          } finally { Pop-Location }
+      # Freeze from the installed wheel (not from the checkout) and compile the wizard. The
+      # script also vendors the WebView2 Evergreen bootstrapper when it is absent.
+      - name: freeze the app and compile the installer
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version 0.1.0
+      - name: report the artifact
+        shell: pwsh
+        run: |
+          $setup = Get-Item packaging\windows\Output\SAT-Descarga-Masiva-Setup-x64.exe
+          "SAT-Descarga-Masiva-Setup-x64.exe: {0:N1} MB (sin firmar)" -f ($setup.Length / 1MB)
+      # Install, launch, use one screen, close cleanly, upgrade over the top, and start again
+      # with no configuration at all. WebView2 is exercised because the window is WebView2.
+      - name: smoke test the installed application
+        shell: pwsh
+        run: |
+          python -m pip install --quiet -r packaging\windows\requirements-ci.txt
+          python packaging\windows\smoke_test.py `
+            --setup "packaging\windows\Output\SAT-Descarga-Masiva-Setup-x64.exe" `
+            --app "C:\Program Files\SAT-CFDI Contabilidad\SAT-Descarga-Masiva.exe"
+      - name: publish the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAT-Descarga-Masiva-Setup-x64-unsigned
+          path: packaging\windows\Output\SAT-Descarga-Masiva-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 14

@@ -12,7 +12,7 @@ google-chrome \
   --run-all-compositor-stages-before-draw \
   --virtual-time-budget=3000 \
   --screenshot="$OUT" \
-  "file://$ROOT/desktop/index.html" > /tmp/shoot_log.txt 2>&1
+  "file://$ROOT/src/sat_descarga_masiva/desktop/_assets/index.html" > /tmp/shoot_log.txt 2>&1
 echo "shoot_exit=$?" >> /tmp/shoot_log.txt
 .venv/bin/python - "$OUT" <<'PY' >> /tmp/shoot_log.txt 2>&1
 import sys
