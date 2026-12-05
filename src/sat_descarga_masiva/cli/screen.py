@@ -62,6 +62,7 @@ __all__ = [
     "activity_renderable",
     "action_list",
     "deferred_block",
+    "download_help_text",
     "error_panel",
     "header",
     "help_text",
@@ -306,6 +307,41 @@ def help_text(theme: Theme) -> RenderableType:
         Text(f"{theme.bullet} --no-animation   sin animación, líneas estables"),
         Text(f"{theme.bullet} --version        versión instalada"),
         Text(f"{theme.bullet} --help           esta ayuda"),
+    )
+    return Group(*lines)
+
+
+def download_help_text(theme: Theme) -> RenderableType:
+    """``--help`` copy for the downloader: usage, then every flag it actually parses.
+
+    The last block states the two modes and the all-or-nothing rule, because that rule
+    is the one thing a person cannot discover from a flag list: passing ``--rfc``
+    without ``--hasta`` is refused, not prompted for.
+    """
+    lines = (
+        Text(
+            "uso: SAT-Descargar --data-root CARPETA --rfc RFC "
+            "--desde AAAA-MM --hasta AAAA-MM [--ambiente produccion|pruebas]",
+            style=theme.title,
+        ),
+        Text("     SAT-Descargar [--data-root CARPETA] [--no-animation] [--version] [--help]"),
+        Text(""),
+        Text("opciones", style=theme.muted),
+        Text(f"{theme.bullet} --data-root CARPETA  raíz de datos: <CARPETA>/<RFC>/identidad/"),
+        Text(f"{theme.bullet} --rfc RFC            contribuyente a descargar"),
+        Text(f"{theme.bullet} --desde AAAA-MM      primer mes, inclusive"),
+        Text(f"{theme.bullet} --hasta AAAA-MM      último mes, inclusive"),
+        Text(f"{theme.bullet} --ambiente NOMBRE    produccion (por omisión) o pruebas"),
+        Text(f"{theme.bullet} --no-animation       sin animación, líneas estables"),
+        Text(f"{theme.bullet} --version           versión instalada"),
+        Text(f"{theme.bullet} --help              esta ayuda"),
+        Text(""),
+        Text("modos", style=theme.muted),
+        Text(f"{theme.bullet} sin --rfc: asistente interactivo, ambiente de producción"),
+        Text(
+            f"{theme.bullet} con --rfc: los cuatro datos son obligatorios; "
+            "un conjunto incompleto se rechaza"
+        ),
     )
     return Group(*lines)
 

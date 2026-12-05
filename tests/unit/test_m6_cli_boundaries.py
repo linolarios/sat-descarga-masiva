@@ -54,6 +54,7 @@ _PURE_CLI = (
 
 _PRESENTATION_CLI = (
     "cli/__main__.py",
+    "cli/descargar.py",
     "cli/main.py",
     "cli/rich_reporter.py",
     "cli/screen.py",
@@ -64,11 +65,24 @@ _PRESENTATION_CLI = (
 
 #: Packages a presentation module may name. Canonical types only: the renderer
 #: consumes engine values, it never reaches for a use case, a policy or an adapter.
+#: `application.setup` is included because its own contract says ``cli`` is one of its
+#: two consumers: it carries the readiness *vocabulary* and the failure, no adapter.
 _CANONICAL_PREFIXES = (
     f"{_PACKAGE}.domain",
     f"{_PACKAGE}.application.ports",
+    f"{_PACKAGE}.application.setup",
     f"{_PACKAGE}.cli",
 )
+
+_COMPOSITION_ROOT = f"{_PACKAGE}.composition.downloader"
+"""The one non-canonical module `cli/` may name: the downloader's wiring seam (§7b).
+
+CLI-3 said "CLI-4 will hand the CLI the real Download handler". Handing it over means
+the entry point names the composition root — and *only* that: `infrastructure` and
+`facade` stay forbidden below, so the presentation layer asks for a wired client and
+never assembles one. The import is late (inside a function) because the same module
+imports `satcfdi` at import time, which is why ``--help`` does not pay for the adapter.
+"""
 
 _ENGINE_CLOCK = f"{_PACKAGE}.application.ports.services"
 """The engine's time source. The header stamp must never be it."""
@@ -237,6 +251,7 @@ def test_every_cli_module_stays_inside_canonical_and_presentation_dependencies()
             module
             for module in imports[path]
             if not module.startswith(_CANONICAL_PREFIXES)
+            and not module.startswith(_COMPOSITION_ROOT)
             and _root(module) not in sys.stdlib_module_names
             and _root(module) != "rich"
         ]

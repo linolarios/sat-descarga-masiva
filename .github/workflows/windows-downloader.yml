@@ -1,0 +1,72 @@
+# The standalone downloader's Windows deliverable: one frozen SAT-Descargar.exe, built on the
+# one platform that can build it. There is no cross-compilation here on purpose — PyInstaller
+# cannot freeze a Linux host into a working .exe, and a green job that produced a file nobody
+# launched would be worse than no job at all, so the smoke steps below run the executable.
+#
+# `ci.yml` and `windows-installer.yml` are untouched: the Linux gates keep running as before,
+# the installer keeps shipping the window build, and this file adds the terminal half.
+name: Windows downloader
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUNBUFFERED: "1"
+jobs:
+  downloader:
+    name: downloader (windows, unsigned)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # Freeze from the installed wheel, onefile, console build. The script also asserts that
+      # the output is a single file: a stray SAT-Descargar\ folder would mean an onedir build,
+      # and then the data root would be the program folder instead of the user's.
+      - name: freeze SAT-Descargar.exe
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build-descargar.ps1 -Version 0.1.0
+      - name: the artifact is one executable, and it answers --version
+        shell: pwsh
+        run: |
+          $exe = "packaging\windows\dist\SAT-Descargar.exe"
+          if (-not (Test-Path $exe)) { throw "no se produjo $exe" }
+          if (Test-Path "packaging\windows\dist\SAT-Descargar") {
+            throw "se esperaba un solo archivo y aparecio una carpeta SAT-Descargar (onedir)"
+          }
+          $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "--version salio con $LASTEXITCODE" }
+          $help = & $exe --help
+          if ($LASTEXITCODE -ne 0) { throw "--help salio con $LASTEXITCODE" }
+          if (-not ($help -match "--data-root")) { throw "--help no documenta --data-root" }
+          "{0:N1} MB, --version y --help responden" -f $size
+      # A half-scripted argv is refused with code 2 rather than completed by a prompt: the rule
+      # that a scheduled run must fail instead of waiting for a human, proven on the real binary.
+      - name: a partial argv is refused, not prompted
+        shell: pwsh
+        run: |
+          $exe = "packaging\windows\dist\SAT-Descargar.exe"
+          & $exe --rfc AAA010101AAA --desde 2025-01
+          if ($LASTEXITCODE -ne 2) { throw "se esperaba 2, salio $LASTEXITCODE" }
+      # The double-clicked path with no installation beside it: a refusal with copy, not a crash
+      # and not a hang. stdin is a pipe with one empty line, which is what the final pause reads.
+      - name: no installation beside the executable is a clean refusal
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "packaging\windows\dist\SAT-Descargar.exe"
+          "" | & $exe
+          if ($LASTEXITCODE -ne 2) { throw "se esperaba 2, salio $LASTEXITCODE" }
+      - name: publish the executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAT-Descargar-unsigned
+          path: packaging\windows\dist\SAT-Descargar.exe
+          if-no-files-found: error
+          retention-days: 14

@@ -23,7 +23,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, TextIO, cast
+from typing import TextIO, cast
 
 from rich.console import Console
 
@@ -44,13 +44,10 @@ from sat_descarga_masiva.cli.shell import (
     ShellConfig,
     run_shell,
 )
-from sat_descarga_masiva.cli.theme import Theme, default_theme
+from sat_descarga_masiva.cli.theme import Theme, console_supports_unicode, default_theme
 from sat_descarga_masiva.cli.version import cli_version
 
 __all__ = ["Runtime", "main"]
-
-_UNICODE_PROBE: Final = "›"
-"""One glyph the theme actually uses, for the encoding probe."""
 
 
 @dataclass(frozen=True)
@@ -83,7 +80,7 @@ def main(
     """
     active = runtime if runtime is not None else default_runtime()
     theme = default_theme(
-        color_system=active.console.color_system, unicode=_supports_unicode(active.console)
+        color_system=active.console.color_system, unicode=console_supports_unicode(active.console)
     )
     try:
         options = parse_options(sys.argv[1:] if argv is None else argv)
@@ -145,15 +142,3 @@ def _report_usage(console: Console, theme: Theme, error: UsageError) -> None:
     """Explain a refused argv through the owned console, never through a traceback."""
     console.print(screen.notice(str(error), theme=theme))
     console.print(screen.notice("usa --help para ver las opciones", theme=theme))
-
-
-def _supports_unicode(console: Console) -> bool:
-    """Whether the console's stream can encode the theme's glyphs."""
-    encoding = getattr(console.file, "encoding", None)
-    if not isinstance(encoding, str) or not encoding:
-        return True
-    try:
-        _UNICODE_PROBE.encode(encoding)
-    except (LookupError, UnicodeEncodeError):
-        return False
-    return True

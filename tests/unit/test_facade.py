@@ -306,3 +306,51 @@ def test_download_without_a_sink_refuses_instead_of_crashing() -> None:
 
     with pytest.raises(ValueError, match="sink"):
         client.download(_query())
+
+
+# --- download_and_ingest_run(): the same chain with its evidence attached ---------
+
+
+def test_ingest_run_reports_outcome_artifacts_and_xmls() -> None:
+    """The downloader reports what it retained, so the facade must hand it all three."""
+    first = Package(PackageId(f"{RID}_01"), b"zip1")
+    second = Package(PackageId(f"{RID}_02"), b"zip2")
+    outcome = DownloadOutcome(
+        request_id=RID,
+        state=RequestState.COMPLETED,
+        classification=ErrorClassification.OK,
+        batches=(RequestPackages(RID, (first, second)),),
+    )
+    extracted = (ExtractedXml("u1", "ingreso", sha256_hex(b"<x/>")),)
+
+    run = _client(FakeExecutor(outcome), FakeIngester(result=extracted)).download_and_ingest_run(
+        _query()
+    )
+
+    assert run.outcome is outcome
+    assert [manifest.package_id for manifest in run.artifacts] == [
+        first.package_id,
+        second.package_id,
+    ]
+    assert [manifest.sha256 for manifest in run.artifacts] == [
+        sha256_hex(b"zip1"),
+        sha256_hex(b"zip2"),
+    ]
+    # The double answers the same tuple per package, so the flattened list has two.
+    assert run.extracted == extracted * len(run.artifacts)
+
+
+def test_ingest_run_and_the_m1_signature_cannot_disagree() -> None:
+    """``download_and_ingest`` is the same run, so one call must equal the other's tuple."""
+    outcome = DownloadOutcome(
+        request_id=RID,
+        state=RequestState.COMPLETED,
+        classification=ErrorClassification.NOT_FOUND,
+        batches=(),
+    )
+    extracted = (ExtractedXml("u1", "pago", "h"),)
+    client = _client(FakeExecutor(outcome), FakeIngester(result=extracted))
+
+    assert (
+        client.download_and_ingest(_query()) == client.download_and_ingest_run(_query()).extracted
+    )

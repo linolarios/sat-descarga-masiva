@@ -187,6 +187,14 @@ def test_the_environment_has_no_default(seams: tuple[object, object]) -> None:
 
 
 def test_satcfdi_is_imported_only_under_infrastructure() -> None:
+    """The adapter belongs to `infrastructure`, and to the one root that maps environments.
+
+    `composition/downloader.py` is the standalone downloader's wiring seam: it is the only
+    module that turns argv's environment word into a `satcfdi` `Environment`, exactly as
+    `infrastructure/sat/session.py` is the only module that builds a `SAT`. Neither the
+    engine nor `cli/` may name the library.
+    """
+    allowed = ("infrastructure/", "composition/downloader.py")
     offenders: list[str] = []
     for path in sorted(_SRC_ROOT.rglob("*.py")):
         relative = path.relative_to(_SRC_ROOT).as_posix()
@@ -196,7 +204,7 @@ def test_satcfdi_is_imported_only_under_infrastructure() -> None:
                 roots.extend(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 roots.append(node.module.split(".")[0])
-        if "satcfdi" in roots and not relative.startswith("infrastructure/"):
+        if "satcfdi" in roots and not relative.startswith(allowed):
             offenders.append(relative)
     assert offenders == []
 

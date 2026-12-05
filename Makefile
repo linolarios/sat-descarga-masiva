@@ -3,7 +3,7 @@ VENV := .venv
 BIN := $(VENV)/bin
 # `desktop_native` needs a display server + GTK/WebKit, so it is opt-in (`make desktop-smoke`).
 TEST_MARKERS := not integration and not desktop_native
-.PHONY: setup test cov lint typecheck check itest browser desktop-smoke hooks clean
+.PHONY: setup test cov lint typecheck check itest browser desktop-smoke descargar-smoke hooks clean
 BROWSER_P0_LOG := /tmp/sat-descarga-browser-p0.log
 # `--python $(BIN)/python` is not decoration: without it `uv pip install` targets whatever
 # virtualenv the caller happens to have active (a developer's shell exports VIRTUAL_ENV, CI may
@@ -45,6 +45,15 @@ browser:
 #   PYTHONPATH=/usr/lib/python3/dist-packages make desktop-smoke
 desktop-smoke:
 	$(BIN)/pytest -m desktop_native
+# The standalone downloader, exercised the way a person starts it: --help must print the
+# flags, and a half-scripted argv must exit 2 instead of turning into a prompt (a scheduled
+# run that waits for a human is the defect this rule exists to prevent). The frozen Windows
+# executable is built and launched in `.github/workflows/windows-downloader.yml`.
+descargar-smoke:
+	@$(BIN)/python -m sat_descarga_masiva.cli.descargar --help | grep -q -- --data-root
+	@$(BIN)/python -m sat_descarga_masiva.cli.descargar --rfc AAA010101AAA --desde 2025-01 >/dev/null; \
+	  test $$? -eq 2 || { echo "un conjunto parcial de argumentos debe salir con 2" >&2; exit 1; }
+	@echo "descargar-smoke: --help documentado, argv parcial rechazado"
 hooks:
 	$(BIN)/pre-commit install
 clean:

@@ -219,3 +219,57 @@ programa. Si el instalador termina con código 0 y el ejecutable no está en esa
 nombrando la carpeta esperada, listando lo que sí quedó en ella y mostrando la cola del registro de
 Inno: así «no se instaló» y «se instaló en otro lado» (`DefaultDirName`, `/DIR`, elevación) se
 distinguen sin adivinar.
+
+## El descargador independiente: `SAT-Descargar.exe`
+
+Este es el otro ejecutable de la carpeta, y no comparte build con el anterior: es un programa de
+terminal, no una ventana.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-descargar.ps1
+```
+
+Salida: `packaging\windows\dist\SAT-Descargar.exe`, **un solo archivo** (onefile, `console=True`).
+El script también falla si aparece una carpeta `dist\SAT-Descargar\`, porque eso significaría un
+build *onedir*.
+
+### Por qué onefile aquí y onedir allá
+
+No es una preferencia. El descargador toma su raíz de datos de `Path(sys.executable).parent`
+cuando está congelado, es decir *la carpeta donde el contador dejó el ejecutable*. Con un build
+onedir, `sys.executable` vive junto a `_internal\` **dentro** de la carpeta del programa, así que
+las carpetas `<RFC>\identidad\` tendrían que anidarse ahí — y una actualización las borraría. Con
+onefile, «déjalo junto a tus FIEL y haz doble clic» es literalmente cierto.
+
+Los costos se aceptan y se documentan en `SAT-Descargar.spec`: ~45 MB, unos segundos de arranque en
+frío mientras se descomprimen los catálogos, y más falsos positivos de antivirus/SmartScreen sin
+firma. Lo último se arregla firmando el binario, no cambiando el empaquetado.
+
+### Qué hace
+
+- **Sin argumentos**: asistente. Muestra la raíz de datos (la carpeta del ejecutable), deja elegir
+  el contribuyente entre las carpetas que existen, pide el rango de meses (`AAAA-MM`, ambos
+  inclusive), toma la contraseña de la FIEL y descarga **emitidos y recibidos** de cada mes.
+- **Con `--rfc`**: modo guion. `--data-root`, `--rfc`, `--desde` y `--hasta` son obligatorios; un
+  conjunto incompleto sale con código 2 en vez de convertirse en preguntas. `--ambiente pruebas`
+  solo existe aquí.
+
+La contraseña se toma de `identidad\<RFC>.clave.txt` si existe (se recorta **solo** el fin de
+línea: una contraseña puede empezar o terminar con espacios) o se pide sin eco con `getpass`.
+
+La evidencia queda en `<raíz>\<RFC>\source\`: `raw\<sha256>.zip` con su `.manifest.json`, y
+`extracted\<ingreso|egreso|traslado|pago>\<uuid>.xml`. Una segunda corrida del mismo mes no cambia
+nada: el nombre del artefacto es su hash y nada se sobrescribe. No se crea ninguna base de datos.
+
+### Códigos de salida
+
+| código | significado |
+| --- | --- |
+| `0` | todas las combinaciones mes × dirección terminaron (incluye «sin CFDI») |
+| `1` | se conservó lo descargado, pero alguna combinación no terminó (pendiente, partición, error del SAT) |
+| `2` | argumentos inválidos, carpeta inexistente o FIEL no lista |
+| `130` | interrumpido por el usuario |
+
+El CI (`windows-downloader.yml`) compila el `.exe`, comprueba que sea **un** archivo, ejecuta
+`--version` y `--help`, y verifica el rechazo de un argv parcial y de una instalación ausente.
+

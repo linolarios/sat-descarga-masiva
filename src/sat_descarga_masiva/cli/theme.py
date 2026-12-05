@@ -27,8 +27,12 @@ from dataclasses import dataclass
 from typing import Final
 
 from rich.box import ASCII, SQUARE, Box
+from rich.console import Console
 
-__all__ = ["Theme", "default_theme"]
+__all__ = ["Theme", "console_supports_unicode", "default_theme"]
+
+_UNICODE_PROBE: Final = "›"
+"""One glyph the theme actually uses, for the encoding probe."""
 
 _PALETTE: Final[dict[str, str]] = {
     "title": "bold cyan",
@@ -99,3 +103,22 @@ def default_theme(*, color_system: str | None, unicode: bool) -> Theme:
         prompt=glyphs["prompt"],
         bullet=glyphs["bullet"],
     )
+
+
+def console_supports_unicode(console: Console) -> bool:
+    """Whether the console's stream can encode the theme's glyphs.
+
+    The console already knows its own stream and encoding, so this asks it rather than
+    reading ``sys.stdout`` — the one place the CLI is allowed to open a surface keeps
+    that knowledge. A stream with no usable ``encoding`` is treated as capable: the
+    alternative is guessing "no" and drawing ASCII on a terminal that could have shown
+    the real glyphs.
+    """
+    encoding = getattr(console.file, "encoding", None)
+    if not isinstance(encoding, str) or not encoding:
+        return True
+    try:
+        _UNICODE_PROBE.encode(encoding)
+    except (LookupError, UnicodeEncodeError):
+        return False
+    return True

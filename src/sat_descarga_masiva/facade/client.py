@@ -5,15 +5,20 @@ Manifest per downloaded package, and hands each to the ingest use case. It
 contains NO SAT/accounting/fiscal/persistence/retry logic — those belong to
 the application use cases and infrastructure adapters.
 
-Two entry points, and the difference between them is deliberate:
+Three entry points, and the difference between them is deliberate:
 
 - :meth:`SatDownloadClient.download` — **Download only**. It stores each package
   as immutable evidence and stops. Extraction, classification, parsing and
   accounting belong to Process (§7), which is why this path takes no extractor.
 - :meth:`SatDownloadClient.download_and_ingest` — Download **and** ingest, the
-  M1 chain the live acceptance test exercises.
+  M1 chain the live acceptance test exercises. It answers the extracted XMLs and
+  nothing else, which is all M1 needs.
+- :meth:`SatDownloadClient.download_and_ingest_run` — the same chain, answering the
+  whole :class:`IngestRun`. The standalone downloader reports what it retained
+  (packages, XMLs, the canonical outcome), and it must not re-count or re-derive
+  either fact, so the full result is the facade's to return, not the CLI's to guess.
 
-Both build their manifests through the same helper, because package provenance is
+All three build their manifests through the same helper, because package provenance is
 the one thing that must never be recomputed differently: a partitioned run issues
 several SAT requests, so a manifest is stamped with the ``RequestPackages`` batch
 that actually produced the package — never with ``outcome.request_id``, which only
@@ -54,6 +59,22 @@ class DownloadRun:
 
     outcome: DownloadOutcome
     artifacts: tuple[Manifest, ...]
+
+
+@dataclass(frozen=True)
+class IngestRun:
+    """What a Download+Ingest run produced, in the run's own vocabulary.
+
+    ``artifacts`` holds one manifest per package the ingester accepted — the same
+    manifest the sink stored — and ``extracted`` is the flattened XML list the
+    ingester returned, in SAT request order. Nothing here is recomputed: a caller
+    that wants counts reads them off these tuples instead of scanning the source
+    folder, which would race with its own writes and count somebody else's run.
+    """
+
+    outcome: DownloadOutcome
+    artifacts: tuple[Manifest, ...]
+    extracted: tuple[ExtractedXml, ...]
 
 
 class _Executor(Protocol):
@@ -108,13 +129,24 @@ class SatDownloadClient:
         return DownloadRun(outcome=outcome, artifacts=tuple(artifacts))
 
     def download_and_ingest(self, query: DownloadQuery) -> tuple[ExtractedXml, ...]:
+        """Download and ingest, answering where the run got to.
+
+        Kept as the M1 signature; :meth:`download_and_ingest_run` is the same run
+        with its evidence attached, so the two can never disagree.
+        """
+        return self.download_and_ingest_run(query).extracted
+
+    def download_and_ingest_run(self, query: DownloadQuery) -> IngestRun:
+        """Download, persist, extract — and answer the outcome plus what it retained."""
         outcome = self._executor.execute(query)
+        artifacts: list[Manifest] = []
         results: list[ExtractedXml] = []
         for batch in outcome.batches:
             for package in batch.packages:
                 manifest = self._manifest(query, package, batch.request_id)
                 results.extend(self._ingester.ingest(package, manifest))
-        return tuple(results)
+                artifacts.append(manifest)
+        return IngestRun(outcome=outcome, artifacts=tuple(artifacts), extracted=tuple(results))
 
     def _manifest(self, query: DownloadQuery, package: Package, request_id: RequestId) -> Manifest:
         """One §6 manifest, stamped with the SAT request that produced the package."""
