@@ -14,11 +14,11 @@ noticed, and a missing table is an error rather than a vacuous pass.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 from sat_descarga_masiva.desktop.menu_map import EXIT_KEY, MENU_COMMANDS, MENU_KEYS
+from sat_descarga_masiva.desktop.runtime_assets import RUNTIME_ASSETS_DIR
 
-_FRONTEND = Path(__file__).resolve().parents[2] / "desktop"
+_FRONTEND = RUNTIME_ASSETS_DIR
 
 #: The one literal in the frontend that names an application command.
 _TABLE = re.compile(r"var COMMANDS = \{(?P<body>[^}]*)\};")

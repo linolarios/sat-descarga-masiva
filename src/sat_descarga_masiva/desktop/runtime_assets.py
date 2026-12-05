@@ -1,35 +1,38 @@
 """The exact files a desktop surface ships, and the only way to stage them.
 
-The repo's ``desktop/`` is a *design* directory: beside the page it holds
-``design/`` (the pinned reference PNG and its measurement evidence), ``tools/``
-(the capture and measurement scripts) and ``test/`` (the browser spec pages). None
-of that belongs inside a window, and "serve the directory and filter the paths"
-would make that a promise a regex has to keep. So the runtime is an **allowlist
-copied into a staging root**: a file that is not named here does not exist for the
-surface, and ``/design/...`` is a 404 because there is nothing to serve, not because
-a rule refused it.
+The runtime is **package data**, not a path beside the checkout. ``_assets/`` lives inside
+``sat_descarga_masiva.desktop`` and is resolved through ``importlib.resources`` — the same
+mechanism ``composition.demo_assets`` already uses — so the allowlist is found by an editable
+install, by a wheel installed into a clean virtualenv, and by a frozen (PyInstaller) build,
+none of which has a source checkout to walk to. That walk was the bug this module exists to
+close: ``parents[3] / "desktop"`` names the repository, and a wheel ships no repository.
+
+The repo's ``desktop/`` is now only the *design* directory: ``design/`` (the pinned reference
+PNG and its measurement evidence), ``tools/`` (the capture and measurement scripts) and
+``test/`` (the browser spec pages). None of that belongs inside a window, and "serve the
+directory and filter the paths" would make "these files are unreachable" a promise a regex
+has to keep. So the runtime is an **allowlist copied into a staging root**: a file that is not
+named here does not exist for the surface, and a listed file that is missing is a hard error —
+a partially staged surface opens a window with missing styles or a broken font, which looks
+like a rendering bug and is not one.
 
 ``transport-config.js`` is the one generated entry: the same source ships with
-``{mode:"none"}`` (used by the plain ``file://`` screenshot path) and is rewritten
-per launch, so the transport is *chosen* by the launcher rather than sniffed at
-runtime. A surface that guessed would eventually guess wrong and silently talk to
-the wrong thing.
-
-Staging is a hard error if any listed file is missing: a partially staged surface
-opens a window with missing styles or a broken font, which looks like a rendering
-bug and is not one.
+``{mode:"none"}`` (used by the plain ``file://`` screenshot path) and is rewritten per
+launch, so the transport is *chosen* by the launcher rather than sniffed at runtime. A
+surface that guessed would eventually guess wrong and silently talk to the wrong thing.
 """
 
 from __future__ import annotations
 
 import json
-import shutil
 from dataclasses import dataclass
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Final
 
 __all__ = [
-    "DEFAULT_SOURCE_DIR",
+    "ASSET_SUBDIR",
     "DESIGN_INSTANT",
     "MODE_CLOCK_FROZEN",
     "MODE_CLOCK_LIVE",
@@ -38,16 +41,28 @@ __all__ = [
     "MODE_NATIVE",
     "MODE_STATIC",
     "RUNTIME_ASSETS",
+    "RUNTIME_ASSETS_DIR",
+    "RUNTIME_PACKAGE",
     "TRANSPORT_CONFIG_ASSET",
     "RuntimeAssetError",
     "TransportConfig",
+    "default_source",
     "stage_runtime_assets",
 ]
 
-#: ``<repo>/desktop`` — the design directory the runtime is staged *from*.
-DEFAULT_SOURCE_DIR: Final[Path] = Path(__file__).resolve().parents[3] / "desktop"
+#: The package that owns the runtime assets.
+RUNTIME_PACKAGE: Final[str] = "sat_descarga_masiva.desktop"
 
-#: Everything a surface needs, and nothing else. Paths are relative to ``desktop/``.
+#: The subdirectory inside it; every path in :data:`RUNTIME_ASSETS` is relative to this.
+ASSET_SUBDIR: Final[str] = "_assets"
+
+#: The same directory as a plain path, for the tools that need one: headless Chrome loads
+#: ``index.html`` by ``file://`` and the pixel/browser gates read the markup. Staging never
+#: uses it — a frozen build need not expose the package as a directory, so the copy path goes
+#: through :func:`default_source` and ``importlib.resources`` instead.
+RUNTIME_ASSETS_DIR: Final[Path] = Path(__file__).resolve().parent / ASSET_SUBDIR
+
+#: Everything a surface needs, and nothing else. Paths are relative to ``_assets/``.
 RUNTIME_ASSETS: Final[tuple[str, ...]] = (
     "index.html",
     "styles.css",
@@ -87,10 +102,20 @@ DESIGN_INSTANT: Final[dict[str, int]] = {
 }
 
 
-class RuntimeAssetError(RuntimeError):
-    """A listed runtime asset is missing from the source tree."""
+def default_source() -> Traversable:
+    """The allowlist's home, as ``importlib.resources`` sees it.
 
-    def __init__(self, missing: tuple[str, ...], source: Path) -> None:
+    A ``Traversable`` rather than a ``Path`` on purpose: the wheel, an editable install and a
+    frozen build answer this question three different ways, and every one of them can be read
+    — which a hard-coded directory walk cannot promise.
+    """
+    return files(RUNTIME_PACKAGE).joinpath(ASSET_SUBDIR)
+
+
+class RuntimeAssetError(RuntimeError):
+    """A listed runtime asset is missing from the source."""
+
+    def __init__(self, missing: tuple[str, ...], source: object) -> None:
         super().__init__(f"the desktop source {source} is missing {list(missing)}")
         self.missing = missing
         self.source = source
@@ -154,15 +179,21 @@ def stage_runtime_assets(
     dest: Path,
     *,
     transport: TransportConfig,
-    source: Path | None = None,
+    source: Traversable | None = None,
 ) -> Path:
     """Copy the allowlist into ``dest`` and write the transport config.
 
+    ``source`` defaults to the packaged ``_assets/`` and exists for the callers that stage a
+    deliberately different tree: the dev server, the browser/pixel fixtures and the native
+    smoke test pass one so they can prove what a broken source does.
+
     Returns ``dest`` so a caller can write ``staged = stage_runtime_assets(...)`` and
     keep the one path it will later clean up. Every entry is copied (no symlinks, no
-    directory trees), which is what makes the staged root *exactly* the allowlist.
+    directory trees), which is what makes the staged root *exactly* the allowlist. The bytes
+    are read through the ``Traversable`` rather than copied by path, so a frozen build whose
+    package is not a directory still stages the same files.
     """
-    root = DEFAULT_SOURCE_DIR if source is None else source
+    root: Traversable = default_source() if source is None else source
     missing = tuple(name for name in RUNTIME_ASSETS if not (root / name).is_file())
     if missing:
         raise RuntimeAssetError(missing, root)
@@ -171,7 +202,7 @@ def stage_runtime_assets(
     for name in RUNTIME_ASSETS:
         target = dest / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, target)
+        target.write_bytes((root / name).read_bytes())
 
     (dest / TRANSPORT_CONFIG_ASSET).write_text(transport.script(), encoding="utf-8")
     return dest

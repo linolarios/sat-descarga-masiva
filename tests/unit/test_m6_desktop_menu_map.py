@@ -14,14 +14,14 @@ is the one that keeps this table from drifting away from the markup.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
 from sat_descarga_masiva.application.ports.desktop import AppCommand
 from sat_descarga_masiva.desktop import menu_map
+from sat_descarga_masiva.desktop.runtime_assets import RUNTIME_ASSETS_DIR
 
-_DESKTOP = Path(__file__).resolve().parents[2] / "desktop"
+_DESKTOP = RUNTIME_ASSETS_DIR
 
 
 def _data_keys() -> tuple[str, ...]:

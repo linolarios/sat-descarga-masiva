@@ -15,12 +15,12 @@ asserted twice — once in the markup/CSS, once in the module's own defaults.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenAction, ScreenName
+from sat_descarga_masiva.desktop.runtime_assets import RUNTIME_ASSETS_DIR
 from sat_descarga_masiva.desktop.screen_map import SCREEN_ACTIONS
 
-_FRONTEND = Path(__file__).resolve().parents[2] / "desktop"
+_FRONTEND = RUNTIME_ASSETS_DIR
 
 
 def _source(name: str) -> str:

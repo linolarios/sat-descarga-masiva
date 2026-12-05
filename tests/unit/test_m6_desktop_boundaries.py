@@ -27,10 +27,12 @@ import ast
 import sys
 from pathlib import Path
 
+from sat_descarga_masiva.desktop.runtime_assets import RUNTIME_ASSETS_DIR
+
 _PACKAGE = "sat_descarga_masiva"
 _SRC = Path(__file__).resolve().parents[2] / "src" / _PACKAGE
 _DESKTOP_DIR = _SRC / "desktop"
-_FRONTEND = Path(__file__).resolve().parents[2] / "desktop"
+_FRONTEND = RUNTIME_ASSETS_DIR
 
 #: What an adapter module may name, besides the standard library.
 _ALLOWED_PREFIXES = (f"{_PACKAGE}.application.ports", f"{_PACKAGE}.desktop")

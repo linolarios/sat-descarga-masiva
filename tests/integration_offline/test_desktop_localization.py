@@ -319,7 +319,8 @@ def test_the_static_snapshot_still_paints_the_designs_own_literals() -> None:
     The P2 rule that hides the literals in every other mode must not touch this one, and
     the footer reads the same word it will read in a window.
     """
-    dom = run_chrome(f"file://{ROOT / 'desktop' / 'index.html'}", mode="dom")
+    page = ROOT / "src" / "sat_descarga_masiva" / "desktop" / "_assets" / "index.html"
+    dom = run_chrome(f"file://{page}", mode="dom")
 
     assert 'data-sat-mode="none"' in dom
     assert "ACME SA DE CV" in dom

@@ -1,11 +1,12 @@
 """M6-DESKTOP-P1: the staged surface is exactly the runtime allowlist.
 
-`desktop/` is a design directory as well as a page: it holds `design/` (the pinned
-reference PNG and its evidence), `tools/` (capture and measurement scripts) and
-`test/` (the browser spec pages). Serving that directory and filtering paths would
-make "these are the only files reachable" a promise a regex has to keep. Instead the
-runtime is an allowlist **copied** into a staging root, and these tests prove the
-staged tree is exactly that list — no extra file, no missing file, no directory.
+The runtime is **package data** (`sat_descarga_masiva/desktop/_assets/`) and the repo
+`desktop/` is now only the design directory: `design/` (the pinned reference PNG and its
+evidence), `tools/` (capture and measurement scripts) and `test/` (the browser spec
+pages). Serving either directory and filtering paths would make "these are the only
+files reachable" a promise a regex has to keep. Instead the runtime is an allowlist
+**copied** into a staging root, and these tests prove the staged tree is exactly that
+list — no extra file, no missing file, no directory.
 
 Three of them exist to catch a future mistake rather than a current one:
 
@@ -33,13 +34,19 @@ import pytest
 from sat_descarga_masiva.desktop import runtime_assets
 from sat_descarga_masiva.desktop.runtime_assets import (
     RUNTIME_ASSETS,
+    RUNTIME_ASSETS_DIR,
     TRANSPORT_CONFIG_ASSET,
     RuntimeAssetError,
     TransportConfig,
     stage_runtime_assets,
 )
 
-_DESKTOP = Path(__file__).resolve().parents[2] / "desktop"
+#: The shipped runtime, as package data: the tree a wheel and a frozen build carry.
+_ASSETS = RUNTIME_ASSETS_DIR
+
+#: The repo design directory: it holds the specs, the tools and the reference PNG, and it
+#: must never be what a window serves.
+_DESIGN = Path(__file__).resolve().parents[2] / "desktop"
 
 
 def _staged(tmp_path: Path, transport: TransportConfig) -> Path:
@@ -79,8 +86,8 @@ def test_the_allowlist_is_the_agreed_manifest() -> None:
     )
 
 
-def test_every_listed_asset_exists_in_the_source_tree() -> None:
-    missing = [name for name in RUNTIME_ASSETS if not (_DESKTOP / name).is_file()]
+def test_every_listed_asset_exists_in_the_packaged_tree() -> None:
+    missing = [name for name in RUNTIME_ASSETS if not (_ASSETS / name).is_file()]
 
     assert missing == []
 
@@ -103,7 +110,7 @@ def test_the_staged_tree_is_exactly_the_allowlist(
 
 @pytest.mark.parametrize("name", ["design", "tools", "test"])
 def test_a_design_directory_is_never_staged(tmp_path: Path, name: str) -> None:
-    assert (_DESKTOP / name).is_dir(), f"{name}/ is part of the design directory"
+    assert (_DESIGN / name).is_dir(), f"{name}/ is part of the design directory"
     staged = _staged(tmp_path, TransportConfig.native())
 
     assert not (staged / name).exists()
@@ -111,7 +118,7 @@ def test_a_design_directory_is_never_staged(tmp_path: Path, name: str) -> None:
 
 def test_the_unreferenced_font_is_not_copied(tmp_path: Path) -> None:
     # The design source font appears in no @font-face, so the runtime does not ship it.
-    assert (_DESKTOP / "assets/fonts/PerfectDOSVGA437.ttf").is_file()
+    assert (_DESIGN / "assets/fonts/PerfectDOSVGA437.ttf").is_file()
 
     staged = _staged(tmp_path, TransportConfig.native())
 
@@ -138,7 +145,7 @@ def test_every_local_reference_resolves_inside_the_staged_tree(tmp_path: Path) -
 
 
 def test_the_source_transport_config_is_the_static_default() -> None:
-    assert _transport_payload(_DESKTOP / TRANSPORT_CONFIG_ASSET) == {"mode": "none"}
+    assert _transport_payload(_ASSETS / TRANSPORT_CONFIG_ASSET) == {"mode": "none"}
 
 
 def test_the_native_launch_rewrites_the_transport(tmp_path: Path) -> None:

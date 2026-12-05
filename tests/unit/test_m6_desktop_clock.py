@@ -21,13 +21,12 @@ all disagree), and a locale call inside a renderer is a hidden dependency.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from sat_descarga_masiva.desktop.runtime_assets import RUNTIME_ASSETS
+from sat_descarga_masiva.desktop.runtime_assets import RUNTIME_ASSETS, RUNTIME_ASSETS_DIR
 
-_FRONTEND = Path(__file__).resolve().parents[2] / "desktop"
+#: The shipped scripts, as package data: the same directory a wheel and a frozen build carry.
+_FRONTEND = RUNTIME_ASSETS_DIR
 
 #: Every JavaScript file the surface actually ships. `transport-config.js` is generated
 #: at launch, so its repo copy is the static default and carries no logic either.
