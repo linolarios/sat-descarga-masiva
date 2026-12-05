@@ -6,7 +6,8 @@ WinForms process owns infrastructure windows besides its form, so the message we
 ignores it — indistinguishable from "the application ignores the X".
 
 This check reproduces that shape on any machine. Win32 is faked (the decoy window is listed first,
-exactly like the parking window), CDP is faked, and the six properties that matter are asserted:
+exactly like the parking window), CDP is faked, and the seven properties that matter are
+asserted:
 
 1. a launch that exits before exposing a page fails immediately, naming the exit code and the
    windows it owned — never a 90 s wait for a port that cannot open;
@@ -18,16 +19,21 @@ exactly like the parking window), CDP is faked, and the six properties that matt
 6. an application that takes the gesture and never leaves is reported with the gesture, the
    timeline, the bridge's own answer and every window of the process — because the Windows run
    that started this file only ever said "did not exit after the Salir key (S)", and that
-   sentence cannot tell the four possible failures apart.
+   sentence cannot tell the four possible failures apart;
+7. a launch that died before the window existed carries the frozen entry point's own startup log
+   — facts and traceback — next to the port failure, because the real exception used to sit
+   unread in a modal dialog while the report said only "WebView2 never exposed a page".
 
-Run ``python packaging\\windows\\quit_paths_check.py``. Exit code 0 means all six hold.
+Run ``python packaging\\windows\\quit_paths_check.py``. Exit code 0 means all seven hold.
 """
 
 from __future__ import annotations
 
 import ctypes
 import json
+import shutil
 import sys
+import tempfile
 import types
 from pathlib import Path
 from typing import Any
@@ -205,6 +211,49 @@ def stuck_app(mode: str) -> str:
     return "(no failure raised)"
 
 
+def crash_report() -> str:
+    """The report for a launch that died before the window existed.
+
+    The Windows run produced one sentence — "WebView2 never exposed a page" — while the real
+    exception sat unread in an "Unhandled exception in script" dialog. The report must carry the
+    frozen entry point's own log, facts and traceback included, next to the port failure.
+    """
+    scratch = Path(tempfile.mkdtemp(prefix="sat-crash-"))
+    appdata = scratch / "appdata"
+    logs = appdata.joinpath(*smoke_test.STARTUP_LOG_PARTS)
+    logs.mkdir(parents=True)
+    name = "startup-20261204T101500000000Z.log"
+    (logs / name).write_text(
+        "sat-descarga startup\nfrozen: True\nassets: index.html=present\n"
+        "\nUNHANDLED EXCEPTION\n"
+        "Traceback (most recent call last):\n"
+        '  File "entry.py", line 1, in <module>\n'
+        "ImportError: cannot import name 'clr'\n",
+        encoding="utf-8",
+    )
+
+    def never_exposes(port: int, *, process: Any = None, timeout: float = 90.0) -> Any:
+        state = "still running"
+        raise smoke_test.SmokeFailure(f"WebView2 never exposed a page on port {port} ({state})")
+
+    real_target, real_popen = smoke_test._target, smoke_test.subprocess.Popen
+    smoke_test._target = never_exposes
+    smoke_test.subprocess.Popen = lambda *a, **k: FakeProcess(FORM_PID, alive=True)
+    try:
+        smoke_test.run_app(
+            Path("SAT-Descarga-Masiva.exe"),
+            data_root=scratch / "datos",
+            appdata=appdata,
+            expect_selected=False,
+        )
+    except smoke_test.SmokeFailure as failure:
+        return str(failure)
+    finally:
+        smoke_test._target, smoke_test.subprocess.Popen = real_target, real_popen
+        shutil.rmtree(scratch, ignore_errors=True)
+    return "(no failure raised)"
+
+
 def main() -> int:
     install_fakes()
     results: list[tuple[str, bool, str]] = []
@@ -272,6 +321,24 @@ def main() -> int:
             )
             and "the title-bar X (WM_CLOSE)" in stuck_by_x,
             stuck.replace("\n", " | "),
+        )
+    )
+
+    crash = crash_report()
+    results.append(
+        (
+            "a launch that died before the window carries its startup log and traceback",
+            all(
+                needle in crash
+                for needle in (
+                    "never exposed a page",
+                    "startup-20261204T101500000000Z.log",
+                    "frozen: True",
+                    "UNHANDLED EXCEPTION",
+                    "cannot import name 'clr'",
+                )
+            ),
+            crash.replace("\n", " | "),
         )
     )
 

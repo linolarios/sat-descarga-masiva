@@ -70,6 +70,25 @@ WINDOW_TITLE = "SAT-CFDI CONTABILIDAD"
 #: so the variable name is repeated here. The application wires it into pywebview's
 #: ``REMOTE_DEBUGGING_PORT`` setting, which is what makes WebView2 listen.
 DEBUG_PORT_ENV = "SAT_DESCARGA_REMOTE_DEBUGGING_PORT"
+#: The overrides that move an installation's configuration, data folder, database and launch
+#: workspace. Repeated from the package for the same reason as the debug port: this harness must
+#: not import the application. A launch started with them unset is the launch a contador gets —
+#: ``installation_directory()`` falls back to ``%APPDATA%\\sat-descarga``, which is exactly what
+#: ``run_app`` seeds — so a CI build inheriting ``SAT_DESCARGA_INSTALL_DIR`` would be testing a
+#: different installation from the one it just wrote.
+INSTALL_OVERRIDE_ENVS = (
+    "SAT_DESCARGA_INSTALL_DIR",
+    "SAT_DESCARGA_DATA_ROOT",
+    "SAT_DESCARGA_DB_PATH",
+    "SAT_DESCARGA_LAUNCH_DIR",
+)
+#: Where the frozen entry point records a start-up:
+#: ``%APPDATA%\\sat-descarga\\logs\\startup-*.log``. It is written before the window exists, so it
+#: is the only evidence a launch that dies behind an "Unhandled exception in script" dialog
+#: leaves. The name carries a UTC timestamp, so the newest file is the greatest name and no
+#: ``stat()`` has to succeed to find it.
+STARTUP_LOG_PARTS = ("sat-descarga", "logs")
+STARTUP_LOG_PATTERN = "startup-*.log"
 RFC = "AAA010101AAA"
 WM_CLOSE = 0x0010
 #: How long the application has to leave after the quit gesture. Generous on purpose: this runs
@@ -568,6 +587,53 @@ def _await_exit(
     )
 
 
+def _newest_startup_log(appdata: Path) -> Path | None:
+    """The newest log the frozen entry point wrote for this launch, if it wrote one."""
+    directory = appdata.joinpath(*STARTUP_LOG_PARTS)
+    try:
+        candidates = list(directory.glob(STARTUP_LOG_PATTERN))
+    except OSError:
+        return None
+    return max(candidates, key=lambda path: path.name) if candidates else None
+
+
+def _captured_stderr(process: subprocess.Popen[bytes]) -> str:
+    """Whatever the process wrote to stderr, once it has exited.
+
+    A process still alive is not read: an anonymous pipe has no non-blocking read on Windows, and
+    the dialog case keeps its traceback in the startup log anyway. The bootloader writes to stderr
+    *before* Python starts, which is the one failure the log cannot see.
+    """
+    stream = getattr(process, "stderr", None)
+    if stream is None or process.poll() is None:
+        return ""
+    try:
+        return stream.read().decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
+def _startup_report(appdata: Path, process: subprocess.Popen[bytes]) -> str:
+    """Why the launch never exposed a page: its own startup log and its stderr, verbatim.
+
+    The smoke test used to answer only "WebView2 never exposed a page", while the real exception
+    sat in a modal dialog nobody read. This is the paragraph that replaces that sentence.
+    """
+    log = _newest_startup_log(appdata)
+    if log is None:
+        where = appdata.joinpath(*STARTUP_LOG_PARTS)
+        log_text = f"no startup log was written under {where}"
+    else:
+        try:
+            body = log.read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            log_text = f"startup log {log.name} could not be read: {error}"
+        else:
+            log_text = f"startup log {log.name}:\n{body}"
+    stderr = _captured_stderr(process) or "(nothing, or the process is still running)"
+    return f"{log_text}\napplication stderr: {stderr}"
+
+
 def run_app(
     app: Path,
     *,
@@ -588,10 +654,21 @@ def run_app(
     env = dict(os.environ)
     env["APPDATA"] = str(appdata)
     env[DEBUG_PORT_ENV] = str(port)
-    process = subprocess.Popen([str(app)], env=env, cwd=str(app.parent))
+    # The application runs the way a contador runs it: no override inherited from the build
+    # machine's shell can point it at an installation other than the ``appdata`` this launch was
+    # seeded with — and unset is also what a real user's machine has.
+    for name in INSTALL_OVERRIDE_ENVS:
+        env.pop(name, None)
+    # stderr is kept: the bootloader writes there when Python itself never starts, which is the
+    # one failure the startup log cannot see.
+    process = subprocess.Popen([str(app)], env=env, cwd=str(app.parent), stderr=subprocess.PIPE)
     observed: dict[str, Any] = {"quit": quit_via}
     try:
-        devtools = DevTools(_target(port, process=process)["webSocketDebuggerUrl"])
+        try:
+            target = _target(port, process=process)
+        except SmokeFailure as failure:
+            raise SmokeFailure(f"{failure}\n\n{_startup_report(appdata, process)}") from failure
+        devtools = DevTools(target["webSocketDebuggerUrl"])
         try:
             observed.update(_observe_surface(devtools, expect_selected=expect_selected))
             # The contract before the gesture: an application that does not answer `exit`
@@ -611,6 +688,9 @@ def run_app(
         if process.poll() is None:  # a launch never outlives the step that started it
             process.kill()
             process.wait()
+        stream = getattr(process, "stderr", None)
+        if stream is not None:
+            stream.close()
     if observed["exit"] != 0:
         raise SmokeFailure(f"the application exited with {observed['exit']}, not 0")
     return observed

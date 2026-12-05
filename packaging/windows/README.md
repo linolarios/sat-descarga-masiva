@@ -117,6 +117,38 @@ Chrome DevTools Protocol sobre el puerto que el host abre para la prueba: el pue
 pywebview construye su propio `AdditionalBrowserArguments`, así que WebView2 nunca lee esa
 variable.
 
+### El registro de arranque
+
+La compilación es `console=False`: si el arranque revienta antes de que exista la ventana, la
+excepción solo tiene un sitio a donde ir —un diálogo modal «Unhandled exception in script»— y el
+proceso se queda vivo detrás de él. Nada en disco, nada en stderr, nada que la prueba de humo
+pueda leer; por eso el síntoma fue «WebView2 nunca expuso una página» sin más.
+
+`entry.py` escribe, **antes** de importar el paquete, los hechos del arranque, y si el arranque
+muere de forma inesperada añade la traza **al mismo archivo**:
+
+`%APPDATA%\sat-descarga\logs\startup-<UTC>.log`
+
+- **Fuera de `Program Files`**, porque ahí no se puede escribir con una instalación normal.
+- **No** bajo `SAT_DESCARGA_INSTALL_DIR`: un diagnóstico no debe mudarse con una variable que
+  solo define el CI, o el archivo acabaría donde nadie lo busca.
+- Contiene rutas, booleanos y conteos: si el ejecutable está congelado, dónde quedó `_MEIPASS`,
+  si cada nombre de `RUNTIME_ASSETS` existe dentro del paquete, qué lista `default_source()`… y
+  la traza. **Nunca** credenciales, llaves privadas ni contenido de CFDI.
+- La salida limpia (`SystemExit`, incluido `0`) no se registra como falla: solo una muerte
+  inesperada añade la traza, y la excepción se vuelve a lanzar para que el fallo siga a la vista.
+
+Cuando el puerto no abre, `smoke_test.py` lee el `startup-*.log` más reciente y lo imprime junto
+con el stderr del proceso (cuando ya terminó), de modo que el CI muestra la excepción real en vez
+de «WebView2 never exposed a page».
+
+La prueba arranca la aplicación **como la arranca un contador**: define `APPDATA` a una carpeta
+temporal y borra de su entorno los cuatro overrides que mueven una instalación
+(`SAT_DESCARGA_INSTALL_DIR`, `SAT_DESCARGA_DATA_ROOT`, `SAT_DESCARGA_DB_PATH`,
+`SAT_DESCARGA_LAUNCH_DIR`). Sin ese borrado, el CI —que exporta `SAT_DESCARGA_INSTALL_DIR` para
+la máquina de compilación— haría que la aplicación leyera una instalación vacía y la comprobación
+del cliente sembrado no probaría nada.
+
 Las **dos** formas de salir se prueban, porque son dos y una persona usa las dos: la primera
 ventana se va con la tecla **Salir** (`S`) —bridge `exit` → página `shutdown` → host
 `window.destroy()`, el camino de la propia aplicación— y la que sigue a la actualización se va con
@@ -150,12 +182,15 @@ a medio camino; una ventana ausente con proceso vivo dice lo contrario. Son defe
 capas distintas, y antes la prueba los reportaba con la misma frase.
 
 `quit_paths_check.py` comprueba esa selección y las dos ramas en cualquier máquina, con Win32 y
-CDP falsos (la ventana señuelo va primero, igual que en la realidad). Son cinco propiedades: la
-ventana correcta es la que recibe el mensaje; sin formulario el fallo nombra el título y lista lo
-que encontró; pulsar Salir no manda ningún mensaje de ventana; la X manda `WM_CLOSE` al
-formulario y no pulsa Salir; y una aplicación que acepta el gesto y no se va produce el informe
-con la traza, la respuesta del bridge y todas las ventanas del proceso. Corre también en el CI de
-Windows, antes de la prueba de humo, porque es puro Python y falla en un segundo:
+CDP falsos (la ventana señuelo va primero, igual que en la realidad). Son siete propiedades: un
+arranque que termina antes de exponer la página falla de inmediato nombrando su código de salida;
+la ventana correcta es la que recibe el mensaje; sin formulario el fallo nombra el título y lista
+lo que encontró; pulsar Salir no manda ningún mensaje de ventana; la X manda `WM_CLOSE` al
+formulario y no pulsa Salir; una aplicación que acepta el gesto y no se va produce el informe con
+la traza, la respuesta del bridge y todas las ventanas del proceso; y un arranque que murió antes
+de la ventana arrastra el `startup-*.log` del ejecutable congelado —hechos y traza— junto al fallo
+del puerto. Corre también en el CI de Windows, antes de la prueba de humo, porque es puro Python y
+falla en un segundo:
 
 ```powershell
 python packaging\windows\quit_paths_check.py
