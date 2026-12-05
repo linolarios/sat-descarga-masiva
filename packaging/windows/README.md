@@ -49,10 +49,31 @@ propio selector nativo, y no se reimplementa aquí.
 
 ## WebView2
 
-`PrepareToInstall` en `installer.iss` consulta el registro (HKLM 32/64 y HKCU) por el runtime
-Evergreen. Si falta, extrae `vendor\MicrosoftEdgeWebview2Setup.exe` y lo ejecuta con `/silent
-/install`; vuelve a consultar y, si no lo consiguió, **detiene la instalación** con un mensaje en
-español que dice qué hacer. Nunca cae a un motor obsoleto.
+`PrepareToInstall` en `installer.iss` responde a una sola pregunta —¿este equipo puede dibujar la
+ventana?— consultando **dos fuentes**, porque una sola miente:
+
+1. **El registro**: el runtime Evergreen se anuncia bajo `EdgeUpdate\Clients\{F3017226-…}` en
+   HKLM (vista de 32 y de 64 bits) y en HKCU, que es lo que documenta Microsoft.
+2. **El disco**: `<program files>\Microsoft\EdgeWebView\Application\<versión>\msedgewebview2.exe`,
+   en las dos raíces de *program files* (los productos de Edge se instalan bajo la ruta de 32 bits
+   incluso en x64).
+
+La segunda existe porque la primera dio un falso negativo en un equipo que sí tenía el runtime: la
+instalación se detuvo sin copiar un solo archivo. Si falta de verdad, extrae
+`vendor\MicrosoftEdgeWebview2Setup.exe`, lo ejecuta con `/silent /install`, registra en el log de
+Inno el código de salida del *bootstrapper* y vuelve a preguntar una vez por segundo durante 15
+segundos (el runtime se registra tarde en algunos equipos). Solo entonces decide:
+
+- detectado → sigue;
+- el *bootstrapper* salió con 0 → sigue igualmente y lo anota en el log: negarse a instalar en un
+  equipo que sí tiene el runtime bloquea el producto, mientras que instalar en uno que no lo tiene
+  deja una ventana que no abre, que el usuario puede resolver;
+- el *bootstrapper* falló → **detiene la instalación** con un mensaje en español que dice qué
+  hacer.
+
+Nunca cae a un motor obsoleto, y cada rama queda escrita en el log del instalador
+(`/LOG=…`, que el asistente ya deja activado con `SetupLogging=yes`) con las líneas
+`WebView2: registry=… disk=…` y `WebView2: bootstrapper ran=… exit=…`.
 
 Límite honesto: el *bootstrapper* descarga el runtime, así que un equipo **sin Internet** y sin
 WebView2 no puede completar la instalación. Windows 10 y 11 actualizados ya lo traen, así que el
