@@ -85,6 +85,7 @@ class _FakeWebview:
         self.created: list[_FakeWindow] = []
         self.started = 0
         self.gui: str | None = None
+        self.settings: dict[str, Any] = {}
         self.timeline = timeline
         self._on_start = on_start
 
@@ -152,6 +153,35 @@ def test_the_backend_is_the_one_this_platform_gets() -> None:
 
     assert toolkit.gui == select_backend()
     assert toolkit.started == 1
+
+
+def test_the_smoke_test_debugging_port_reaches_the_toolkit_before_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # pywebview builds its own AdditionalBrowserArguments, so the WebView2 environment
+    # variable is never read; REMOTE_DEBUGGING_PORT is the switch that opens the endpoint.
+    # It must be set before the loop starts, because that is when pywebview creates the
+    # native window and reads its settings.
+    monkeypatch.setenv(host.REMOTE_DEBUGGING_ENV, "64879")
+    seen: list[Any] = []
+
+    def on_start(window: _FakeWindow, toolkit: _FakeWebview) -> None:
+        seen.append(toolkit.settings.get("REMOTE_DEBUGGING_PORT"))
+        window.destroy()
+
+    _run(on_start)
+
+    assert seen == [64879]
+
+
+def test_a_normal_launch_opens_no_remote_debugging_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(host.REMOTE_DEBUGGING_ENV, raising=False)
+
+    toolkit = _run()
+
+    assert "REMOTE_DEBUGGING_PORT" not in toolkit.settings
 
 
 def test_nothing_from_the_design_directory_is_staged() -> None:

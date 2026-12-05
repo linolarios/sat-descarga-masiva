@@ -30,6 +30,7 @@ and must not exist afterwards.
 
 from __future__ import annotations
 
+import os
 import tempfile
 import threading
 from collections.abc import Callable
@@ -48,6 +49,7 @@ from sat_descarga_masiva.desktop.runtime_assets import TransportConfig, stage_ru
 
 __all__ = [
     "ENTRY_DOCUMENT",
+    "REMOTE_DEBUGGING_ENV",
     "SURFACE_HEIGHT",
     "SURFACE_WIDTH",
     "WINDOW_TITLE",
@@ -66,6 +68,13 @@ SURFACE_HEIGHT: Final[int] = 1024
 
 WINDOW_TITLE: Final[str] = "SAT-CFDI CONTABILIDAD"
 
+#: Set only by the Windows smoke test. pywebview's Edge backend builds its own
+#: ``AdditionalBrowserArguments``, so ``WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`` never
+#: reaches WebView2; ``REMOTE_DEBUGGING_PORT`` is the switch it appends
+#: ``--remote-debugging-port=`` for. Unset in every normal launch, so a user's window
+#: exposes no DevTools endpoint.
+REMOTE_DEBUGGING_ENV: Final[str] = "SAT_DESCARGA_REMOTE_DEBUGGING_PORT"
+
 
 @dataclass
 class Surface:
@@ -81,6 +90,14 @@ def _import_webview() -> Any:
     import webview  # noqa: PLC0415
 
     return webview
+
+
+def _enable_remote_debugging(toolkit: Any) -> None:
+    """Honour the smoke test's debugging port, if it asked for one."""
+    port = os.environ.get(REMOTE_DEBUGGING_ENV)
+    if not port:
+        return
+    toolkit.settings["REMOTE_DEBUGGING_PORT"] = int(port)
 
 
 class NativeHost:
@@ -151,6 +168,7 @@ class NativeHost:
 
     def start(self) -> None:
         """Run the toolkit's GUI loop until the window closes."""
+        _enable_remote_debugging(self._toolkit)
         self._toolkit.start(gui=select_backend())
 
     def _on_close_requested(self) -> None:

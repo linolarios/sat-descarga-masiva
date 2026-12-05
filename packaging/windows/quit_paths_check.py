@@ -6,19 +6,21 @@ WinForms process owns infrastructure windows besides its form, so the message we
 ignores it — indistinguishable from "the application ignores the X".
 
 This check reproduces that shape on any machine. Win32 is faked (the decoy window is listed first,
-exactly like the parking window), CDP is faked, and the five properties that matter are asserted:
+exactly like the parking window), CDP is faked, and the six properties that matter are asserted:
 
-1. ``close_window`` messages the form, never the decoy;
-2. with no form at all it fails, names the title it wanted, and lists what it found — posting
+1. a launch that exits before exposing a page fails immediately, naming the exit code and the
+   windows it owned — never a 90 s wait for a port that cannot open;
+2. ``close_window`` messages the form, never the decoy;
+3. with no form at all it fails, names the title it wanted, and lists what it found — posting
    nothing;
-3. ``quit_via="key"`` dispatches the Salir key and sends no window message;
-4. ``quit_via="close"`` sends ``WM_CLOSE`` to the form and does not press Salir;
-5. an application that takes the gesture and never leaves is reported with the gesture, the
+4. ``quit_via="key"`` dispatches the Salir key and sends no window message;
+5. ``quit_via="close"`` sends ``WM_CLOSE`` to the form and does not press Salir;
+6. an application that takes the gesture and never leaves is reported with the gesture, the
    timeline, the bridge's own answer and every window of the process — because the Windows run
    that started this file only ever said "did not exit after the Salir key (S)", and that
    sentence cannot tell the four possible failures apart.
 
-Run ``python packaging\\windows\\quit_paths_check.py``. Exit code 0 means all five hold.
+Run ``python packaging\\windows\\quit_paths_check.py``. Exit code 0 means all six hold.
 """
 
 from __future__ import annotations
@@ -38,6 +40,10 @@ except ImportError:
     sys.modules.setdefault("websocket", types.ModuleType("websocket"))
 
 import smoke_test  # noqa: E402
+
+#: The real readiness poll, saved before ``install_fakes`` replaces it: the fail-fast check
+#: below is about the *real* one, not the fake.
+REAL_TARGET = smoke_test._target  # noqa: SLF001 - the seam under test
 
 if not hasattr(ctypes, "WINFUNCTYPE"):  # Windows-only in ctypes
     ctypes.WINFUNCTYPE = ctypes.CFUNCTYPE  # type: ignore[attr-defined]
@@ -152,7 +158,9 @@ class FakeDevTools:
 def install_fakes() -> None:
     """Point the smoke test at the fakes, leaving its own logic untouched."""
     ctypes.windll = types.SimpleNamespace(user32=FakeUser32())  # type: ignore[attr-defined]
-    smoke_test._target = lambda port: {"webSocketDebuggerUrl": "ws://fake"}  # type: ignore[assignment]
+    smoke_test._target = lambda port, *, process=None: {  # type: ignore[assignment]
+        "webSocketDebuggerUrl": "ws://fake"
+    }
     smoke_test._observe_surface = lambda dt, *, expect_selected: {}  # type: ignore[assignment]
     smoke_test.DevTools = FakeDevTools  # type: ignore[assignment]
     smoke_test._free_port = lambda: 9222  # type: ignore[assignment]
@@ -200,6 +208,20 @@ def stuck_app(mode: str) -> str:
 def main() -> int:
     install_fakes()
     results: list[tuple[str, bool, str]] = []
+
+    try:
+        REAL_TARGET(1, process=FakeProcess(FORM_PID), timeout=0.2)
+    except smoke_test.SmokeFailure as failure:
+        message = str(failure)
+        results.append(
+            (
+                "a launch that exits early fails at once, naming its exit code",
+                "exited with 0" in message and "windows:" in message,
+                message,
+            )
+        )
+    else:
+        results.append(("a launch that exits early fails at once", False, "no failure raised"))
 
     POSTED.clear()
     smoke_test.close_window(FORM_PID, timeout=2)

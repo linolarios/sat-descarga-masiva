@@ -111,8 +111,11 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a <archiv
 
 `smoke_test.py` instala, abre, usa una pantalla, cierra con `WM_CLOSE`, actualiza encima y vuelve a
 abrir sin configuración para comprobar el estado de bienvenida. Habla con la aplicación por el
-Chrome DevTools Protocol sobre el puerto de depuración que WebView2 honra en
-`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
+Chrome DevTools Protocol sobre el puerto que el host abre para la prueba: el puerto viaja en
+`SAT_DESCARGA_REMOTE_DEBUGGING_PORT` y el host lo aplica a
+`webview.settings['REMOTE_DEBUGGING_PORT']`. No se usa `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`:
+pywebview construye su propio `AdditionalBrowserArguments`, así que WebView2 nunca lee esa
+variable.
 
 Las **dos** formas de salir se prueban, porque son dos y una persona usa las dos: la primera
 ventana se va con la tecla **Salir** (`S`) —bridge `exit` → página `shutdown` → host

@@ -2,8 +2,11 @@
 
 Corre en el runner de Windows, después de ``build.ps1``. No importa el paquete: habla con la
 *aplicación instalada* como lo haría una persona, y con el mismo protocolo que usan los
-navegadores de prueba (Chrome DevTools Protocol sobre el puerto de depuración que WebView2
-honra en ``WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS``).
+navegadores de prueba (Chrome DevTools Protocol sobre el puerto que la aplicación abre para
+la prueba de humo). El puerto viaja en ``SAT_DESCARGA_REMOTE_DEBUGGING_PORT`` y el host lo
+aplica a ``webview.settings['REMOTE_DEBUGGING_PORT']``: pywebview construye su propio
+``AdditionalBrowserArguments``, así que ``WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`` nunca llega
+a WebView2.
 
 Qué prueba, en orden, y por qué cada paso importa:
 
@@ -63,6 +66,10 @@ APP_DIR_NAME = "SAT-CFDI Contabilidad"
 #: (it drives the installed application), so the title is repeated here: it is the only way to
 #: tell the application's own window from the helper windows its process also owns.
 WINDOW_TITLE = "SAT-CFDI CONTABILIDAD"
+#: Kept in sync with ``host.REMOTE_DEBUGGING_ENV``: this harness must not import the package,
+#: so the variable name is repeated here. The application wires it into pywebview's
+#: ``REMOTE_DEBUGGING_PORT`` setting, which is what makes WebView2 listen.
+DEBUG_PORT_ENV = "SAT_DESCARGA_REMOTE_DEBUGGING_PORT"
 RFC = "AAA010101AAA"
 WM_CLOSE = 0x0010
 #: How long the application has to leave after the quit gesture. Generous on purpose: this runs
@@ -164,11 +171,26 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _target(port: int, timeout: float = 90.0) -> dict[str, Any]:
-    """The page target WebView2 exposes, once it exists."""
+def _target(
+    port: int,
+    *,
+    process: subprocess.Popen[bytes] | None = None,
+    timeout: float = 90.0,
+) -> dict[str, Any]:
+    """The page target WebView2 exposes, once it exists.
+
+    ``process`` turns a dead launch into an immediate, specific failure: without it an
+    application that never started and one that started with debugging disabled both
+    report only "no page on this port", 90 s apart from the truth.
+    """
     deadline = time.time() + timeout
     last: Exception | None = None
     while time.time() < deadline:
+        if process is not None and process.poll() is not None:
+            raise SmokeFailure(
+                f"the application exited with {process.poll()} before exposing a page on "
+                f"port {port}; windows: {_window_inventory(process.pid)}"
+            )
         try:
             with urlopen(f"http://127.0.0.1:{port}/json", timeout=5) as response:
                 targets = json.load(response)
@@ -178,7 +200,12 @@ def _target(port: int, timeout: float = 90.0) -> dict[str, Any]:
         except (URLError, OSError, ValueError) as error:
             last = error
         time.sleep(0.5)
-    raise SmokeFailure(f"WebView2 never exposed a page on port {port}: {last}")
+    state = "no process was monitored"
+    if process is not None:
+        code = process.poll()
+        state = "still running" if code is None else f"exited {code}"
+        state = f"{state}; windows: {_window_inventory(process.pid)}"
+    raise SmokeFailure(f"WebView2 never exposed a page on port {port} ({state}): {last}")
 
 
 class DevTools:
@@ -560,11 +587,11 @@ def run_app(
     port = _free_port()
     env = dict(os.environ)
     env["APPDATA"] = str(appdata)
-    env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={port}"
+    env[DEBUG_PORT_ENV] = str(port)
     process = subprocess.Popen([str(app)], env=env, cwd=str(app.parent))
     observed: dict[str, Any] = {"quit": quit_via}
     try:
-        devtools = DevTools(_target(port)["webSocketDebuggerUrl"])
+        devtools = DevTools(_target(port, process=process)["webSocketDebuggerUrl"])
         try:
             observed.update(_observe_surface(devtools, expect_selected=expect_selected))
             # The contract before the gesture: an application that does not answer `exit`
