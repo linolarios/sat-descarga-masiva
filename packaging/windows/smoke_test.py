@@ -181,10 +181,13 @@ def _read_install_log(log: Path) -> str:
         return ""
     raw = log.read_bytes()
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):  # UTF-16 with a BOM
-        return raw.decode("utf-16", "replace")
-    if b"\x00" in raw[:64]:  # UTF-16LE without a BOM: what Inno's Unicode build writes
-        return raw.decode("utf-16-le", "replace")
-    return raw.decode("utf-8", "replace")  # ANSI, or a UTF-8 log from another tool
+        text = raw.decode("utf-16", "replace")
+    elif b"\x00" in raw[:64]:  # UTF-16LE without a BOM: what Inno's Unicode build writes
+        text = raw.decode("utf-16-le", "replace")
+    else:
+        text = raw.decode("utf-8", "replace")  # ANSI, or a UTF-8 log from another tool
+    # A BOM that survived decoding is not evidence; it would print as an invisible first character.
+    return text.lstrip("\ufeff")
 
 
 def install(setup: Path, *, label: str) -> Path:
