@@ -451,9 +451,12 @@ def _password(
 def _query(period: Period, direction: Direction, taxpayer: str) -> DownloadQuery:
     """One calendar month for one direction — the query the desktop screen builds.
 
-    Two facts differ from that screen, deliberately: ``DocumentStatus.TODOS``, because
-    this binary preserves evidence rather than a working set (a cancelled CFDI is still
-    a fact of the period), and the direction, which the screen fixes to ``RECIBIDOS``.
+    ``DocumentStatus.VIGENTE`` is not a preference: an XML request cannot be scoped to
+    cancelled comprobantes. SAT answers ``DocumentStatus.TODOS`` with código 301 ("No se
+    permite la descarga de xml que se encuentren cancelados"), because a cancelled CFDI is
+    only deliverable as Metadata, never as XML. It is what ``_query_for`` sends too. The
+    one deliberate difference is the direction: the screen fixes ``RECIBIDOS``, this
+    binary asks for both sides of the ledger.
     """
     stamp = datetime.strptime(period.value, "%Y-%m")
     last_day = calendar.monthrange(stamp.year, stamp.month)[1]
@@ -466,7 +469,7 @@ def _query(period: Period, direction: Direction, taxpayer: str) -> DownloadQuery
             datetime(stamp.year, stamp.month, last_day, 23, 59, 59),
         ),
         rfc_solicitante=Rfc(taxpayer),
-        document_status=DocumentStatus.TODOS,
+        document_status=DocumentStatus.VIGENTE,
     )
 
 

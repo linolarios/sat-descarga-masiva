@@ -138,7 +138,7 @@ def test_every_month_of_an_inclusive_range_is_issued_once_per_direction(
     assert [query.date_range.start.month for query in client.queries] == [1, 1, 2, 2, 3, 3]
 
 
-def test_the_query_covers_the_whole_month_and_keeps_every_status(tmp_path: Path) -> None:
+def test_the_query_covers_the_whole_month_and_asks_only_for_vigentes(tmp_path: Path) -> None:
     (_client(tmp_path) / f"{RFC}.clave.txt").write_text("secreto", encoding="utf-8")
 
     _code, _out, client, _captured = _run(
@@ -148,7 +148,8 @@ def test_the_query_covers_the_whole_month_and_keeps_every_status(tmp_path: Path)
     query = client.queries[0]
     assert query.date_range.start == datetime(2024, 2, 1)
     assert query.date_range.end == datetime(2024, 2, 29, 23, 59, 59)  # leap year
-    assert query.document_status is DocumentStatus.TODOS
+    # código 301: SAT does not deliver cancelled CFDIs as XML, so "todos" is not a choice.
+    assert query.document_status is DocumentStatus.VIGENTE
     assert query.rfc_solicitante.value == RFC
 
 
