@@ -91,6 +91,16 @@ STARTUP_LOG_PARTS = ("sat-descarga", "logs")
 STARTUP_LOG_PATTERN = "startup-*.log"
 RFC = "AAA010101AAA"
 WM_CLOSE = 0x0010
+#: The verification probes the installed window must render. The provider
+#: (``composition/providers/desktop.py:_verify_view``) names them, the panel draws one row
+#: per id as ``data-check``, and this tuple is the product contract the smoke pins.
+#:
+#: It is a set of identifiers, not a label substring, on purpose. The Batch 2 rename turned
+#: the first probe from ``credentials`` (shown as ``CREDENCIALES``) into ``identity``
+#: (``IDENTIDAD FIEL``); a substring check kept looking for the old word and reported a
+#: healthy screen as having no probes. Matching identifiers means a real product rename
+#: fails here honestly instead of passing on a word nobody draws anymore.
+VERIFICATION_PROBES = ("identity", "settings", "storage", "evidence", "mapping", "fiscal")
 #: How long the application has to leave after the quit gesture. Generous on purpose: this runs
 #: on a shared runner and a slow exit is not a failure, a hang is. The timeout is what separates
 #: the two; it is never a longer wait *instead* of an explanation.
@@ -519,12 +529,21 @@ def _observe_surface(devtools: DevTools, *, expect_selected: bool) -> dict[str, 
             raise SmokeFailure(f"no taxpayer was selected: {observed}")
         if RFC not in (observed["client"] or ""):
             raise SmokeFailure(f"the header does not name the client: {observed}")
-    # One representative flow: [V] runs the seven local probes through the bridge.
+    # One representative flow: [V] runs the six local probes through the bridge.
     _press(devtools, "V")
     devtools.wait_for("document.querySelector('#screen').getAttribute('data-screen') === 'verify'")
+    observed["probes"] = devtools.eval(
+        "Array.prototype.map.call("
+        "document.querySelectorAll('#screen [data-check]'),"
+        "function (node) { return node.getAttribute('data-check'); })"
+    )
     observed["panel"] = devtools.eval("document.querySelector('#screen').textContent")
-    if "CREDENCIALES" not in (observed["panel"] or ""):
-        raise SmokeFailure("the verification screen opened without its probes")
+    rendered = observed["probes"] if isinstance(observed["probes"], list) else []
+    if tuple(rendered) != VERIFICATION_PROBES:
+        raise SmokeFailure(
+            "the verification screen opened without its probes: "
+            f"rendered {rendered!r}, expected {list(VERIFICATION_PROBES)!r}"
+        )
     _press(devtools, "Escape")
     devtools.wait_for("document.querySelector('#screen').getAttribute('aria-hidden') === 'true'")
     return observed
