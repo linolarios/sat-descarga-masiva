@@ -17,6 +17,7 @@ import pytest
 from rich.console import Console
 
 from sat_descarga_masiva.application.setup import SetupError, SetupProblem
+from sat_descarga_masiva.cli import descargar
 from sat_descarga_masiva.cli.clock import local_now
 from sat_descarga_masiva.cli.descargar import (
     EXIT_INCOMPLETE,
@@ -347,6 +348,7 @@ def test_the_scripted_mode_asks_nothing(tmp_path: Path) -> None:
     assert len(client.queries) == 4  # 2 months x 2 directions
     assert "Número de contribuyente" not in out
     assert "Primer mes" not in out
+    assert "Presione ENTER" not in out  # the pause belongs to a double-click, not this run
     assert captured["password"] == "secreto"
 
 
@@ -405,3 +407,88 @@ def test_months_span_a_year_boundary_inclusively() -> None:
     months = _months(Period("2024-11"), Period("2025-02"))
 
     assert [period.value for period in months] == ["2024-11", "2024-12", "2025-01", "2025-02"]
+
+
+# --- the pause after a double-click --------------------------------------------
+
+
+class _Tty(io.StringIO):
+    """A stream that claims to be a terminal — a double-click's stdin, not a pipe."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def _record_input(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Capture every ``input`` prompt instead of waiting for a person."""
+    prompts: list[str] = []
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return ""
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    return prompts
+
+
+def _freeze(monkeypatch: pytest.MonkeyPatch, argv: list[str], stdin: io.StringIO) -> None:
+    """Pretend to be the frozen executable, started this way, with this stdin."""
+    monkeypatch.setattr(descargar.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(descargar.sys, "argv", argv)
+    monkeypatch.setattr(descargar.sys, "stdin", stdin)
+
+
+def test_argument_mode_never_pauses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run with argv was started by something that reads the exit code, so it must not block.
+
+    This is the CI step that runs the executable with a partial argv on a real terminal:
+    an ENTER prompt there would hang the job instead of failing it.
+    """
+    _freeze(
+        monkeypatch,
+        ["SAT-Descargar.exe", "--rfc", RFC, "--desde", "2025-01"],
+        _Tty(),
+    )
+    monkeypatch.setattr(descargar, "main", lambda: EXIT_USAGE)
+    prompts = _record_input(monkeypatch)
+
+    assert descargar.run() == EXIT_USAGE
+    assert prompts == []
+
+
+def test_a_double_click_pauses_so_the_summary_can_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _freeze(monkeypatch, ["SAT-Descargar.exe"], _Tty())
+    monkeypatch.setattr(descargar, "main", lambda: EXIT_USAGE)
+    prompts = _record_input(monkeypatch)
+
+    assert descargar.run() == EXIT_USAGE
+    assert prompts == ["Presione ENTER para cerrar…"]
+
+
+def test_a_frozen_run_without_a_terminal_never_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No argv, but stdin is a pipe (`"" | & $exe`): refuse and exit, never wait.
+
+    The no-installation CI step takes exactly this path — the one case that could reach
+    the pause — so a pipe there has to be enough to skip it.
+    """
+    _freeze(monkeypatch, ["SAT-Descargar.exe"], io.StringIO())
+    monkeypatch.setattr(descargar, "main", lambda: EXIT_USAGE)
+    prompts = _record_input(monkeypatch)
+
+    assert descargar.run() == EXIT_USAGE
+    assert prompts == []
+
+
+def test_a_source_run_does_not_pause_even_on_a_double_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not frozen: the terminal that ran it is still there, so nothing is lost by closing."""
+    monkeypatch.setattr(descargar.sys, "argv", ["python -m sat_descarga_masiva.cli.descargar"])
+    monkeypatch.setattr(descargar.sys, "stdin", _Tty())
+    monkeypatch.setattr(descargar, "main", lambda: EXIT_OK)
+    prompts = _record_input(monkeypatch)
+
+    assert descargar.run() == EXIT_OK
+    assert prompts == []

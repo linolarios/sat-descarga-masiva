@@ -35,6 +35,9 @@ jobs:
       - name: the artifact is one executable, and it answers --version
         shell: pwsh
         run: |
+          # The exe's exit code is the result under test, not an error: promotion must be off
+          # or the step dies before the assertion runs.
+          $PSNativeCommandUseErrorActionPreference = $false
           $exe = "packaging\windows\dist\SAT-Descargar.exe"
           if (-not (Test-Path $exe)) { throw "no se produjo $exe" }
           if (Test-Path "packaging\windows\dist\SAT-Descargar") {
@@ -52,14 +55,21 @@ jobs:
       - name: a partial argv is refused, not prompted
         shell: pwsh
         run: |
+          # A native exit 2 is the answer, not a failure: `$ErrorActionPreference = 'Stop'`
+          # (which the pwsh wrapper sets) would otherwise promote it to a terminating error
+          # and the assertion below would never run.
+          $PSNativeCommandUseErrorActionPreference = $false
           $exe = "packaging\windows\dist\SAT-Descargar.exe"
           & $exe --rfc AAA010101AAA --desde 2025-01
           if ($LASTEXITCODE -ne 2) { throw "se esperaba 2, salio $LASTEXITCODE" }
       # The double-clicked path with no installation beside it: a refusal with copy, not a crash
-      # and not a hang. stdin is a pipe with one empty line, which is what the final pause reads.
+      # and not a hang. It is also the only step with no argv at all, so it is the one path that
+      # could reach the final ENTER pause — stdin is a pipe and therefore not a terminal, which
+      # is what makes the executable refuse instead of waiting for a human.
       - name: no installation beside the executable is a clean refusal
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $exe = Resolve-Path "packaging\windows\dist\SAT-Descargar.exe"
           "" | & $exe
           if ($LASTEXITCODE -ne 2) { throw "se esperaba 2, salio $LASTEXITCODE" }

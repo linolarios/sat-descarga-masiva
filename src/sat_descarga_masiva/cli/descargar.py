@@ -215,15 +215,19 @@ def run() -> int:
     """The frozen entry point: :func:`main`, then hold a double-clicked window open.
 
     A console build launched by double-click closes the moment the process ends, taking
-    the summary with it. Only a frozen launch pauses, and only after the work is done —
-    a scripted run must never block on a human.
+    the summary with it. Only a *double-click* pauses — no argv at all. A run started with
+    arguments was started by something that reads the exit code (a task scheduler, a
+    script, CI), and blocking it for an ENTER would turn a scheduled download into a hung
+    process whose failure nobody hears about.
     """
+    argv_mode = len(sys.argv[1:]) > 0
     try:
         return main()
     except KeyboardInterrupt:  # an interrupt before main()'s own handler is armed
         return EXIT_INTERRUPTED
     finally:
-        _pause_if_frozen()
+        if not argv_mode:
+            _pause_if_frozen()
 
 
 def _run(
@@ -566,6 +570,8 @@ def _live(reporter: ProgressReporter) -> Iterator[ProgressReporter]:
 def _pause_if_frozen() -> None:
     """Hold a double-clicked window open; a scripted run never waits for a human."""
     if not getattr(sys, "frozen", False):
+        return
+    if not (sys.stdin and sys.stdin.isatty()):  # a piped run has nobody to press ENTER
         return
     try:
         input("Presione ENTER para cerrar…")
