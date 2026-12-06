@@ -17,6 +17,11 @@ Three modes:
 - **``--demo``** — the demo provider, announced on stderr, for tests and for looking at
   the design without an installation to read.
 
+``--ambiente produccion|pruebas`` chooses which SAT service the window talks to, and it is
+the **only** place that choice is made: a screen field could point a run at the test service
+and still look like a real filing. The default is production, and the demo refuses the flag
+because it never talks to SAT at all.
+
 ``SAT_DESCARGA_DATA_ROOT`` names the installation whose clients and certificates the
 header reports (§7). Unset, the launch has no installation to read — and says exactly
 that rather than showing someone else's taxpayer.
@@ -37,28 +42,49 @@ from sat_descarga_masiva.application.ports.desktop import AppStateProvider, Pers
 from sat_descarga_masiva.application.ports.desktop_dialogs import DirectoryChooser
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
+from sat_descarga_masiva.application.ports.progress import ProgressReporter
 from sat_descarga_masiva.composition.providers.app_state import RealAppStateProvider
 from sat_descarga_masiva.composition.providers.desktop import (
     DEMO_PERIODS,
+    CredentialsProbe,
     DesktopScreenProvider,
+    DownloadClientFactory,
 )
 from sat_descarga_masiva.composition.providers.desktop import (
     build_screen_provider as build_desktop_screen_provider,
 )
+from sat_descarga_masiva.composition.taxpayer_context import TaxpayerContext
 from sat_descarga_masiva.desktop import host
 from sat_descarga_masiva.desktop.demo import DEMO_WARNING, DemoAppStateProvider
 from sat_descarga_masiva.desktop.devserver import serve
 from sat_descarga_masiva.desktop.runtime_assets import TransportConfig, stage_runtime_assets
+from sat_descarga_masiva.facade.client import SatDownloadClient, VersionInfo
 from sat_descarga_masiva.infrastructure.client_layout import OUTPUT_DIR_NAME
 from sat_descarga_masiva.infrastructure.runtime import SystemClock
+from sat_descarga_masiva.version import application_version
 
-__all__ = ["build_provider", "build_screen_provider", "main", "run_dev_server"]
+__all__ = [
+    "build_provider",
+    "build_screen_provider",
+    "live_credentials_probe",
+    "live_client_factory",
+    "main",
+    "run_dev_server",
+]
 
 DEV_SERVER_FLAG = "--dev-server"
 DEMO_FLAG = "--demo"
+AMBIENTE_FLAG = "--ambiente"
 USAGE = (
-    f"usage: python -m sat_descarga_masiva.composition.desktop [{DEV_SERVER_FLAG}] [{DEMO_FLAG}]"
+    f"usage: python -m sat_descarga_masiva.composition.desktop "
+    f"[{DEV_SERVER_FLAG}] [{DEMO_FLAG}] [{AMBIENTE_FLAG} produccion|pruebas]"
 )
+
+#: Which SAT service a launch talks to. A **launcher** decision, never a screen field: a
+#: configuration form that could point a run at ``pruebas`` would let a mistaken click spend
+#: nothing in production and, worse, let a person believe a real filing ran. The default is
+#: the real service, because that is the only reason anybody launches this.
+DEFAULT_AMBIENTE = "produccion"
 
 #: The environment variable naming the installation this launch reports on. It is a
 #: **first-run seed** and a test hook, never an override: once a folder is chosen in ``[C]``
@@ -178,8 +204,66 @@ def build_provider(
     )
 
 
+def live_client_factory(ambiente: str) -> DownloadClientFactory:
+    """The production SAT boundary: **one live session per run**, read from the client's FIEL.
+
+    The ``satcfdi`` import is late, and deliberate: ``composition.downloader`` imports the
+    adapter at module level, and a launch that only draws a screen must not pay for it —
+    the same reasoning ``cli.descargar`` uses for its own builder.
+
+    Everything the factory needs about a *run* arrives per call: the taxpayer (from the
+    context the screen resolved), the installation root (a folder chosen in ``[C]`` is the
+    next operation's), and the progress reporter (the one the window polls).
+    """
+
+    def build(
+        *, context: TaxpayerContext, root: Path, progress: ProgressReporter
+    ) -> SatDownloadClient:
+        from sat_descarga_masiva.composition.downloader import (  # noqa: PLC0415 - see docstring
+            build_desktop_client,
+        )
+
+        return build_desktop_client(
+            data_root=root,
+            taxpayer=context.rfc.value,
+            environment=ambiente,
+            clock=SystemClock(),
+            progress=progress,
+            application_version=application_version(),
+        )
+
+    return build
+
+
+def live_credentials_probe() -> CredentialsProbe:
+    """The ``[V]`` question about this installation's FIEL, answered without a secret.
+
+    It reads the certificate and its window — public data — and never the password or the
+    private key, so drawing a checkmark cannot open a secret (B5). Whether the key opens is
+    the run's question, and its refusal names the reason.
+    """
+
+    def probe(root: Path, client: str) -> bool:
+        from sat_descarga_masiva.composition.downloader import (  # noqa: PLC0415 - see above
+            identity_ready,
+        )
+
+        return identity_ready(data_root=root, taxpayer=client, clock=SystemClock())
+
+    return probe
+
+
+def _installed_versions() -> VersionInfo:
+    """What this build may claim about itself in a §6 manifest — read, never guessed."""
+    from sat_descarga_masiva.composition.downloader import (  # noqa: PLC0415 - see above
+        installed_versions,
+    )
+
+    return installed_versions(application_version=application_version())
+
+
 def build_screen_provider(
-    *, demo: bool = False, dialog: DirectoryChooser | None = None
+    *, demo: bool = False, dialog: DirectoryChooser | None = None, ambiente: str = DEFAULT_AMBIENTE
 ) -> DesktopScreenProvider:
     """The menu's data source: the real provider, wired with the flows it dispatches to.
 
@@ -217,6 +301,12 @@ def build_screen_provider(
             root_provider=lambda: data_root(_saved_root(path)),
             data_root=data_root(),
             dialog=dialog,
+            # The live boundary, and the two facts about this installation that only
+            # composition can answer: what it may claim in a manifest, and what it can prove
+            # about the FIEL without spending a secret.
+            client_factory=live_client_factory(ambiente),
+            versions=_installed_versions(),
+            credentials_probe=live_credentials_probe(),
         ),
     )
 
@@ -264,18 +354,33 @@ def run_dev_server(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    flags = (DEV_SERVER_FLAG, DEMO_FLAG)
-    unknown = [arg for arg in args if arg not in flags]
+    parsed = _split_ambiente(args)
+    if parsed is None:
+        print(
+            f"desktop: {AMBIENTE_FLAG} necesita un valor (produccion o pruebas)\n{USAGE}",
+            file=sys.stderr,
+        )
+        return 2
+    flags, ambiente = parsed
+    unknown = [arg for arg in flags if arg not in (DEV_SERVER_FLAG, DEMO_FLAG)]
     if unknown:
         print(f"desktop: unknown argument(s) {unknown}\n{USAGE}", file=sys.stderr)
         return 2
 
     demo = DEMO_FLAG in args
+    if demo and ambiente != DEFAULT_AMBIENTE:
+        # A demo draws screens against a scripted boundary; naming a SAT environment there
+        # would suggest a launch that talks to SAT can ask for one, which it cannot.
+        print(
+            f"desktop: {AMBIENTE_FLAG} no aplica a {DEMO_FLAG}: un demo no habla con el SAT",
+            file=sys.stderr,
+        )
+        return 2
     # The picker is built before the provider and *resolved* after the window exists: the
     # screen asking for a folder is what opens the dialog, and the host owns the window.
     opened: list[host.Surface] = []
     dialog = host.PywebviewDirectoryChooser(lambda: opened[0].window if opened else None)
-    screens = build_screen_provider(demo=demo, dialog=None if demo else dialog)
+    screens = build_screen_provider(demo=demo, dialog=None if demo else dialog, ambiente=ambiente)
     try:
         # Everything that can raise comes *after* the provider exists and inside this guard:
         # the launch that created the workspace is the one that removes it, whatever fails
@@ -301,6 +406,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         # removes it — after the window's loop returned, or after it raised. `close` waits for
         # an operation still in flight, so nothing is deleted out from under a live run.
         screens.close()
+
+
+def _split_ambiente(args: Sequence[str]) -> tuple[list[str], str] | None:
+    """Separate ``--ambiente <value>`` from the flags, or refuse the argv.
+
+    ``None`` means the argv cannot be honoured: the flag with no value, or a value that is not
+    an environment this build can reach. The vocabulary is *asked of* ``composition.downloader``
+    rather than restated here, so a launch can never accept a word the wiring would refuse.
+    """
+    if AMBIENTE_FLAG not in args:
+        return list(args), DEFAULT_AMBIENTE
+    index = list(args).index(AMBIENTE_FLAG)
+    following = list(args)[index + 1 : index + 2]
+    if not following or following[0] in (DEV_SERVER_FLAG, DEMO_FLAG, AMBIENTE_FLAG):
+        return None
+    value = following[0]
+    rest = [arg for position, arg in enumerate(args) if position not in (index, index + 1)]
+    if value not in _ambientes():
+        return None
+    return rest, value
+
+
+def _ambientes() -> tuple[str, ...]:
+    """The environment words this build can wire, from the module that maps them."""
+    from sat_descarga_masiva.composition.downloader import (  # noqa: PLC0415 - see live factory
+        ENVIRONMENTS,
+    )
+
+    return tuple(ENVIRONMENTS)
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point

@@ -296,3 +296,119 @@ def test_the_root_is_the_only_launcher() -> None:
 def test_main_is_reachable_as_a_module_entry_point() -> None:
     # `python -m sat_descarga_masiva.composition.desktop` must work without a wrapper.
     assert 'if __name__ == "__main__"' in _SOURCE
+
+
+# --- which SAT service this window talks to (DIV-03, Q-A) --------------------
+
+
+def test_ambiente_defaults_to_production() -> None:
+    """The default is the real service: that is the only reason anybody launches this."""
+    assert root._split_ambiente([]) == ([], root.DEFAULT_AMBIENTE)
+    assert root.DEFAULT_AMBIENTE == "produccion"
+
+
+def test_a_named_ambiente_is_taken_out_of_the_flags() -> None:
+    flags, ambiente = root._split_ambiente(["--ambiente", "pruebas", "--dev-server"]) or ([], "")
+
+    assert flags == ["--dev-server"]
+    assert ambiente == "pruebas"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--ambiente"],  # no value at all
+        ["--ambiente", "--demo"],  # a flag is not a value
+        ["--ambiente", "produccion-real"],  # a word this build cannot wire
+    ],
+)
+def test_an_unusable_ambiente_is_a_usage_error(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    launched: list[Any] = []
+    monkeypatch.setattr(
+        root.host, "run", lambda provider, **_kwargs: launched.append(provider) or 0
+    )
+
+    assert root.main(argv) == 2
+
+    assert launched == []
+    assert "usage" in capsys.readouterr().err
+
+
+def test_a_demo_refuses_an_ambiente(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A demo never talks to SAT, so naming an environment there is a contradiction."""
+    launched: list[Any] = []
+    monkeypatch.setattr(
+        root.host, "run", lambda provider, **_kwargs: launched.append(provider) or 0
+    )
+
+    assert root.main(["--demo", "--ambiente", "pruebas"]) == 2
+
+    assert launched == []
+    assert root.AMBIENTE_FLAG in capsys.readouterr().err
+
+
+def test_the_chosen_ambiente_reaches_the_screen_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The one place the choice is made is the launcher; nothing else may name it."""
+    asked: list[str] = []
+    monkeypatch.setenv(root.INSTALL_DIR_ENV, str(tmp_path / "instalacion"))
+    monkeypatch.setattr(
+        root, "live_client_factory", lambda ambiente: asked.append(ambiente) or (lambda **_: None)
+    )
+    monkeypatch.setattr(root.host, "run", lambda provider, **_kwargs: 0)
+
+    assert root.main(["--ambiente", "pruebas"]) == 0
+
+    assert asked == ["pruebas"]
+
+
+# --- the live boundary composition hands the provider -----------------------
+
+
+def test_the_live_factory_forwards_every_fact_a_run_needs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    recorded: list[dict[str, Any]] = []
+    from sat_descarga_masiva.composition import downloader as composition
+    from sat_descarga_masiva.composition.taxpayer_context import TaxpayerContext
+    from sat_descarga_masiva.infrastructure.client_layout import client_paths
+
+    monkeypatch.setattr(
+        composition, "build_desktop_client", lambda **kwargs: recorded.append(kwargs) or object()
+    )
+    context = TaxpayerContext(
+        rfc=Rfc("AAA010101AAA"),
+        paths=client_paths(tmp_path, "AAA010101AAA"),
+        profile=None,
+        selection_reason="session",
+    )
+
+    root.live_client_factory("pruebas")(context=context, root=tmp_path, progress=object())  # type: ignore[arg-type]
+
+    call = recorded[0]
+    assert call["environment"] == "pruebas"
+    assert call["taxpayer"] == "AAA010101AAA"
+    assert call["data_root"] == tmp_path
+    assert call["application_version"] == root.application_version()
+    assert call["clock"].__class__.__name__ == "SystemClock"
+
+
+def test_the_readiness_probe_asks_the_installation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: list[tuple[Path, str]] = []
+    from sat_descarga_masiva.composition import downloader as composition
+
+    monkeypatch.setattr(
+        composition,
+        "identity_ready",
+        lambda **kwargs: asked.append((kwargs["data_root"], kwargs["taxpayer"])) or True,
+    )
+
+    assert root.live_credentials_probe()(tmp_path, "AAA010101AAA") is True
+    assert asked == [(tmp_path, "AAA010101AAA")]

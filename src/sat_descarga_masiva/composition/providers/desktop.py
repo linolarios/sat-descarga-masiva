@@ -31,11 +31,14 @@ is stubbed, and the accounts it books are ``demo-1``'s.
 What is a double, and only at a true external boundary:
 
 - the **SAT gateway** (``ScriptedSatGateway``): no socket, no live network, deterministic
-  answers. P2 swaps this single argument for the ``satcfdi`` gateway and nothing above
-  it changes.
-- the **sleeper** (``NoopSleeper``): the flow must not wait in real time.
+  answers. It is the *default* — what a demo and every offline test run — and a production
+  launch replaces it by passing a ``client_factory`` that opens the live ``satcfdi`` session
+  (``composition.downloader``). Nothing above the factory changes.
+- the **sleeper** (``NoopSleeper``): the scripted flow must not wait in real time; the live
+  one waits in ``ThreadSleeper``.
 - the **credential source** (``ScriptedCredentialSource``): a signing identity without a
-  keyring and without a FIEL file.
+  keyring and without a FIEL file. A live launch reads the client's own FIEL and the
+  password the OS keyring holds, and refuses with a named problem when either is missing.
 
 Nothing here fakes a *use case*, a repository, or a result: a screen that showed an outcome
 this module invented would be the one thing this milestone forbids.
@@ -44,6 +47,7 @@ this module invented would be the one thing this milestone forbids.
 from __future__ import annotations
 
 import calendar
+import logging
 import os
 import shutil
 import sqlite3
@@ -54,7 +58,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 from sat_descarga_masiva.application.policies.backoff import ExponentialBackoff, PollingPolicy
 from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
@@ -90,6 +94,7 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     VerificationLevel,
     VerificationView,
 )
+from sat_descarga_masiva.application.ports.gateways import SatGateway
 from sat_descarga_masiva.application.ports.ledger_query import LedgerQuery
 from sat_descarga_masiva.application.ports.persistence import (
     ContributorProfileRepository,
@@ -101,10 +106,12 @@ from sat_descarga_masiva.application.ports.persistence import (
 )
 from sat_descarga_masiva.application.ports.progress import (
     Activity,
+    ProgressReporter,
     UnitProgress,
 )
 from sat_descarga_masiva.application.ports.services import Clock
 from sat_descarga_masiva.application.ports.transactions import UnitOfWork
+from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 from sat_descarga_masiva.application.use_cases.execute_accounting import ExecuteAccountingUseCase
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
 from sat_descarga_masiva.application.use_cases.export_period import ExecuteExportUseCase
@@ -154,7 +161,6 @@ from sat_descarga_masiva.domain.errors import (
 )
 from sat_descarga_masiva.domain.model.credentials import SigningIdentity
 from sat_descarga_masiva.domain.model.ledger import JobStatus
-from sat_descarga_masiva.domain.model.manifest import Manifest, build_manifest
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, process_run_id
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
@@ -167,6 +173,7 @@ from sat_descarga_masiva.domain.model.source import ExtractedXml, sha256_hex
 from sat_descarga_masiva.domain.model.token import AccessToken
 from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId, RequestId, Rfc
 from sat_descarga_masiva.export.workbook import workbook_file_name
+from sat_descarga_masiva.facade.client import SatDownloadClient, VersionInfo
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
 from sat_descarga_masiva.fiscal.projection import project_document
 from sat_descarga_masiva.infrastructure.client_layout import (
@@ -215,6 +222,7 @@ from sat_descarga_masiva.infrastructure.source.periods import evidence_months
 __all__ = [
     "DEMO_RFC",
     "DesktopScreenProvider",
+    "DownloadClientFactory",
     "InMemoryRequestRepository",
     "NoopSleeper",
     "OperationState",
@@ -225,6 +233,15 @@ __all__ = [
     "WORKSPACE_ROOT_ENV",
     "build_screen_provider",
 ]
+
+_LOGGER = logging.getLogger(__name__)
+"""Where an unexpected failure from a download run is *recorded* (§7b, Q-E).
+
+A window has no terminal to scroll back through, so the one line a person can act on goes
+to the report and the traceback goes here. Nothing secret may reach this logger: the typed
+SAT errors carry their own safe copy, and an unexpected exception is recorded by type and
+traceback, never by ``repr`` of its arguments.
+"""
 
 #: The synthetic RFC the demo runs under. A real RFC is public data (it is printed on every
 #: invoice), never a secret. There is deliberately **no** demo *client name* here: ``cliente``
@@ -248,6 +265,32 @@ _RESOLVE_ASSETS: Final[object] = object()
 
 
 # --- the external boundaries, doubled ---------------------------------------
+
+
+class DownloadClientFactory(Protocol):
+    """Builds the one SAT client a desktop **run** uses: one FIEL read, one session (§7).
+
+    A protocol rather than a concrete builder because this module may not name ``satcfdi``:
+    a live session is composition's business (``composition.downloader``), and the only
+    thing a screen needs from it is a facade it can ask for a download. ``root`` is passed
+    per call because a folder chosen in ``[C]`` is the one the next operation must use.
+    """
+
+    def __call__(
+        self, *, context: TaxpayerContext, root: Path, progress: ProgressReporter
+    ) -> SatDownloadClient: ...
+
+
+class CredentialsProbe(Protocol):
+    """Answers "is this client's FIEL present, theirs, and in force?" — without a secret.
+
+    Injected for the same reason the client is: whether a certificate exists and is valid is
+    a fact about an installation, and only composition knows where that installation keeps
+    its identity folders. A probe that is absent falls back to the scripted source's own
+    answer, which is what a test or a demo wants.
+    """
+
+    def __call__(self, root: Path, client: str) -> bool: ...
 
 
 class ScriptedCredentialSource:
@@ -1004,10 +1047,11 @@ def _with_month(periods: tuple[Period, ...], now: datetime) -> tuple[Period, ...
 #: The chart of accounts folder under a data root: ``<root>/mappings/<RFC>.yaml`` (§8a).
 MAPPINGS_DIR_NAME: Final[str] = "mappings"
 
-#: The provenance strings a §6 manifest records. Both are this build's own facts, stated
-#: once so a stored manifest and the one a run builds cannot disagree.
-APPLICATION_VERSION: Final[str] = "0.1.0"
-SATCFDI_VERSION: Final[str] = "26.8"
+#: The provenance a scripted run records: this build cannot claim an installed version for a
+#: boundary it never opened, and ``"desconocida"`` is the CLI's own word for exactly that. A
+#: production launch passes the real :class:`VersionInfo` (``composition.downloader``) instead,
+#: so a stored manifest always names what actually produced it (§6).
+UNKNOWN_VERSION: Final[str] = "desconocida"
 
 
 def csf_path(context: TaxpayerContext) -> Path:
@@ -1200,7 +1244,7 @@ class DesktopScreenProvider:
         settings: SettingsStore,
         state: OperationState,
         repository: InMemoryRequestRepository,
-        sat: ScriptedSatGateway,
+        sat: SatGateway,
         credentials: ScriptedCredentialSource,
         clock: Clock,
         policy: PollingPolicy,
@@ -1212,6 +1256,9 @@ class DesktopScreenProvider:
         workspace: SourceWorkspace | None = None,
         executor: ExecuteDownloadUseCase | None = None,
         process: ExecuteProcessUseCase | None = None,
+        client_factory: DownloadClientFactory | None = None,
+        versions: VersionInfo | None = None,
+        credentials_probe: CredentialsProbe | None = None,
     ) -> None:
         self._builder = builder
         self._current = storage
@@ -1232,6 +1279,14 @@ class DesktopScreenProvider:
         self._workspace = workspace
         self._executor_override = executor
         self._process_override = process
+        self._client_factory = client_factory
+        #: What a §6 manifest states about *this* installation. A scripted run cannot claim an
+        #: installed version for a boundary it never opened, so it stamps the honest word for
+        #: "not read" and production replaces it with the real pair (§6, DIV-12).
+        self._versions = versions or VersionInfo(
+            satcfdi_version=UNKNOWN_VERSION, application_version=UNKNOWN_VERSION
+        )
+        self._credentials_probe = credentials_probe
         self._lock = threading.Lock()
         self._storage_detail: str | None = None
         self._workers: list[threading.Thread] = []
@@ -1708,14 +1763,18 @@ class DesktopScreenProvider:
         the identity for offline accounting, so ``credentials`` reports what the boundary can
         do. What the installation cannot claim is a live SAT session, which this screen never
         claimed in the first place.
+
+        A *live* launch answers the same check from the installation itself: composition
+        injects a probe that reads the certificate and its validity window — public data —
+        and never the password or the private key. The question it answers is therefore
+        exactly "is this client's FIEL present, theirs and in force?", and whether that key
+        opens is decided by the run, whose refusal names the reason (``missing_password``,
+        ``invalid_password``).
         """
         active = self._active()
         storage = self._store()
         checks = (
-            self._probe(
-                "credentials",
-                lambda: active is not None and self._credentials.can_resolve(active),
-            ),
+            self._probe("credentials", lambda: self._credentials_ready(active)),
             self._probe("settings", self._settings.complete),
             self._probe("storage", lambda: storage.root is not None and self._settings.writable()),
             self._probe("evidence", lambda: active is not None and self._evidence_present(active)),
@@ -1741,6 +1800,22 @@ class DesktopScreenProvider:
         return VerificationCheck(check=name, ok=ok, detail=None if ok else f"{name}_unavailable")
 
     # --- what the probes ask -------------------------------------------------
+
+    def _credentials_ready(self, client: str | None) -> bool:
+        """Can this installation sign for ``client``? Asked without opening a key (§7).
+
+        A live launch answers from the installation (composition's probe); a scripted one
+        from the source that supplies its identities. Both are *real* answers about their own
+        boundary, which is what makes the check worth drawing: the previous version asked a
+        scripted source that could not say no.
+        """
+        if client is None:
+            return False
+        probe = self._credentials_probe
+        if probe is None:
+            return self._credentials.can_resolve(client)
+        root = self._root_path()
+        return root is not None and probe(root, client)
 
     def _evidence_present(self, client: str) -> bool:
         """This taxpayer holds at least one raw package and one extracted artifact (§6).
@@ -1794,31 +1869,61 @@ class DesktopScreenProvider:
         The refusal comes before the period check too, because "there is nobody to download
         for" is the fact a person can act on; "that month is not offered" would be a
         complaint about a list this screen is not offering either.
+
+        The SAT client is built here — **once per run** (Q-D) — and not in the worker,
+        because that construction is where §7's readiness lives: the client folder, the FIEL
+        pair, the certificate's own RFC and window, and a password the keyring actually
+        holds. Building it first turns "no FIEL" into a named refusal a person can fix,
+        instead of a slot claimed for a run that could never issue a request.
         """
         context = self._context()
         if isinstance(context, Unavailable):
             return ScreenOutcome(accepted=False, detail=context.reason, view=self._download_view())
         chosen = self._require_period(period, offered=self._download_periods())
+        if self._state.running:
+            # Asked before the client is built: a session costs a keyring read and a key
+            # unwrap, and an operation already in flight would discard it unused.
+            return ScreenOutcome(
+                accepted=False, detail="operation_running", view=self._download_view()
+            )
+        try:
+            client = self._client_for(context)
+        except SetupError as error:
+            return ScreenOutcome(
+                accepted=False, detail=error.problem.value, view=self._download_view()
+            )
         if not self._state.begin(ScreenName.DOWNLOAD.value):
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._download_view()
             )
-        self._start_worker(lambda: self._run_download(chosen, context), name="sat-desktop-download")
+        self._start_worker(
+            lambda: self._run_download(chosen, context, client), name="sat-desktop-download"
+        )
         return ScreenOutcome(accepted=True, view=self._download_view())
 
-    def _run_download(self, period: Period, context: TaxpayerContext) -> None:
-        """Run the real use case, then keep what it fetched (§6).
+    def _run_download(
+        self, period: Period, context: TaxpayerContext, client: SatDownloadClient
+    ) -> None:
+        """Run the SAT round-trip through the facade, then report what it retained (§6, §7).
 
-        The packages the gateway answered with are the evidence: storing them under this
-        taxpayer's ``source/raw/`` (with the §6 manifest that describes them) is what makes
-        a later ``[P]`` possible at all. Ingestion is the *existing* use case, so the raw
-        store's hash check and the extractor's own guards are the ones that judge the bytes.
-        A package that cannot be stored or extracted is counted, not thrown: the download
-        itself happened, and the report says how much of it became evidence.
+        The query is built **once** and handed to the one thing that owns the rest of the
+        chain: ``SatDownloadClient.download_and_ingest_run`` downloads, stamps each package's
+        §6 manifest from the request that actually produced it, stores the raw artifact and
+        extracts it. Rebuilding either the query or the manifest here is what the CLI never
+        does, and it is how the two surfaces drifted apart.
+
+        Failures are three different facts and stay separate:
+
+        - a **typed SAT refusal** is a verdict about the run, and each has its own code;
+        - a **classified non-clean answer** is *data*, not an exception: it arrives in the
+          outcome and is reported as such (5004 included, which is why "no CFDI" is not an
+          error here);
+        - an **unexpected exception** is a defect: it is recorded with its traceback and
+          reported as ``internal_error``, never folded into a SAT verdict (Q-E).
         """
+        query = self._query_for(period, context.rfc.value)
         try:
-            query = self._query_for(period, context.rfc.value)
-            outcome = self._executor_for(context).execute(query)
+            run = client.download_and_ingest_run(query)
         except AuthenticationError:
             self._state.finish(self._report(False, detail="credentials_rejected"))
             return
@@ -1831,58 +1936,16 @@ class DesktopScreenProvider:
         except UnexpectedSatResponseError:
             self._state.finish(self._report(False, detail="unexpected_sat_response"))
             return
-        except Exception:
-            self._state.finish(self._report(False, detail="operation_failed"))
+        except Exception as error:  # a defect, recorded rather than classified
+            _LOGGER.exception(
+                "unexpected failure downloading %s for %s: %s",
+                query.date_range,
+                context.rfc.value,
+                type(error).__name__,
+            )
+            self._state.finish(self._report(False, detail="internal_error"))
             return
-        retained = self._retain(outcome, context, self._query_for(period, context.rfc.value))
-        self._state.finish(self._report(True, outcome=outcome, retained=retained))
-
-    def _retain(
-        self, outcome: DownloadOutcome, context: TaxpayerContext, query: DownloadQuery
-    ) -> int:
-        """Store and extract every package the run produced; answer how many landed.
-
-        One package at a time, and each failure is local: §6's rule is that the raw artifact
-        is written before it is decompressed, and a package whose extraction fails leaves the
-        ZIP in place for a later attempt. The manifest is built here, from the request that
-        actually produced the package (``outcome.batches``) and the query the run issued, so
-        the sidecar names the truth.
-        """
-        ingestion = self._ingestion_for(context)
-        if ingestion is None:
-            return 0
-        retained = 0
-        for batch in outcome.batches:
-            for package in batch.packages:
-                manifest = self._manifest_for(package, batch.request_id, context, query)
-                try:
-                    ingestion.ingest(package, manifest)
-                except Exception:  # a package that cannot be kept is counted, not fatal
-                    continue
-                retained += 1
-        return retained
-
-    def _manifest_for(
-        self,
-        package: Package,
-        request_id: RequestId,
-        context: TaxpayerContext,
-        query: DownloadQuery,
-    ) -> Manifest:
-        """The §6 manifest this package is stored under, built from the facts of the run."""
-        return build_manifest(
-            sha256=sha256_hex(package.content),
-            client_rfc=context.rfc,
-            service=query.service,
-            direction=query.direction,
-            request_id=request_id,
-            package_id=package.package_id,
-            downloaded_at=self._clock.now(),
-            satcfdi_version=SATCFDI_VERSION,
-            application_version=APPLICATION_VERSION,
-            query=query,
-            policy_version=1,
-        )
+        self._state.finish(self._report(True, outcome=run.outcome, retained=len(run.artifacts)))
 
     def _report(
         self,
@@ -2099,8 +2162,48 @@ class DesktopScreenProvider:
 
     # --- the collaborators one operation is built from -----------------------
 
-    def _executor_for(self, context: TaxpayerContext) -> ExecuteDownloadUseCase:
-        """The download use case for *this* taxpayer's signing identity, built per operation.
+    def _client_for(self, context: TaxpayerContext) -> SatDownloadClient:
+        """The one download client this **run** uses — live when composition says so (§7).
+
+        One client per run, and the run is one operation: the FIEL is read and proven once,
+        one SAT session is opened, and every unit the operation requests goes through it
+        (Q-D). Building one per unit would re-read a secret and re-authenticate for work that
+        is already authorised.
+
+        Three shapes, in priority order, and each is a *composition* decision rather than a
+        screen's:
+
+        - a ``client_factory`` — production, which owns the ``satcfdi`` session;
+        - an injected ``executor`` — a test driving a screen against a stand-in;
+        - nothing — the scripted gateway, which is what a demo and every offline test use.
+
+        The two scripted shapes still leave through the *same* facade as production, so the
+        manifest, the retention and the counts a test asserts are the ones a live run
+        produces.
+        """
+        if self._client_factory is not None:
+            root = self._root_path()
+            if root is None:  # a factory needs an installation to read an identity from
+                raise SetupError(
+                    "no hay carpeta de datos para resolver la FIEL",
+                    problem=SetupProblem.CLIENT_NOT_FOUND,
+                )
+            return self._client_factory(context=context, root=root, progress=self._state)
+        executor = (
+            self._executor_override
+            if self._executor_override is not None
+            else self._scripted_executor_for(context)
+        )
+        return SatDownloadClient(
+            executor=executor,
+            ingester=self._ingestion_for(context),
+            clock=self._clock,
+            versions=self._versions,
+            policy_version=1,
+        )
+
+    def _scripted_executor_for(self, context: TaxpayerContext) -> ExecuteDownloadUseCase:
+        """The download use case over the *scripted* boundary, for a demo or a test.
 
         The identity is resolved here, from the context, instead of once at composition time:
         a scripted source that answered the same RFC for every taxpayer would sign B's
@@ -2129,6 +2232,8 @@ class DesktopScreenProvider:
         Both are the production adapters, rooted at the client's folder: the raw store's
         name-is-its-hash rule and the extractor's bounds are what decide whether the bytes
         are evidence, and a taxpayer's packages can only land under that taxpayer's source.
+        It is handed to the facade rather than called here, so the window stores a package on
+        exactly the path the standalone downloader does (§6, DIV-11).
         """
         return IngestDownloadedPackageUseCase(
             sink=FilesystemSourceArtifactSink(context.paths.source),
@@ -2168,7 +2273,7 @@ class DesktopScreenProvider:
 
 def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary or input)
     *,
-    gateway: ScriptedSatGateway | None = None,
+    gateway: SatGateway | None = None,
     settings_path: Path | None = None,
     periods: tuple[Period, ...] | None = None,
     rfc: str = DEMO_RFC,
@@ -2184,6 +2289,9 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     db_path: Path | None = None,
     data_root: Path | None = None,
     root_provider: Callable[[], Path | None] | None = None,
+    client_factory: DownloadClientFactory | None = None,
+    versions: VersionInfo | None = None,
+    credentials_probe: CredentialsProbe | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
 
@@ -2194,9 +2302,16 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     ``_context``) which is how a real launch with nothing configured acted for the demo's
     client. Here they are one explicit request.
 
-    Offline (and in every test) the SAT boundary is ``ScriptedSatGateway``; P2 passes the live
-    ``satcfdi`` gateway and nothing above this line changes. Every use case, store and policy is
-    the real one either way — only the external boundaries and the storage are demo-scoped.
+    Offline (and in every test) the SAT boundary is ``ScriptedSatGateway``; a production launch
+    passes ``client_factory`` and then the SAT boundary is the live ``satcfdi`` session that
+    ``composition.downloader`` builds, with ``SystemClock`` and ``ThreadSleeper`` behind it.
+    Every use case, store and policy is the real one either way — only the external boundaries
+    and the storage are demo-scoped.
+
+    ``versions`` and ``credentials_probe`` belong to the same decision: they are what the
+    installation can *state* about itself (§6 manifest provenance) and what it can *prove*
+    without a secret (§7 readiness). A launch that supplies neither is a scripted one, and
+    says so by stamping ``"desconocida"`` rather than a version it never read.
 
     ``workdir`` is where a session launch keeps its retained originals: a caller supplies a
     directory to keep a test hermetic, and then that directory is the caller's — ``close()``
@@ -2265,6 +2380,9 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         workspace=workspace,
         executor=executor,
         process=process,
+        client_factory=client_factory,
+        versions=versions,
+        credentials_probe=credentials_probe,
     )
 
 

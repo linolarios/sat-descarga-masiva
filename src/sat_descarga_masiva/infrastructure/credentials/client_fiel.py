@@ -30,6 +30,14 @@ from sat_descarga_masiva.domain.model.value_objects import Rfc
 from sat_descarga_masiva.infrastructure.client_layout import resolve_client, resolve_fiel_pair
 from sat_descarga_masiva.infrastructure.credentials.fiel import CertificateFacts, read_certificate
 
+__all__ = [
+    "ClientFielResolver",
+    "ResolvedFiel",
+    "as_utc",
+    "ensure_in_force",
+    "matched_rfc",
+]
+
 
 @dataclass(frozen=True, repr=False)
 class ResolvedFiel:
@@ -86,8 +94,8 @@ class ClientFielResolver:
             cer_path, problem=SetupProblem.CERTIFICATE_UNREADABLE, what="el certificado .cer"
         )
         facts = read_certificate(cer)
-        rfc = _matched_rfc(paths.root.name, facts)
-        self._ensure_in_force(facts, rfc)
+        rfc = matched_rfc(paths.root.name, facts)
+        ensure_in_force(facts, rfc, now=as_utc(self._clock.now()))
 
         password = self._password(rfc)
         key = _read(key_path, problem=SetupProblem.PRIVATE_KEY_UNREADABLE, what="la llave privada")
@@ -103,22 +111,6 @@ class ClientFielResolver:
                 detail=f"carpeta: {rfc.value} · identidad: {identity.rfc}",
             )
         return ResolvedFiel(identity=identity, certificate=cer, private_key=key, password=password)
-
-    def _ensure_in_force(self, facts: CertificateFacts, rfc: Rfc) -> None:
-        """Both bounds are inclusive (RFC 5280), so the last instant still counts."""
-        now = _as_utc(self._clock.now())
-        if now < facts.not_valid_before:
-            raise SetupError(
-                "el certificado todavía no entra en vigor",
-                problem=SetupProblem.CERTIFICATE_NOT_YET_VALID,
-                detail=f"vigente desde: {facts.not_valid_before:%Y-%m-%d} · RFC: {rfc.value}",
-            )
-        if now > facts.not_valid_after:
-            raise SetupError(
-                "el certificado está vencido",
-                problem=SetupProblem.CERTIFICATE_EXPIRED,
-                detail=f"venció: {facts.not_valid_after:%Y-%m-%d} · RFC: {rfc.value}",
-            )
 
     def _password(self, rfc: Rfc) -> str:
         password = self._vault.get(rfc)
@@ -144,7 +136,7 @@ class ClientFielResolver:
             ) from error
 
 
-def _matched_rfc(folder_name: str, facts: CertificateFacts) -> Rfc:
+def matched_rfc(folder_name: str, facts: CertificateFacts) -> Rfc:
     """The folder's RFC, which the certificate must agree with (§7)."""
     try:
         expected = Rfc(folder_name)
@@ -163,6 +155,27 @@ def _matched_rfc(folder_name: str, facts: CertificateFacts) -> Rfc:
     return expected
 
 
+def ensure_in_force(facts: CertificateFacts, rfc: Rfc, *, now: datetime) -> None:
+    """§7's validity window: both bounds are inclusive (RFC 5280), so the last instant counts.
+
+    Public because a readiness probe has to answer the *same* question without opening a key:
+    two implementations of "is this certificate in force" would eventually disagree, and the
+    one a person sees first is the ``[V]`` screen.
+    """
+    if now < facts.not_valid_before:
+        raise SetupError(
+            "el certificado todavía no entra en vigor",
+            problem=SetupProblem.CERTIFICATE_NOT_YET_VALID,
+            detail=f"vigente desde: {facts.not_valid_before:%Y-%m-%d} · RFC: {rfc.value}",
+        )
+    if now > facts.not_valid_after:
+        raise SetupError(
+            "el certificado está vencido",
+            problem=SetupProblem.CERTIFICATE_EXPIRED,
+            detail=f"venció: {facts.not_valid_after:%Y-%m-%d} · RFC: {rfc.value}",
+        )
+
+
 def _read(path: Path, *, problem: SetupProblem, what: str) -> bytes:
     try:
         return path.read_bytes()
@@ -174,6 +187,6 @@ def _read(path: Path, *, problem: SetupProblem, what: str) -> bytes:
         ) from error
 
 
-def _as_utc(moment: datetime) -> datetime:
+def as_utc(moment: datetime) -> datetime:
     """A naive instant from an injected clock is read as UTC, so the comparison is total."""
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)

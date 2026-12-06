@@ -125,6 +125,9 @@
     sat_request_failed: "LA SOLICITUD AL SAT FALLÓ",
     unexpected_sat_response: "RESPUESTA DEL SAT INESPERADA",
     operation_failed: "ERROR AL PROCESAR",
+    // An unexpected exception: a defect, recorded with its traceback rather than classified
+    // as a SAT verdict (Q-E). It carries no detail because the detail is a traceback.
+    internal_error: "ERROR INTERNO",
     // §7's error classifications, which a download report carries as its outcome.
     ok: "COMPLETADA",
     retry: "REINTENTO",

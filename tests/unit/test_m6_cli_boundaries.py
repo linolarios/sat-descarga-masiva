@@ -67,11 +67,16 @@ _PRESENTATION_CLI = (
 #: consumes engine values, it never reaches for a use case, a policy or an adapter.
 #: `application.setup` is included because its own contract says ``cli`` is one of its
 #: two consumers: it carries the readiness *vocabulary* and the failure, no adapter.
+#: ``sat_descarga_masiva.version`` is included for the same reason: it is a stdlib-only
+#: lookup of the installed version, it is the *one* string ``--version`` and a §6
+#: manifest both state, and keeping a second copy in ``cli`` is how a manifest came to
+#: record ``"0.1.0"`` for a build that never had that version.
 _CANONICAL_PREFIXES = (
     f"{_PACKAGE}.domain",
     f"{_PACKAGE}.application.ports",
     f"{_PACKAGE}.application.setup",
     f"{_PACKAGE}.cli",
+    f"{_PACKAGE}.version",
 )
 
 _COMPOSITION_ROOT = f"{_PACKAGE}.composition.downloader"
