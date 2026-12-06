@@ -55,13 +55,23 @@ jobs:
       - name: a partial argv is refused, not prompted
         shell: pwsh
         run: |
-          # A native exit 2 is the answer, not a failure: `$ErrorActionPreference = 'Stop'`
-          # (which the pwsh wrapper sets) would otherwise promote it to a terminating error
-          # and the assertion below would never run.
+          $ErrorActionPreference = 'Stop'
+          # The runner sets $PSNativeCommandUseErrorActionPreference = $true for every pwsh
+          # step, so a native 2 would become a terminating error and the assertion below would
+          # never run — the step would fail with 1 instead of measuring anything.
           $PSNativeCommandUseErrorActionPreference = $false
+
           $exe = "packaging\windows\dist\SAT-Descargar.exe"
           & $exe --rfc AAA010101AAA --desde 2025-01
-          if ($LASTEXITCODE -ne 2) { throw "se esperaba 2, salio $LASTEXITCODE" }
+          $actualExitCode = $LASTEXITCODE
+
+          if ($actualExitCode -ne 2) {
+            throw "se esperaba 2, salio $actualExitCode"
+          }
+          Write-Host "PASS: a partial argv returned exit code 2"
+          # The wrapper ends every step with `exit $LASTEXITCODE`, so without this the step
+          # would still exit 2 — the very code it just proved was correct.
+          exit 0
       # The double-clicked path with no installation beside it: a refusal with copy, not a crash
       # and not a hang. It is also the only step with no argv at all, so it is the one path that
       # could reach the final ENTER pause — stdin is a pipe and therefore not a terminal, which
@@ -69,10 +79,18 @@ jobs:
       - name: no installation beside the executable is a clean refusal
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
+
           $exe = Resolve-Path "packaging\windows\dist\SAT-Descargar.exe"
           "" | & $exe
-          if ($LASTEXITCODE -ne 2) { throw "se esperaba 2, salio $LASTEXITCODE" }
+          $actualExitCode = $LASTEXITCODE
+
+          if ($actualExitCode -ne 2) {
+            throw "se esperaba 2, salio $actualExitCode"
+          }
+          Write-Host "PASS: no installation beside the exe returned exit code 2"
+          exit 0
       - name: publish the executable
         uses: actions/upload-artifact@v4
         with:
