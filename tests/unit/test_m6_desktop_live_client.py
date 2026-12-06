@@ -13,7 +13,8 @@ What is asserted here, in the order the properties matter:
   and ``downloaded_at`` from a frozen design instant);
 - a missing password, a missing pair or an expired certificate is a ``SetupError`` with the
   problem that names it — never a session built on a guess (§7);
-- ``identity_ready`` answers readiness from public data only (the certificate and its window).
+- ``certificate_ready`` answers *certificate* readiness from public data only — the pair's
+  presence, the certificate's RFC and its validity window; never the password or the key.
 
 No socket is opened: the SAT boundary is the same ``ScriptedSatGateway`` the rest of the
 desktop tests use, injected at the seam the CLI offers tests too.
@@ -21,6 +22,7 @@ desktop tests use, injected at the seam the CLI offers tests too.
 
 from __future__ import annotations
 
+import inspect
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,7 +36,7 @@ from cryptography.x509.oid import NameOID
 from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 from sat_descarga_masiva.composition.downloader import (
     build_desktop_client,
-    identity_ready,
+    certificate_ready,
     installed_versions,
 )
 from sat_descarga_masiva.composition.providers.desktop import ScriptedSatGateway
@@ -237,19 +239,36 @@ def test_an_unknown_environment_is_a_caller_defect(tmp_path: Path) -> None:
 
 
 def test_readiness_is_true_for_a_valid_pair(tmp_path: Path) -> None:
-    assert identity_ready(data_root=_installation(tmp_path), taxpayer=RFC, clock=_Clock())
+    assert certificate_ready(data_root=_installation(tmp_path), taxpayer=RFC, clock=_Clock())
 
 
 def test_readiness_is_false_without_a_pair(tmp_path: Path) -> None:
     (tmp_path / RFC / "identidad").mkdir(parents=True)
 
-    assert not identity_ready(data_root=tmp_path, taxpayer=RFC, clock=_Clock())
+    assert not certificate_ready(data_root=tmp_path, taxpayer=RFC, clock=_Clock())
 
 
 def test_readiness_is_false_for_an_expired_certificate(tmp_path: Path) -> None:
     root = _installation(tmp_path, not_after=NOW - timedelta(days=1))
 
-    assert not identity_ready(data_root=root, taxpayer=RFC, clock=_Clock())
+    assert not certificate_ready(data_root=root, taxpayer=RFC, clock=_Clock())
+
+
+def test_readiness_is_false_when_the_pair_is_half_present(tmp_path: Path) -> None:
+    """A certificate without its key is not *certificate* readiness either: no pair, no run."""
+    root = _installation(tmp_path)
+    (root / RFC / "identidad" / f"{RFC}.key").unlink()
+
+    assert not certificate_ready(data_root=root, taxpayer=RFC, clock=_Clock())
+
+
+def test_readiness_never_asks_for_a_password() -> None:
+    """The probe's *signature* is the promise: no vault, no private key, no password (§7)."""
+    assert set(inspect.signature(certificate_ready).parameters) == {
+        "data_root",
+        "taxpayer",
+        "clock",
+    }
 
 
 def test_the_installed_versions_are_read_not_guessed() -> None:

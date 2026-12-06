@@ -39,7 +39,12 @@ from pathlib import Path
 from typing import Any, Final
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
-from sat_descarga_masiva.application.ports.desktop_dialogs import DirectoryChoice, DirectoryPick
+from sat_descarga_masiva.application.ports.desktop_dialogs import (
+    DirectoryChoice,
+    DirectoryPick,
+    FileChoice,
+    FilePick,
+)
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.desktop.api import WebViewApi
@@ -197,11 +202,16 @@ class NativeHost:
 
 
 class PywebviewDirectoryChooser:
-    """The platform's own folder picker, opened over the host's window (§B5).
+    """The platform's own folder and file pickers, opened over the host's window (§7, B5).
+
+    One class for both because they are one native capability with two questions: the window
+    object, the toolkit import and the "a dialog that cannot open is an answer, not a failure"
+    rule are identical. It satisfies ``DirectoryChooser`` and ``FileChooser`` structurally, so
+    composition passes the same object to both.
 
     The path never travels to the page: the bridge returns an *answer* to the screen, the
-    application keeps the folder, and the configuration form shows only its name. The dialog
-    is opened against the window the host already owns, so a modal cannot land behind it.
+    application keeps the path, and the configuration form shows only a name. The dialog is
+    opened against the window the host already owns, so a modal cannot land behind it.
 
     ``create_file_dialog`` is answered by the toolkit on its own GUI loop (pywebview marshals
     the call), so this never blocks the loop it runs on. A toolkit that refuses — no window
@@ -228,20 +238,51 @@ class PywebviewDirectoryChooser:
         return window() if callable(window) else window
 
     def choose(self, *, purpose: str) -> DirectoryPick:
-        window = self._window_now()
-        if window is None:
-            return DirectoryPick(state=DirectoryChoice.UNAVAILABLE)
-        try:
-            toolkit = self._resolve_toolkit()
-            answer = window.create_file_dialog(
-                toolkit.FOLDER_DIALOG, allow_multiple=False, directory=""
-            )
-        except Exception:  # a dialog that cannot open is an answer, not a failure
+        answer = self._ask(directory="")
+        if answer is None:
             return DirectoryPick(state=DirectoryChoice.UNAVAILABLE)
         if not answer:
             return DirectoryPick(state=DirectoryChoice.CANCELLED)
-        chosen = answer[0] if isinstance(answer, (list, tuple)) else answer
-        return DirectoryPick(state=DirectoryChoice.CHOSEN, path=str(chosen))
+        return DirectoryPick(state=DirectoryChoice.CHOSEN, path=str(answer))
+
+    def choose_file(self, *, purpose: str, extensions: tuple[str, ...] = ()) -> FilePick:
+        """One file, filtered to ``extensions`` — a ``.cer`` dialog cannot pick a ``.key``."""
+        answer = self._ask(file_types=_file_types(extensions))
+        if answer is None:
+            return FilePick(state=FileChoice.UNAVAILABLE)
+        if not answer:
+            return FilePick(state=FileChoice.CANCELLED)
+        return FilePick(state=FileChoice.CHOSEN, path=str(answer))
+
+    def _ask(self, *, directory: str = "", file_types: tuple[str, ...] = ()) -> Any:
+        """Open one dialog and return the single answer, ``None`` when it cannot be asked.
+
+        ``None`` and "empty" are different facts and must stay so: an empty answer is a person
+        pressing Cancel, and ``None`` is a window that has no dialog to show.
+        """
+        window = self._window_now()
+        if window is None:
+            return None
+        try:
+            toolkit = self._resolve_toolkit()
+            dialog = toolkit.OPEN_DIALOG if file_types else toolkit.FOLDER_DIALOG
+            answer = window.create_file_dialog(
+                dialog, allow_multiple=False, directory=directory, file_types=file_types
+            )
+        except Exception:  # noqa: BLE001 - a dialog that cannot open is an answer, not a failure
+            return None
+        if not answer:
+            return answer
+        return answer[0] if isinstance(answer, (list, tuple)) else answer
+
+
+def _file_types(extensions: tuple[str, ...]) -> tuple[str, ...]:
+    """pywebview's ``file_types`` syntax for "only these extensions" (``'X (*.cer)'``)."""
+    if not extensions:
+        return ()
+    patterns = ";".join(f"*{extension}" for extension in extensions)
+    label = "/".join(extension.lstrip(".").upper() for extension in extensions)
+    return (f"{label} ({patterns})",)
 
 
 def create_surface(

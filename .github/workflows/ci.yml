@@ -79,6 +79,53 @@ jobs:
       # needs a renderer, and not skippable, because a green unit suite never proves the design
       # still draws the same pixels.
       - run: make browser
+  windows-credentials:
+    name: windows credentials (real OS store)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      # `bash` for these steps only: the probe below reads better as a heredoc, and Git bash is
+      # on every Windows runner. The interpreter is the one `setup-python` put on PATH.
+      - name: install
+        shell: bash
+        run: python -m pip install --quiet -e ".[dev]"
+      # The OS secure store is the one dependency a Linux job cannot stand in for. `keyring`
+      # resolves to Secret Service on the `check` job and to the Windows Credential Manager here,
+      # and only the real backend can answer: a round trip, or an explicit `VAULT_UNAVAILABLE`
+      # refusal. This step *reports* which one this runner gives, so the job's log says it out
+      # loud instead of leaving a reader to infer it from a green tick.
+      - name: which secure store answers, and with what outcome
+        shell: bash
+        run: |
+          python - <<'PY'
+          import keyring
+          from sat_descarga_masiva.application.setup import SetupError
+          from sat_descarga_masiva.domain.model.value_objects import Rfc
+          from sat_descarga_masiva.infrastructure.credentials.vault import KeyringCredentialVault
+
+          rfc = Rfc("CCC030303CCC")  # throwaway: no real taxpayer, no real password
+          print("backend:", type(keyring.get_keyring()).__module__)
+          try:
+              KeyringCredentialVault().save(rfc, "clave-de-llavero")
+          except SetupError as error:
+              print("outcome: explicit refusal", error.problem.value)
+          else:
+              print("outcome: round trip")
+          PY
+      # The installer aimed at the real store: the round trip, the refusal, the transaction that
+      # must never leave the pair and the password disagreeing, and the startup recovery that
+      # settles a transaction the process never finished. No network, no real credential — the
+      # pair is generated and the RFC is a throwaway. Run here as well as on Linux because the
+      # journal, the atomic swap and the backup cleanup are filesystem behaviour, and NTFS is a
+      # filesystem this project ships to.
+      - name: the credential suites against the real store
+        shell: bash
+        run: |
+          python -m pytest tests/unit/test_m6_credentials_installation.py \
+            tests/unit/test_m6_credentials_recovery.py \
+            tests/unit/test_m6_credentials_screen.py -q -p no:cacheprovider
   clean-clone:
     name: clean clone
     runs-on: ubuntu-latest

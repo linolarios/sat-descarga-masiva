@@ -36,6 +36,7 @@ import pytest
 from fixtures.desktop_browser import CHROME, launch, probe, run_chrome, url
 from sat_descarga_masiva.composition.providers.desktop import (
     DesktopScreenProvider,
+    ScriptedCredentialSource,
     ScriptedSatGateway,
     build_screen_provider,
 )
@@ -75,7 +76,7 @@ _IDENTIFIERS = (
     "no_evidence",
     "operation_running",
     "one_check_failed",
-    "credentials_unavailable",
+    "identity_unavailable",
     "credentials_rejected",
     "command not available",
     "no_operations",
@@ -267,7 +268,7 @@ def test_the_verification_screen_names_its_probes_in_spanish(tmp_path: Path) -> 
         text = screen_text(handle, "V", "verify")
 
     for probe_name in (
-        "CREDENCIALES",
+        "IDENTIDAD FIEL",
         "CONFIGURACIÓN",
         "ALMACENAMIENTO",
         "EVIDENCIA",
@@ -288,6 +289,36 @@ def test_the_configuration_form_names_its_fields_in_spanish(tmp_path: Path) -> N
         assert field in text, field
     assert "GUARDAR" in text
     assert_spanish(text, "the configuration screen")
+
+
+def test_the_identity_probe_says_identity_and_never_credentials(tmp_path: Path) -> None:
+    """`[V]`'s FIEL row reads ``IDENTIDAD FIEL``: identity readiness, not a verified login.
+
+    The row reports the certificate, the key beside it and the certificate's window. Nothing
+    there proves a password is available or that SAT would accept the key, so a row labelled
+    "credentiales" would promise an authentication this screen never performs — and the failure
+    wording has to keep the same distinction.
+    """
+
+    class _Unresolvable(ScriptedCredentialSource):
+        def can_resolve(self, client: str) -> bool:
+            return False
+
+    screens = build_screen_provider(
+        workdir=tmp_path / "source",
+        data_root=build_installation(tmp_path / "datos"),
+        credentials=_Unresolvable("AAA010101AAA"),
+    )
+    handle = launch(DemoAppStateProvider(), tmp_path, screens=screens, progress=screens.progress)
+    try:
+        text = screen_text(handle, "V", "verify")
+    finally:
+        handle.close()
+        screens.close()
+
+    assert "IDENTIDAD FIEL" in text
+    assert "IDENTIDAD FIEL NO DISPONIBLE" in text
+    assert "CREDENCIALES" not in text
 
 
 def test_a_running_and_a_finished_process_are_described_in_spanish(tmp_path: Path) -> None:

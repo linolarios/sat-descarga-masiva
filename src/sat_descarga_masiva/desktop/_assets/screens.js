@@ -52,7 +52,14 @@
     carpeta_datos: "CARPETA DE DATOS",
     cliente: "CLIENTE",
     carpeta_descargas: "CARPETA DE DESCARGAS",
-    regimen: "RÉGIMEN"
+    regimen: "RÉGIMEN",
+    // The credentials form: the FIEL this machine can prove it holds. Separate letters from
+    // the settings above because it is not a setting — nothing here is written to
+    // `configuracion.conf`, and the password in particular is written nowhere at all.
+    credencial_rfc: "RFC DEL CONTRIBUYENTE",
+    credencial_cer: "CERTIFICADO (.CER)",
+    credencial_llave: "LLAVE PRIVADA (.KEY)",
+    credencial_password: "CONTRASEÑA DE LA LLAVE"
   };
   var REASONS = {
     required: "OBLIGATORIO",
@@ -71,7 +78,23 @@
     read_only: "LO ELIGE LA APLICACIÓN",
     not_a_directory: "NO ES UNA CARPETA",
     too_broad: "ELIGE UNA CARPETA MÁS ESPECÍFICA",
-    not_writable: "NO SE PUEDE ESCRIBIR AHÍ"
+    not_writable: "NO SE PUEDE ESCRIBIR AHÍ",
+    // The credentials form's refusals: one `SetupProblem` each (§7), because each is a
+    // different thing to go and fix.
+    invalid_rfc: "NO ES UN RFC",
+    missing_certificate: "FALTA EL CERTIFICADO",
+    missing_private_key: "FALTA LA LLAVE PRIVADA",
+    certificate_unreadable: "EL CERTIFICADO NO SE PUEDE LEER",
+    private_key_unreadable: "LA LLAVE NO SE PUEDE LEER",
+    missing_password: "FALTA LA CONTRASEÑA",
+    invalid_password: "LA CONTRASEÑA NO ABRE LA LLAVE",
+    private_key_mismatch: "LA LLAVE NO ES DE ESTE CERTIFICADO",
+    certificate_expired: "EL CERTIFICADO ESTÁ VENCIDO",
+    certificate_not_yet_valid: "EL CERTIFICADO AÚN NO ENTRA EN VIGOR",
+    rfc_mismatch: "EL CERTIFICADO ES DE OTRO RFC",
+    ambiguous_identity: "HAY DOS PARES DE CREDENCIALES",
+    vault_unavailable: "NO HAY LLAVERO DEL SISTEMA: NO SE GUARDÓ NADA",
+    credentials_not_installed: "NO SE PUDIERON INSTALAR: SE CONSERVÓ EL PAR ANTERIOR"
   };
   var STATUS = {
     idle: "EN ESPERA",
@@ -87,7 +110,12 @@
   //: the provider actually asked (``composition/providers/desktop.py``); a code this
   //: build does not ship is shown as itself rather than guessed at.
   var CHECKS = {
-    credentials: "CREDENCIALES",
+    // The FIEL probe is *certificate* readiness: the `.cer`, its matching `.key`, this
+    // client's RFC and the validity window — public data. It never opens the key, so the row
+    // says "the certificate and key are here and in force", not "the password works"; that is
+    // decided when a credential is installed and when a run resolves one
+    // (`composition/downloader.py:certificate_ready`).
+    identity: "IDENTIDAD FIEL",
     settings: "CONFIGURACIÓN",
     storage: "ALMACENAMIENTO",
     evidence: "EVIDENCIA",
@@ -118,7 +146,18 @@
     directory_chosen_for_session: "CARPETA ELEGIDA PARA ESTA SESIÓN",
     directory_cancelled: "NO SE ELIGIÓ CARPETA",
     directory_unavailable: "ESTA VENTANA NO PUEDE ABRIR EL SELECTOR DE CARPETAS",
-    credentials_unavailable: "CREDENCIALES NO DISPONIBLES",
+    // The file picker's answers, and the four ways an installation can land.
+    file_chosen: "ARCHIVO ELEGIDO",
+    file_cancelled: "NO SE ELIGIÓ ARCHIVO",
+    file_unavailable: "ESTA VENTANA NO PUEDE ABRIR EL SELECTOR DE ARCHIVOS",
+    credentials_installed: "CREDENCIALES INSTALADAS",
+    credentials_unchanged: "LAS CREDENCIALES YA ESTABAN INSTALADAS",
+    credentials_replaced: "CREDENCIALES REEMPLAZADAS",
+    // Not a failure: the pair on disk is a different one, and a person has to say so before
+    // it is overwritten. The panel draws the button that answers it.
+    credentials_confirm_replace: "YA HAY OTRAS CREDENCIALES: CONFIRMA EL REEMPLAZO",
+    saved_for_session: "GUARDADO PARA ESTA SESIÓN",
+    identity_unavailable: "IDENTIDAD FIEL NO DISPONIBLE",
     credentials_rejected: "EL SAT RECHAZÓ LA CREDENCIAL",
     one_check_failed: "UNA COMPROBACIÓN FALLÓ",
     sat_timeout: "EL SAT NO RESPONDIÓ A TIEMPO",
@@ -197,6 +236,14 @@
   var COPY = {
     loading: "CONSULTANDO...",
     choosing: "ABRIENDO EL SELECTOR DE CARPETAS...",
+    picking: "ABRIENDO EL SELECTOR DE ARCHIVOS...",
+    installing: "INSTALANDO CREDENCIALES...",
+    install: "INSTALAR CREDENCIALES",
+    credentials: "CREDENCIALES DEL SAT",
+    confirmReplace: "YA HAY OTRAS CREDENCIALES INSTALADAS PARA ESTE RFC",
+    replace: "REEMPLAZAR CREDENCIALES",
+    show: "VER",
+    hide: "OCULTAR",
     refused: "NO DISPONIBLE",
     running: "OPERACIÓN EN CURSO",
     noPeriods: "SIN PERIODOS",
@@ -318,7 +365,7 @@
     if (typeof code === "string" && code.length > suffix.length &&
         code.slice(-suffix.length) === suffix) {
       var name = codeText(CHECKS, code.slice(0, -suffix.length));
-      if (name !== null) return name + " NO DISPONIBLES";
+      if (name !== null) return name + " NO DISPONIBLE";
     }
     return String(code).toUpperCase();
   }
@@ -414,6 +461,9 @@
       period: null,
       detail: null,
       errors: [],
+      // The credentials form's two extra facts: what the last action said, and whether the
+      // provider is waiting for a person to confirm replacing a different pair.
+      confirmReplace: false,
       running: false,
       activity: null,
       completed: null,
@@ -689,7 +739,13 @@
   //: What a failed probe's own detail says, in Spanish; a probe that gave no reason gets
   //: the panel's word rather than an empty cell.
   function checkDetail(check) {
-    if (typeof check.detail === "string" && check.detail) return checkText(check.detail);
+    // A failed probe carries `{probe}_unavailable`. The panel's own table wins when it names
+    // the code (so a row can say "IDENTIDAD FIEL NO DISPONIBLE" rather than a generic suffix),
+    // and the probe's label is the fallback for a code this build does not ship.
+    if (typeof check.detail === "string" && check.detail) {
+      var said = detailText(check.detail);
+      return said !== null ? said : checkText(check.detail);
+    }
     return STATUS.failed;
   }
 
@@ -698,19 +754,26 @@
   //: One editable value. A field that offers `options` is a *choice* — the taxpayers this
   //: installation holds — so it is drawn as a dropdown of exactly those names: `cliente`
   //: names a client folder (§7), and a typed name no folder answers to is a refusal waiting
-  //: to happen. Every other field stays a text box. The page owns the drawing; the provider
-  //: only says which values are legal.
+  //: to happen. Every other field stays a text box, except the two special cases below:
+  //: `secret` draws a masked input with a show/hide control (a password is typed here and
+  //: never read back), and an `action` field is filled by the window's own picker.
+  //:
+  //: The page owns all three drawings; the provider only says which field is which.
   function fieldElement(field) {
     var options = Array.isArray(field.options) ? field.options : [];
     if (!options.length) {
       var input = el("input", "screen-input");
-      input.type = "text";
+      input.type = field.secret === true ? "password" : "text";
       // A read-only field is *reported*, not offered: the folder is chosen with the window's
       // own picker and the régimen comes from the constancia. Drawing it as an editable box
       // would invite a value the application refuses (§B5).
       if (field.read_only === true) {
         input.readOnly = true;
         input.classList.add("is-readonly");
+      }
+      if (field.secret === true) {
+        input.setAttribute("autocomplete", "new-password");
+        input.setAttribute("spellcheck", "false");
       }
       return input;
     }
@@ -726,22 +789,49 @@
     return select;
   }
 
-  //: The folder picker's trigger: one action, no value. `choose` is the third thing a screen
-  //: may ask for, and only this screen ships it (`desktop/screen_map.py`).
-  function chooseButton() {
-    var button = el("button", "screen-button", "ELEGIR CARPETA");
+  //: The show/hide control beside a masked field. Presentation only: it flips the input's
+  //: `type`, which is the browser's own masking, and it never reads the value.
+  function secretToggle(input) {
+    var button = el("button", "screen-button", COPY.show);
     button.type = "button";
+    button.setAttribute("data-secret-toggle", "true");
     button.addEventListener("click", function (event) {
       event.preventDefault();
-      chooseFolder();
+      var hidden = input.type === "password";
+      input.type = hidden ? "text" : "password";
+      button.textContent = hidden ? COPY.hide : COPY.show;
     });
     return button;
   }
 
-  function chooseFolder() {
+  //: A picker's trigger: one action, no value, and it works for all three of them (the data
+  //: folder and the two FIEL files) because the provider names the action on the field.
+  function pickButton(field) {
+    var button = el("button", "screen-button", pickLabel(field.action));
+    button.type = "button";
+    button.setAttribute("data-pick", field.action);
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      pick(field.action);
+    });
+    return button;
+  }
+
+  function pickLabel(action) {
+    if (action === "certificate") return "ELEGIR .CER";
+    if (action === "private_key") return "ELEGIR .KEY";
+    return "ELEGIR CARPETA";
+  }
+
+  //: Ask the window for a path. The folder and the two files are the same round trip: an
+  //: action, no value, and a view that comes back with the *name* the picker answered.
+  function pick(action) {
     if (!current || current.running) return Promise.resolve(null);
-    if (render) render.notice(COPY.choosing);
-    return bridge.invoke("screen_action", { screen: "configure", action: "choose" }).then(
+    if (render) render.notice(action === "folder" ? COPY.choosing : COPY.picking);
+    var params = { screen: "configure", action: action === "folder" ? "choose" : "pick" };
+    // The picks are told apart by a value, because they are one action to the provider.
+    if (action !== "folder") params.values = { file: action, credencial_rfc: draftOf("credencial_rfc") };
+    return bridge.invoke("screen_action", params).then(
       function (outcome) {
         settle(outcome);
         if (outcome && outcome.accepted === true) {
@@ -756,11 +846,67 @@
     );
   }
 
+  //: The install button: it submits the credentials group, never the settings one.
+  function installButton() {
+    var button = el("button", "screen-button", COPY.install);
+    button.type = "button";
+    button.setAttribute("data-credentials-install", "true");
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      install(false);
+    });
+    return button;
+  }
+
+  //: Run the credential installation. `confirm` is the person's answer to "there are other
+  //: credentials installed; replace them?", which the provider asks for and never assumes.
+  function install(confirm) {
+    if (!current || current.running) return Promise.resolve(null);
+    if (render) render.notice(COPY.installing);
+    var values = { credencial_rfc: draftOf("credencial_rfc"), credencial_password: draftOf("credencial_password") };
+    if (confirm) values.confirm = "1";
+    return bridge.invoke("screen_action", { screen: "configure", action: "install", values: values }).then(
+      function (outcome) {
+        settle(outcome);
+        if (outcome && outcome.accepted === true) {
+          document.dispatchEvent(new CustomEvent("sat:state-changed"));
+        }
+        return outcome;
+      },
+      function (error) {
+        failed(error, "action");
+        return null;
+      }
+    );
+  }
+
+  //: One field's current text: what the person typed, falling back to what the screen showed.
+  function draftOf(field) {
+    if (current && current.draft && current.draft[field] !== undefined) {
+      return current.draft[field];
+    }
+    var fields = (current && current.view && current.view.fields) || [];
+    for (var i = 0; i < fields.length; i += 1) {
+      if (fields[i].field === field) return fields[i].value;
+    }
+    return "";
+  }
+
   function drawForm(view) {
     var fields = Array.isArray(view.fields) ? view.fields : [];
     if (!current.draft) current.draft = {};
     if (!fields.length) bodyNode.appendChild(note("SIN CAMPOS"));
+    var group = null;
     fields.forEach(function (field, index) {
+      if (field.group && field.group !== group) {
+        // The panel carries two forms: the stored settings and the FIEL installation. They are
+        // told apart by the provider's own `group`, never by the page reading field names.
+        group = field.group;
+        if (group !== "configuracion") {
+          bodyNode.appendChild(rule());
+          bodyNode.appendChild(note(groupTitle(group)));
+        }
+      }
       var row = el("div", "screen-form-row");
       row.appendChild(el("span", "name", fieldName(field.field)));
       var input = fieldElement(field);
@@ -803,11 +949,10 @@
         if (handled) event.preventDefault();
       });
       row.appendChild(input);
-      // The data folder has one way in: the window's picker. The path it returns is the
-      // application's to keep — this button never shows or accepts one (§B5).
-      if (field.field === "carpeta_datos" && field.read_only === true) {
-        row.appendChild(chooseButton());
-      }
+      if (field.secret === true) row.appendChild(secretToggle(input));
+      // A value the window must supply has one way in: its own picker. The path it returns is
+      // the application's to keep — this button never shows or accepts one (§B5).
+      if (field.action) row.appendChild(pickButton(field));
       bodyNode.appendChild(row);
 
       var error = errorFor(field.field);
@@ -816,10 +961,39 @@
     bodyNode.appendChild(rule());
     var formError = errorFor(null);
     if (formError) bodyNode.appendChild(note(formError));
+    // The pair is on disk and a different one was submitted: a person has to say so, and this
+    // is the button that says it. Drawn only when the provider asked (never assumed).
+    if (current.confirmReplace) {
+      bodyNode.appendChild(note(COPY.confirmReplace));
+      bodyNode.appendChild(confirmButton());
+    }
+    if (current.detail === "credentials_installed" ||
+        current.detail === "credentials_unchanged" ||
+        current.detail === "credentials_replaced") {
+      bodyNode.appendChild(note(detailText(current.detail)));
+    }
     if (current.saved) bodyNode.appendChild(note(savedText(current.savedDetail)));
+    bodyNode.appendChild(installButton());
     if (footNode) footNode.textContent = "TAB · CAMPO    ENTER · GUARDAR    ESC · VOLVER";
     paintFocus();
     focusField(current.index);
+  }
+
+  //: One heading per form, in the panel's own words.
+  function groupTitle(group) {
+    return group === "credenciales" ? COPY.credentials : "CONFIGURACIÓN";
+  }
+
+  //: The answer to "replace the pair that is already installed?".
+  function confirmButton() {
+    var button = el("button", "screen-button", COPY.replace);
+    button.type = "button";
+    button.setAttribute("data-credentials-confirm", "true");
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      install(true);
+    });
+    return button;
   }
 
   //: The reason a field was refused, or the form-level one when `field` is `null`.
@@ -852,14 +1026,17 @@
   }
 
   //: The submitted form: what the person typed, falling back to what the screen showed.
-  //: Read-only fields are never submitted — the application owns those values (the folder is
-  //: the picker's answer, the régimen is the constancia's), and a submission that echoed them
-  //: back would be a page claiming a value it cannot set.
+  //: Read-only fields are never submitted — the application owns those values (the folder and
+  //: the two FIEL files are the pickers' answers, the régimen is the constancia's), and a
+  //: submission that echoed them back would be a page claiming a value it cannot set.
+  //: Only the ``configuracion`` group is a settings save: the credentials form has its own
+  //: button and its own action, so a save can never install a FIEL.
   function submitted() {
     var values = {};
     var fields = (current.view && current.view.fields) || [];
     fields.forEach(function (field) {
       if (field.read_only === true) return;
+      if (field.group && field.group !== "configuracion") return;
       values[field.field] =
         current.draft && current.draft[field.field] !== undefined
           ? current.draft[field.field]
@@ -932,8 +1109,18 @@
     }
     if (current.screen === "configure") {
       current.errors = Array.isArray(outcome.errors) ? outcome.errors : [];
-      current.saved = outcome.accepted === true && current.errors.length === 0;
+      current.detail = typeof outcome.detail === "string" ? outcome.detail : null;
+      // Two accepted details are a settings save; the credential ones are their own sentences
+      // and must not be drawn as "GUARDADO".
+      current.saved =
+        outcome.accepted === true &&
+        current.errors.length === 0 &&
+        (current.detail === "saved" || current.detail === "saved_for_session");
       current.savedDetail = current.saved ? outcome.detail : null;
+      // The provider asks before overwriting a different pair; this is how the page knows to
+      // draw the button that answers it.
+      current.confirmReplace =
+        outcome.accepted !== true && current.detail === "credentials_confirm_replace";
       if (current.saved) current.draft = {};
       if (outcome.view) current.view = outcome.view;
       draw("ready");

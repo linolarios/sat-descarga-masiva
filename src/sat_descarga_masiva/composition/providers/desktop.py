@@ -66,7 +66,10 @@ from sat_descarga_masiva.application.ports.accounting import AccountMapping, Map
 from sat_descarga_masiva.application.ports.desktop_dialogs import (
     DirectoryChoice,
     DirectoryChooser,
+    FileChoice,
+    FileChooser,
     NoDirectoryChooser,
+    NoFileChooser,
 )
 from sat_descarga_masiva.application.ports.desktop_progress import (
     OperationReport,
@@ -109,7 +112,7 @@ from sat_descarga_masiva.application.ports.progress import (
     ProgressReporter,
     UnitProgress,
 )
-from sat_descarga_masiva.application.ports.services import Clock
+from sat_descarga_masiva.application.ports.services import Clock, CredentialVault
 from sat_descarga_masiva.application.ports.transactions import UnitOfWork
 from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 from sat_descarga_masiva.application.use_cases.execute_accounting import ExecuteAccountingUseCase
@@ -118,6 +121,10 @@ from sat_descarga_masiva.application.use_cases.export_period import ExecuteExpor
 from sat_descarga_masiva.application.use_cases.generate_diot import GenerateDiotUseCase
 from sat_descarga_masiva.application.use_cases.ingest_downloaded_package import (
     IngestDownloadedPackageUseCase,
+)
+from sat_descarga_masiva.application.use_cases.install_credentials import (
+    CredentialInstallation,
+    InstallCredentialsUseCase,
 )
 from sat_descarga_masiva.application.use_cases.onboard_contributor import OnboardContributorUseCase
 from sat_descarga_masiva.application.use_cases.process_client import (
@@ -180,7 +187,13 @@ from sat_descarga_masiva.infrastructure.client_layout import (
     choose_client,
     client_paths,
     known_clients,
+    resolve_fiel_pair,
 )
+from sat_descarga_masiva.infrastructure.credentials.installation import (
+    FilesystemCredentialStore,
+    validate_pair,
+)
+from sat_descarga_masiva.infrastructure.credentials.vault import InMemoryCredentialVault
 from sat_descarga_masiva.infrastructure.csf.pdf_parser import PdfCsfParser
 from sat_descarga_masiva.infrastructure.export.xlsx_workbook import OpenpyxlWorkbookWriter
 from sat_descarga_masiva.infrastructure.fiscal.satcfdi_fiscal_parser import SatcfdiFiscalParser
@@ -262,6 +275,65 @@ DEMO_PERIODS: Final[tuple[Period, ...]] = (Period(2026, 11), Period(2026, 10), P
 #: "Resolve the demo's assets" — distinct from ``None``, which a caller passes to mean
 #: "this installation has none" (the honest answer ``[P]`` and ``[V]`` must be able to give).
 _RESOLVE_ASSETS: Final[object] = object()
+
+#: The configuration screen carries two forms, and this is the field that names the second one.
+#: They share a panel and a submit; ``group`` is what keeps a credential value from becoming a
+#: setting (and a settings save from installing a FIEL).
+CONFIGURATION_GROUP: Final[str] = "configuracion"
+CREDENTIALS_GROUP: Final[str] = "credenciales"
+
+CREDENTIAL_RFC_FIELD: Final[str] = "credencial_rfc"
+CREDENTIAL_CERTIFICATE_FIELD: Final[str] = "credencial_cer"
+CREDENTIAL_KEY_FIELD: Final[str] = "credencial_llave"
+CREDENTIAL_PASSWORD_FIELD: Final[str] = "credencial_password"
+
+#: Every field the credentials form owns, in the order the form draws them.
+CREDENTIAL_FIELDS: Final[tuple[str, ...]] = (
+    CREDENTIAL_RFC_FIELD,
+    CREDENTIAL_CERTIFICATE_FIELD,
+    CREDENTIAL_KEY_FIELD,
+    CREDENTIAL_PASSWORD_FIELD,
+)
+
+#: The one field a credentials refusal is reported under when it is about the pair as a whole
+#: (nothing installable, an unreachable keyring) rather than about one input.
+CREDENTIALS_FORM_FIELD: Final[str] = "credenciales"
+
+
+@dataclass(frozen=True)
+class _PairNames:
+    """The file *names* of the pair already installed — never the paths (B5)."""
+
+    certificate: str = ""
+    private_key: str = ""
+
+
+#: The two files a person picks, by the name the page sends back, and the extension each dialog
+#: filters on. Small on purpose: anything not here is not a credential file.
+_CREDENTIAL_KINDS: Final[Mapping[str, str]] = {"certificate": ".cer", "private_key": ".key"}
+
+#: Which form field each pick fills, so a missing pick is reported on the row that is empty.
+_CREDENTIAL_FIELDS_BY_KIND: Final[tuple[tuple[str, str], ...]] = (
+    ("certificate", CREDENTIAL_CERTIFICATE_FIELD),
+    ("private_key", CREDENTIAL_KEY_FIELD),
+)
+
+#: Which field a §7 refusal is reported under. Only the problems a *person* fixes on a specific
+#: input are listed; everything else (an unreachable keyring, an unreadable certificate) belongs
+#: to the pair as a whole and is drawn above the section.
+_CREDENTIAL_FIELD_FOR: Final[Mapping[SetupProblem, str]] = {
+    SetupProblem.MISSING_CERTIFICATE: CREDENTIAL_CERTIFICATE_FIELD,
+    SetupProblem.CERTIFICATE_UNREADABLE: CREDENTIAL_CERTIFICATE_FIELD,
+    SetupProblem.MISSING_PRIVATE_KEY: CREDENTIAL_KEY_FIELD,
+    SetupProblem.PRIVATE_KEY_UNREADABLE: CREDENTIAL_KEY_FIELD,
+    SetupProblem.INVALID_PASSWORD: CREDENTIAL_PASSWORD_FIELD,
+    SetupProblem.MISSING_PASSWORD: CREDENTIAL_PASSWORD_FIELD,
+    SetupProblem.PRIVATE_KEY_MISMATCH: CREDENTIAL_KEY_FIELD,
+    SetupProblem.INVALID_RFC: CREDENTIAL_RFC_FIELD,
+    SetupProblem.RFC_MISMATCH: CREDENTIAL_RFC_FIELD,
+    SetupProblem.CERTIFICATE_EXPIRED: CREDENTIAL_CERTIFICATE_FIELD,
+    SetupProblem.CERTIFICATE_NOT_YET_VALID: CREDENTIAL_CERTIFICATE_FIELD,
+}
 
 
 # --- the external boundaries, doubled ---------------------------------------
@@ -1259,6 +1331,8 @@ class DesktopScreenProvider:
         client_factory: DownloadClientFactory | None = None,
         versions: VersionInfo | None = None,
         credentials_probe: CredentialsProbe | None = None,
+        file_dialog: FileChooser | None = None,
+        vault: CredentialVault | None = None,
     ) -> None:
         self._builder = builder
         self._current = storage
@@ -1287,6 +1361,18 @@ class DesktopScreenProvider:
             satcfdi_version=UNKNOWN_VERSION, application_version=UNKNOWN_VERSION
         )
         self._credentials_probe = credentials_probe
+        self._file_dialog = file_dialog or NoFileChooser()
+        #: The vault this section *writes* through. Composition hands the OS keyring in; a
+        #: scripted launch gets the in-memory one, which is the same boundary its scripted
+        #: credential source already stands on. There is deliberately no third option: a
+        #: password is never stored anywhere but the vault the caller chose.
+        self._vault: CredentialVault = vault or InMemoryCredentialVault()
+        #: The files a person picked and has not installed yet: ``kind`` → absolute path. Kept
+        #: in the provider, never in the view — the page sees a name and the path stays here.
+        self._credential_picks: dict[str, Path] = {}
+        #: The RFC typed into the credentials form, remembered across the pick round trips so a
+        #: dialog does not erase what the person already filled in.
+        self._credential_rfc = ""
         self._lock = threading.Lock()
         self._storage_detail: str | None = None
         self._workers: list[threading.Thread] = []
@@ -1462,7 +1548,7 @@ class DesktopScreenProvider:
             return self._verify_view()
         return self._configuration_view()
 
-    def perform(
+    def perform(  # noqa: PLR0911 (one return per screen/action pair: clearer than a chain)
         self,
         screen: ScreenName,
         action: ScreenAction,
@@ -1476,6 +1562,10 @@ class DesktopScreenProvider:
             return self._save(values)
         if screen is ScreenName.CONFIGURE and action is ScreenAction.CHOOSE:
             return self._choose_root()
+        if screen is ScreenName.CONFIGURE and action is ScreenAction.PICK:
+            return self._pick_credential_file(values)
+        if screen is ScreenName.CONFIGURE and action is ScreenAction.INSTALL:
+            return self._install_credentials(values)
         if screen is ScreenName.VERIFY and action is ScreenAction.RUN:
             return ScreenOutcome(accepted=True, view=self._verify_view())
         if screen is ScreenName.PROCESS and action is ScreenAction.RUN:
@@ -1597,12 +1687,18 @@ class DesktopScreenProvider:
         return None
 
     def _configuration_view(self) -> ConfigurationView:
-        """The settings form, with the two derived values filled in by their owners.
+        """The settings form *and* the credentials form, with derived values filled by their owners.
 
         ``carpeta_datos`` the store already names (it holds the path; the page gets the
         name). ``regimen`` comes from the active taxpayer's persisted profile — the
         constancia is the only honest source of a régimen (§7a) — so a form with nobody
         selected shows it empty rather than defaulting to a word nobody stated.
+
+        The credentials section is not a setting and is not stored with them: it is the FIEL
+        this machine can prove it holds. It shows the file **names** the picker returned (or
+        the ones already installed), and it never shows a password — ``credencial_password``
+        is a write-only field whose value is always empty, which is why the page must draw it
+        as a masked input rather than reading something back.
         """
         view = self._settings.view()
         regimen = ""
@@ -1610,10 +1706,83 @@ class DesktopScreenProvider:
         if isinstance(context, TaxpayerContext) and context.profile is not None:
             regimen = context.profile.profile.regimen_fiscal.code
         fields = tuple(
-            replace(field, value=regimen) if field.field == "regimen" else field
+            replace(field, value=regimen)
+            if field.field == "regimen"
+            else replace(field, action="folder")
+            if field.field == SettingsStore.ROOT_FIELD
+            else field
             for field in view.fields
         )
-        return ConfigurationView(fields=fields)
+        return ConfigurationView(fields=(*fields, *self._credential_fields(context)))
+
+    # --- the credentials section --------------------------------------------
+
+    def _credential_fields(
+        self, context: TaxpayerContext | Unavailable
+    ) -> tuple[ConfigurationField, ...]:
+        """The four values the credentials form draws, in the order a person fills them in.
+
+        ``credencial_rfc`` is typed and defaults to the taxpayer the window is acting for, so
+        the common case is "the one already selected". ``credencial_cer``/``credencial_llave``
+        are read-only: the picker fills them, and what they carry is a file *name* —
+        a host path would be B5's defect. The password is masked and always empty.
+        """
+        installed = self._installed_names(context)
+        selected = "" if isinstance(context, Unavailable) else context.rfc.value
+        return (
+            ConfigurationField(
+                field=CREDENTIAL_RFC_FIELD,
+                value=self._credential_rfc or selected,
+                group=CREDENTIALS_GROUP,
+            ),
+            ConfigurationField(
+                field=CREDENTIAL_CERTIFICATE_FIELD,
+                value=self._picked_name("certificate") or installed.certificate,
+                read_only=True,
+                action="certificate",
+                group=CREDENTIALS_GROUP,
+            ),
+            ConfigurationField(
+                field=CREDENTIAL_KEY_FIELD,
+                value=self._picked_name("private_key") or installed.private_key,
+                read_only=True,
+                action="private_key",
+                group=CREDENTIALS_GROUP,
+            ),
+            ConfigurationField(
+                field=CREDENTIAL_PASSWORD_FIELD,
+                value="",
+                secret=True,
+                group=CREDENTIALS_GROUP,
+            ),
+        )
+
+    def _picked_name(self, kind: str) -> str:
+        """The name of the file the picker returned for ``kind``, or empty."""
+        path = self._credential_picks.get(kind)
+        return "" if path is None else Path(path).name
+
+    def _installed_names(self, context: TaxpayerContext | Unavailable) -> _PairNames:
+        """The names of the pair already installed for the active taxpayer, or two empties.
+
+        Read from the disk on every view so the form tells the truth after an installation
+        (and after somebody deletes a file behind the application's back). A resolver that
+        refuses — no folder, an ambiguous pair — is drawn as *nothing installed* here: the
+        refusal belongs to the run, and a form that could not open would hide the field a
+        person needs to fix it.
+        """
+        if isinstance(context, Unavailable):
+            return _PairNames()
+        root = self._root_path()
+        if root is None:
+            # Nothing chosen yet: there is no folder to look in, and an empty pair is the truth.
+            return _PairNames()
+        try:
+            paths = client_paths(root, context.rfc.value)
+            cer_path, key_path = resolve_fiel_pair(paths)
+        except (SetupError, OSError):
+            return _PairNames()
+        return _PairNames(certificate=cer_path.name, private_key=key_path.name)
 
     def _history_view(self, record: str | None) -> HistoryView:
         """The recorded Process runs, read from the repository that wrote them.
@@ -1760,21 +1929,24 @@ class DesktopScreenProvider:
         disk, and ``mapping`` whether *their* chart resolves every role a rule can name.
 
         A missing FIEL is **not** a failing check: the scripted credential boundary supplies
-        the identity for offline accounting, so ``credentials`` reports what the boundary can
-        do. What the installation cannot claim is a live SAT session, which this screen never
+        the identity for offline accounting, so ``identity`` reports what the boundary can do.
+        What the installation cannot claim is a live SAT session, which this screen never
         claimed in the first place.
 
         A *live* launch answers the same check from the installation itself: composition
-        injects a probe that reads the certificate and its validity window — public data —
-        and never the password or the private key. The question it answers is therefore
-        exactly "is this client's FIEL present, theirs and in force?", and whether that key
-        opens is decided by the run, whose refusal names the reason (``missing_password``,
-        ``invalid_password``).
+        injects a probe that reads the certificate, the key file beside it and the certificate's
+        validity window — public data — and never the password or the key's contents. What the
+        row therefore states is **identity readiness**: the FIEL is present, it is this client's
+        and it is in force. It does **not** state that the password is available or that
+        authentication would succeed; whether that key opens is decided where the password is
+        (``[C]``'s installation and every run's resolve), whose refusal names the reason
+        (``missing_password``, ``invalid_password``, ``private_key_mismatch``). The row's label
+        says so too — ``IDENTIDAD FIEL``, not "credential verified".
         """
         active = self._active()
         storage = self._store()
         checks = (
-            self._probe("credentials", lambda: self._credentials_ready(active)),
+            self._probe("identity", lambda: self._identity_ready(active)),
             self._probe("settings", self._settings.complete),
             self._probe("storage", lambda: storage.root is not None and self._settings.writable()),
             self._probe("evidence", lambda: active is not None and self._evidence_present(active)),
@@ -1785,7 +1957,7 @@ class DesktopScreenProvider:
         if not failed:
             level, detail = VerificationLevel.READY, None
         elif not checks[0].ok:
-            level, detail = VerificationLevel.FAILED, "credentials_unavailable"
+            level, detail = VerificationLevel.FAILED, "identity_unavailable"
         else:
             level, detail = VerificationLevel.DEGRADED, "one_check_failed"
         return VerificationView(level=level, checks=checks, detail=detail)
@@ -1801,13 +1973,17 @@ class DesktopScreenProvider:
 
     # --- what the probes ask -------------------------------------------------
 
-    def _credentials_ready(self, client: str | None) -> bool:
-        """Can this installation sign for ``client``? Asked without opening a key (§7).
+    def _identity_ready(self, client: str | None) -> bool:
+        """Is this client's FIEL *identity* present, theirs, and in force? (§7)
 
-        A live launch answers from the installation (composition's probe); a scripted one
-        from the source that supplies its identities. Both are *real* answers about their own
-        boundary, which is what makes the check worth drawing: the previous version asked a
-        scripted source that could not say no.
+        **Identity, not credentials**: a live launch answers from the installation (composition's
+        ``certificate_ready`` probe — certificate, the key file beside it, the RFC it declares,
+        its validity window), a scripted one from the source that supplies its identities. Both
+        are *real* answers about their own boundary, which is what makes the check worth drawing.
+
+        Neither answer is about the password. A row that said "credentials" would imply this
+        established that a run can authenticate; it establishes that the identity is there and
+        current, and the password is proven where it is used.
         """
         if client is None:
             return False
@@ -2101,7 +2277,18 @@ class DesktopScreenProvider:
         )
 
     def _save(self, values: Mapping[str, str] | None) -> ScreenOutcome:
-        errors = self._settings.save(dict(values or {}))
+        """Store the settings form — and only the settings form.
+
+        The configuration panel carries two groups over one submit, and this is one of the two
+        places that keeps them apart: a ``credencial_*`` value that arrives here is dropped
+        rather than handed to the store, because the store's own answer would be
+        ``unknown_field`` and that would blame the page for a field it drew correctly. The
+        other half of the pair is ``_install_credentials``, which reads only its own group.
+        """
+        submitted = {
+            name: text for name, text in (values or {}).items() if name not in CREDENTIAL_FIELDS
+        }
+        errors = self._settings.save(submitted)
         view = self._configuration_view()
         if errors:
             return ScreenOutcome(
@@ -2159,6 +2346,145 @@ class DesktopScreenProvider:
         previous.close()
         detail = "directory_chosen" if self._settings.durable else "directory_chosen_for_session"
         return ScreenOutcome(accepted=True, detail=detail, view=self._configuration_view())
+
+    # --- the credentials section --------------------------------------------
+
+    def _pick_credential_file(self, values: Mapping[str, str] | None) -> ScreenOutcome:
+        """Ask the window for one of the two FIEL files, and remember where it is.
+
+        The answer never becomes a value on the wire: the provider keeps the absolute path and
+        the form draws the file's *name*, which is the same rule the data folder follows (B5).
+        A pick that is cancelled or unavailable changes nothing and says which it was — a
+        dialog is a question, not a requirement.
+        """
+        kind = (values or {}).get("file", "").strip()
+        if kind not in _CREDENTIAL_KINDS:
+            return ScreenOutcome(
+                accepted=False, detail="invalid_configuration", view=self._configuration_view()
+            )
+        self._remember_typed_rfc(values)
+        pick = self._file_dialog.choose_file(
+            purpose=f"credential_{kind}", extensions=(_CREDENTIAL_KINDS[kind],)
+        )
+        if pick.state is FileChoice.UNAVAILABLE:
+            return ScreenOutcome(
+                accepted=False, detail="file_unavailable", view=self._configuration_view()
+            )
+        if pick.state is FileChoice.CANCELLED or pick.path is None:
+            return ScreenOutcome(
+                accepted=False, detail="file_cancelled", view=self._configuration_view()
+            )
+        self._credential_picks[kind] = Path(pick.path)
+        return ScreenOutcome(accepted=True, detail="file_chosen", view=self._configuration_view())
+
+    def _install_credentials(self, values: Mapping[str, str] | None) -> ScreenOutcome:
+        """Run the one credential installation this window offers (§7, §7a).
+
+        The refusals come back as *field* reasons wherever one input is to blame, so the form
+        can point at it: the certificate field for a missing file, the password field for a key
+        that will not open, the RFC field for a certificate of another taxpayer. A refusal about
+        the pair as a whole — no data folder, an unreachable keyring — is reported under
+        ``credenciales``.
+
+        ``confirm`` is the person's answer to "there are different credentials installed; replace
+        them?". Without it the use case refuses, and this method turns that refusal into the
+        ``credentials_confirm_replace`` detail the page draws a confirmation button for. The
+        password is passed straight through and is never stored, echoed or logged here.
+        """
+        submitted = values or {}
+        self._remember_typed_rfc(submitted)
+        root = self._root_path()
+        if root is None:
+            return ScreenOutcome(
+                accepted=False, detail="no_root_chosen", view=self._configuration_view()
+            )
+        missing = tuple(
+            FieldError(field=name, reason="required")
+            for kind, name in _CREDENTIAL_FIELDS_BY_KIND
+            if kind not in self._credential_picks
+        )
+        if missing:
+            return ScreenOutcome(
+                accepted=False,
+                detail="invalid_configuration",
+                errors=missing,
+                view=self._configuration_view(),
+            )
+        try:
+            installed = self._credentials_installation().install(
+                data_root=root,
+                client_rfc=submitted.get(CREDENTIAL_RFC_FIELD, ""),
+                certificate=self._credential_picks["certificate"],
+                private_key=self._credential_picks["private_key"],
+                password=submitted.get(CREDENTIAL_PASSWORD_FIELD, ""),
+                confirm_replace=submitted.get("confirm", "") not in {"", "0"},
+            )
+        except SetupError as error:
+            return self._credentials_refused(error)
+        return self._credentials_installed(installed)
+
+    def _credentials_refused(self, error: SetupError) -> ScreenOutcome:
+        """A ``SetupError`` as the form's own answer: which field, and which reason."""
+        if error.problem is SetupProblem.CREDENTIALS_CONFIRMATION_REQUIRED:
+            # Not an error on a field: the person has to decide something, and the page draws
+            # the button that says what.
+            return ScreenOutcome(
+                accepted=False,
+                detail="credentials_confirm_replace",
+                view=self._configuration_view(),
+            )
+        field = _CREDENTIAL_FIELD_FOR.get(error.problem, CREDENTIALS_FORM_FIELD)
+        return ScreenOutcome(
+            accepted=False,
+            detail="invalid_configuration",
+            errors=(FieldError(field=field, reason=error.problem.value),),
+            view=self._configuration_view(),
+        )
+
+    def _credentials_installed(self, installed: CredentialInstallation) -> ScreenOutcome:
+        """A successful installation: forget the picks, remember the RFC, say what happened."""
+        self._credential_picks.clear()
+        self._credential_rfc = installed.client_rfc.value
+        if not installed.cleaned:
+            # The credential is installed and correct; only the cleanup did not finish. A window
+            # has no console, so the diagnostic goes to the log — it names the taxpayer and
+            # nothing else, and the next launch retries the cleanup through the journal.
+            _LOGGER.warning(
+                "credenciales instaladas con limpieza pendiente para %s",
+                installed.client_rfc.value,
+            )
+        if installed.replaced:
+            detail = "credentials_replaced"
+        elif installed.unchanged:
+            detail = "credentials_unchanged"
+        else:
+            detail = "credentials_installed"
+        return ScreenOutcome(accepted=True, detail=detail, view=self._configuration_view())
+
+    def _remember_typed_rfc(self, values: Mapping[str, str] | None) -> None:
+        """Keep what the person typed in ``credencial_rfc`` across a pick round trip.
+
+        A dialog answer returns the whole view, and a field the page had not submitted yet would
+        otherwise be redrawn empty — losing the taxpayer the person just typed. Only this value
+        is kept: nothing else in the credentials form is a draft, and the password especially is
+        not one.
+        """
+        typed = (values or {}).get(CREDENTIAL_RFC_FIELD)
+        if typed is not None:
+            self._credential_rfc = typed.strip().upper()
+
+    def _credentials_installation(self) -> InstallCredentialsUseCase:
+        """The installer, wired to this launch's vault and clock — the real use case (§7).
+
+        Built per call rather than held: the vault and the clock are the provider's, and the
+        store resolves the data root per call because ``[C]`` can change it.
+        """
+        return InstallCredentialsUseCase(
+            store=FilesystemCredentialStore(),
+            validate=validate_pair,
+            vault=self._vault,
+            clock=self._clock,
+        )
 
     # --- the collaborators one operation is built from -----------------------
 
@@ -2286,6 +2612,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     profiles: ContributorProfileRepository | None = None,
     mapping: MappingProvider | None = None,
     dialog: DirectoryChooser | None = None,
+    file_dialog: FileChooser | None = None,
+    vault: CredentialVault | None = None,
     db_path: Path | None = None,
     data_root: Path | None = None,
     root_provider: Callable[[], Path | None] | None = None,
@@ -2318,8 +2646,11 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     will not remove it. A launch that supplies nothing gets a workspace this provider *owns*,
     and ``close()`` removes it once no operation is still reading from it. ``process`` and
     ``executor`` let a test drive a screen against a stand-in; production never passes them.
-    ``mapping``, ``profiles`` and ``dialog`` are injected the same way — a test supplies a
-    chart, a store or a picker double instead of the real ones this function would build.
+    ``mapping``, ``profiles``, ``dialog`` and ``file_dialog`` are injected the same way — a test
+    supplies a chart, a store or a picker double instead of the real ones this function would
+    build. ``vault`` is the store the credentials section writes a password to: composition
+    passes the OS keyring, and a scripted launch gets the in-memory one, because a scripted
+    launch has no keyring to reach and no password to keep.
 
     ``db_path`` overrides the database *file*; by default it is
     ``<root>/sat-descarga.sqlite3``, so the database follows the folder the person chose.
@@ -2377,6 +2708,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         session=session,
         root=root_provider,
         dialog=dialog,
+        file_dialog=file_dialog,
+        vault=vault,
         workspace=workspace,
         executor=executor,
         process=process,

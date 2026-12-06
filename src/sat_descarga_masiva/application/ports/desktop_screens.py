@@ -74,19 +74,21 @@ class ScreenName(StrEnum):
 
 
 class ScreenAction(StrEnum):
-    """The only three things a screen may ask the application to do.
+    """The only things a screen may ask the application to do.
 
-    ``RUN`` is one simulated operation (a download, a processing pass, a check);
-    ``SAVE`` is the configuration screen's write; ``CHOOSE`` is the configuration screen
-    asking the *window* for a folder (a native dialog, not a value on the wire). Nothing
-    else exists, because a screen that could ask for anything would be a transport with
-    an opinion — and the folder picker is an action rather than a new transport verb so
-    the WebView's public surface stays the six methods it has always had.
+    ``RUN`` is one operation (a download, a processing pass, a check); ``SAVE`` is the
+    configuration screen's write; ``CHOOSE`` is the configuration screen asking the *window* for
+    a folder, and ``PICK`` the same screen asking it for a file; ``INSTALL`` is the credentials
+    section's one write. Nothing else exists, because a screen that could ask for anything
+    would be a transport with an opinion — and the two pickers are actions rather than new
+    transport verbs so the WebView's public surface stays the seven methods it has always had.
     """
 
     RUN = "run"
     SAVE = "save"
     CHOOSE = "choose"
+    PICK = "pick"
+    INSTALL = "install"
 
 
 class OperationStatus(StrEnum):
@@ -279,8 +281,8 @@ class VerificationView:
 class ConfigurationField:
     """One value, identified semantically; the page owns its label and input type.
 
-    ``value`` is presentation-safe by construction: a folder is named, never pathed
-    (B5), and no field ever carries a host path, a key, a password or a token.
+    ``value`` is presentation-safe by construction: a folder is named, never pathed (B5), and
+    no field ever carries a host path, a key, a password or a token.
 
     ``options`` is what makes a field a *choice* rather than free text, and it is empty
     for every field that is. The one field that carries it is ``cliente``: the RFC names
@@ -293,12 +295,29 @@ class ConfigurationField:
     through the window's own picker and the régimen comes from the constancia, so a page
     that let a person type either would be inviting a value the application cannot honour.
     A read-only field is never submitted back.
+
+    Three attributes exist for the credentials section, and each removes a guess the page would
+    otherwise have to make:
+
+    - ``secret`` marks a value the page must draw masked (a password). Its ``value`` is always
+      empty — the application never reads a password back to a page — and the page owns the
+      show/hide control, because that is a widget concern, not a policy one.
+    - ``action`` names the picker a field is filled by (``folder``, ``certificate``,
+      ``private_key``); the page draws one "choose…" button and sends the action back verbatim.
+      Empty means "typed, not picked".
+    - ``group`` names the *submission* a field belongs to. The configuration screen carries two
+      forms over one panel: ``configuracion`` (stored settings) and ``credenciales`` (the FIEL
+      installation). The page sends only the group the button it drew belongs to, and the
+      provider refuses to treat one group's value as the other's.
     """
 
     field: str
     value: str
     options: tuple[str, ...] = ()
     read_only: bool = False
+    secret: bool = False
+    action: str = ""
+    group: str = "configuracion"
 
 
 @dataclass(frozen=True)

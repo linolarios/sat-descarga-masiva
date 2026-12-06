@@ -7,9 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPublicKey
 from cryptography.hazmat.primitives.serialization import load_der_private_key
 
 from sat_descarga_masiva.application.setup import SetupError, SetupProblem
@@ -105,11 +106,54 @@ class FielIdentity:
 
 
 class CryptographyFielLoader:
-    """Implements application.ports.services.FielLoader."""
+    """Implements application.ports.services.FielLoader — and proves the pair, not just the parse.
+
+    ``load`` used to return an identity as soon as ``cryptography`` accepted the bytes. That
+    accepts a key from *another* certificate: it opens with the right password and signs
+    happily, and the only thing that reveals the mistake is SAT (or a manifest stamped with a
+    taxpayer the signature does not belong to). So the pair is proven here, once, with the
+    method the SAT itself uses: sign a fixed challenge with the private key and verify the
+    signature with the certificate's own public key. Nothing leaves the object — the key never
+    escapes ``FielIdentity`` — and a mismatch is a ``SetupProblem.PRIVATE_KEY_MISMATCH``
+    rather than an ``INVALID_PASSWORD``, because the fix is a different file, not a different
+    password.
+    """
+
+    #: The bytes signed to prove ownership. Constant and public: this is a check, not a protocol.
+    CHALLENGE = b"sat-descarga-masiva: prueba de llave privada"
 
     def load(self, cer: bytes, key: bytes, password: str) -> FielIdentity:
         certificate = x509.load_der_x509_certificate(cer)
         private_key = load_der_private_key(key, password.encode("utf-8"))
         if not isinstance(private_key, RSAPrivateKey):
             raise ValueError("FIEL private key must be RSA")
-        return FielIdentity(certificate, private_key, cer)
+        identity = FielIdentity(certificate, private_key, cer)
+        _verify_pair(certificate, identity)
+        return identity
+
+
+def _verify_pair(certificate: x509.Certificate, identity: FielIdentity) -> None:
+    """Raise ``PRIVATE_KEY_MISMATCH`` unless signing with the key verifies with the certificate."""
+    public_key = certificate.public_key()
+    if not isinstance(public_key, RSAPublicKey):
+        # A SAT FIEL is RSA. Anything else is not a pair this application can sign with, and
+        # saying so here keeps the check total instead of leaving a type the verification
+        # below cannot express.
+        raise SetupError(
+            "el certificado no es una llave RSA",
+            problem=SetupProblem.CERTIFICATE_UNREADABLE,
+            detail="se esperaba una llave pública RSA",
+        )
+    try:
+        public_key.verify(
+            identity.sign(CryptographyFielLoader.CHALLENGE),
+            CryptographyFielLoader.CHALLENGE,
+            padding.PKCS1v15(),
+            hashes.SHA1(),
+        )
+    except (ValueError, TypeError, InvalidSignature) as error:
+        raise SetupError(
+            "la llave privada no corresponde al certificado",
+            problem=SetupProblem.PRIVATE_KEY_MISMATCH,
+            detail="la firma de prueba no verifica con el certificado",
+        ) from error

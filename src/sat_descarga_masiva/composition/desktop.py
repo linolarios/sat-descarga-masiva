@@ -29,6 +29,7 @@ that rather than showing someone else's taxpayer.
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import shutil
@@ -39,10 +40,11 @@ from pathlib import Path
 from typing import cast
 
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider, PersistenceScope
-from sat_descarga_masiva.application.ports.desktop_dialogs import DirectoryChooser
+from sat_descarga_masiva.application.ports.desktop_dialogs import DirectoryChooser, FileChooser
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenProvider
 from sat_descarga_masiva.application.ports.progress import ProgressReporter
+from sat_descarga_masiva.application.setup import SetupError
 from sat_descarga_masiva.composition.providers.app_state import RealAppStateProvider
 from sat_descarga_masiva.composition.providers.desktop import (
     DEMO_PERIODS,
@@ -59,9 +61,18 @@ from sat_descarga_masiva.desktop.demo import DEMO_WARNING, DemoAppStateProvider
 from sat_descarga_masiva.desktop.devserver import serve
 from sat_descarga_masiva.desktop.runtime_assets import TransportConfig, stage_runtime_assets
 from sat_descarga_masiva.facade.client import SatDownloadClient, VersionInfo
-from sat_descarga_masiva.infrastructure.client_layout import OUTPUT_DIR_NAME
+from sat_descarga_masiva.infrastructure.client_layout import OUTPUT_DIR_NAME, known_clients
+from sat_descarga_masiva.infrastructure.credentials.vault import (
+    InMemoryCredentialVault,
+    KeyringCredentialVault,
+)
 from sat_descarga_masiva.infrastructure.runtime import SystemClock
 from sat_descarga_masiva.version import application_version
+
+#: Where a startup that could not settle an interrupted installation says so. The line names the
+#: problem code and never a file or a secret: the window still opens, and the run that refuses
+#: will say the rest.
+_LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "build_provider",
@@ -238,17 +249,20 @@ def live_client_factory(ambiente: str) -> DownloadClientFactory:
 def live_credentials_probe() -> CredentialsProbe:
     """The ``[V]`` question about this installation's FIEL, answered without a secret.
 
-    It reads the certificate and its window — public data — and never the password or the
-    private key, so drawing a checkmark cannot open a secret (B5). Whether the key opens is
-    the run's question, and its refusal names the reason.
+    It is **certificate readiness**, and the name says so: the certificate file, the private
+    key file beside it, the RFC the certificate declares and its validity window — all public
+    data. It never opens the key and never reads the password, so drawing a checkmark in
+    ``[V]`` cannot become a login. Whether the key opens, and whether the pair matches, is
+    decided when a credential is installed (``[C]``) and again when a run resolves it; both
+    refuse with a named problem rather than with a blank panel.
     """
 
     def probe(root: Path, client: str) -> bool:
         from sat_descarga_masiva.composition.downloader import (  # noqa: PLC0415 - see above
-            identity_ready,
+            certificate_ready,
         )
 
-        return identity_ready(data_root=root, taxpayer=client, clock=SystemClock())
+        return certificate_ready(data_root=root, taxpayer=client, clock=SystemClock())
 
     return probe
 
@@ -263,7 +277,11 @@ def _installed_versions() -> VersionInfo:
 
 
 def build_screen_provider(
-    *, demo: bool = False, dialog: DirectoryChooser | None = None, ambiente: str = DEFAULT_AMBIENTE
+    *,
+    demo: bool = False,
+    dialog: DirectoryChooser | None = None,
+    file_dialog: FileChooser | None = None,
+    ambiente: str = DEFAULT_AMBIENTE,
 ) -> DesktopScreenProvider:
     """The menu's data source: the real provider, wired with the flows it dispatches to.
 
@@ -286,12 +304,20 @@ def build_screen_provider(
     if demo:
         # A demo is the one launch that *asks* for the demo's client and the demo's months:
         # both used to arrive by default, which is how a real launch with nothing configured
-        # ended up downloading for the build's taxpayer.
+        # ended up downloading for the build's taxpayer. A demo installs no credentials and
+        # reaches no keyring, so its vault is the in-memory one — the boundary, not a fallback.
         return cast(
             DesktopScreenProvider,
-            build_desktop_screen_provider(periods=DEMO_PERIODS, session=True),
+            build_desktop_screen_provider(
+                periods=DEMO_PERIODS, session=True, vault=InMemoryCredentialVault()
+            ),
         )
     path = settings_path()
+    # Window startup, before any screen exists: a launch that draws `[V]` or `[D]` reads the
+    # FIEL's files, so a half-finished installation is settled first (§7a). It is best effort
+    # here — a window that refused to open because a backup file was locked would be worse than
+    # a window that says the identity check fails — and the *run* path refuses loudly instead.
+    _recover_at_startup(data_root(_saved_root(path)))
     return cast(
         DesktopScreenProvider,
         build_desktop_screen_provider(
@@ -301,6 +327,10 @@ def build_screen_provider(
             root_provider=lambda: data_root(_saved_root(path)),
             data_root=data_root(),
             dialog=dialog,
+            file_dialog=file_dialog,
+            # The one place a password may be kept: the OS keyring (§6a.5, §7a). The credentials
+            # section writes through this vault and nowhere else — no file, no settings entry.
+            vault=KeyringCredentialVault(),
             # The live boundary, and the two facts about this installation that only
             # composition can answer: what it may claim in a manifest, and what it can prove
             # about the FIEL without spending a secret.
@@ -309,6 +339,33 @@ def build_screen_provider(
             credentials_probe=live_credentials_probe(),
         ),
     )
+
+
+def _recover_at_startup(root: Path | None) -> None:
+    """Settle every interrupted installation under ``root``, before any screen is built.
+
+    Every known taxpayer is asked, not just the selected one: the person may be about to select a
+    client whose installation never finished, and settling it when the window opens is cheaper
+    than deciding what to do about a mixed identity in the middle of a download.
+
+    A failure is logged and swallowed. The startup's job is to *repair* what it can; a store it
+    cannot reach, or a record it cannot read, is a fact the screens will report through the run
+    they refuse, not a reason to leave the person without a window.
+    """
+    if root is None:
+        return
+    from sat_descarga_masiva.composition.downloader import (  # noqa: PLC0415 - see above
+        recover_pending_credentials,
+    )
+
+    try:
+        recover_pending_credentials(
+            data_root=root, taxpayers=known_clients(root), vault=KeyringCredentialVault()
+        )
+    except SetupError as error:
+        _LOGGER.warning(
+            "no se pudo recuperar una instalación de credenciales: %s", error.problem.value
+        )
 
 
 def _saved_root(path: Path) -> str | None:
@@ -377,10 +434,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
     # The picker is built before the provider and *resolved* after the window exists: the
-    # screen asking for a folder is what opens the dialog, and the host owns the window.
+    # screen asking for a folder (or a FIEL file) is what opens the dialog, and the host owns
+    # the window. One object, both questions: it implements the folder and the file picker.
     opened: list[host.Surface] = []
     dialog = host.PywebviewDirectoryChooser(lambda: opened[0].window if opened else None)
-    screens = build_screen_provider(demo=demo, dialog=None if demo else dialog, ambiente=ambiente)
+    picker: DirectoryChooser = dialog
+    files: FileChooser = dialog
+    screens = build_screen_provider(
+        demo=demo,
+        dialog=None if demo else picker,
+        file_dialog=None if demo else files,
+        ambiente=ambiente,
+    )
     try:
         # Everything that can raise comes *after* the provider exists and inside this guard:
         # the launch that created the workspace is the one that removes it, whatever fails

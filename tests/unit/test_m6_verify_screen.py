@@ -5,7 +5,8 @@ someone else's uptime, a probe that reads the FIEL leaks it, and a probe that gu
 worse than no probe. So the seven checks here are all local, all real, and each one names
 the thing it actually verified:
 
-``credentials`` — the source can resolve an identity for this client (never the key);
+``identity``    — the FIEL's certificate and key are present, theirs and in force (§7's
+                  **identity** readiness — never the password, never the key's contents);
 ``settings``    — the required configuration fields hold something;
 ``storage``     — a save could land (asked, not performed);
 ``assets``      — the committed demo inputs are present;
@@ -13,8 +14,10 @@ the thing it actually verified:
 ``mapping``     — the chart resolves every role a rule can name;
 ``fiscal``      — the production parser reads the committed CFDI into the document it names.
 
-The level is not a score: the credential gates it, because an installation that cannot
-sign cannot do anything whatever else passes.
+The level is not a score: the identity check gates it, because an installation with no FIEL
+cannot download whatever else passes. ``identity`` rather than ``credentials`` is deliberate
+and pinned below: nothing this screen asks proves a password is available or that SAT would
+accept the key, and a row labelled otherwise would promise a login it never performed.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from support.installation import build_installation
 
-CHECKS = ["credentials", "settings", "storage", "evidence", "mapping", "fiscal"]
+CHECKS = ["identity", "settings", "storage", "evidence", "mapping", "fiscal"]
 
 
 class _NoCredentialSource(ScriptedCredentialSource):
@@ -157,8 +160,25 @@ def test_without_a_credential_the_screen_is_failed_whatever_else_passes() -> Non
     view = provider.query(ScreenName.VERIFY)
 
     assert view.level is VerificationLevel.FAILED
-    assert view.detail == "credentials_unavailable"
-    assert _checks(provider)["credentials"] is False
+    assert view.detail == "identity_unavailable"
+    assert _checks(provider)["identity"] is False
+
+
+def test_the_ficheck_is_named_identity_and_never_credentials() -> None:
+    """The row reports the FIEL's *files*, not a password this screen never asks for.
+
+    Pinned by name because the distinction is the whole point: a surface that called this
+    "credentials" would be claiming an authentication it does not perform, and the run — not
+    the status light — is where a password is proven (``missing_password``/``invalid_password``).
+    """
+    provider = _provider()
+    try:
+        names = [check.check for check in provider.query(ScreenName.VERIFY).checks]
+    finally:
+        provider.close()
+
+    assert "identity" in names
+    assert "credentials" not in names
 
 
 def test_an_unwritable_store_fails_the_storage_probe(tmp_path: Path) -> None:

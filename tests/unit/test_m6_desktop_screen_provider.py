@@ -163,7 +163,7 @@ def test_verification_reads_ready_without_loading_a_key() -> None:
 
     assert view.level is VerificationLevel.READY
     assert [check.check for check in view.checks] == [
-        "credentials",
+        "identity",
         "settings",
         "storage",
         "evidence",

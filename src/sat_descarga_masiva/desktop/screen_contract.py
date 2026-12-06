@@ -139,12 +139,20 @@ def screen_view_to_wire(view: ScreenView) -> dict[str, Any]:
             # ``read_only`` travels for the same reason: a value the application reports
             # rather than accepts (the chosen folder, the régimen from the constancia)
             # must not be drawn as something a person can type into.
+            # ``secret``, ``action`` and ``group`` travel because they are *what to draw* and
+            # *which form to submit*: without them the page would have to recognise field names
+            # to know a password is masked, a value is picked with a dialog, or a field belongs
+            # to the credentials form rather than the settings one. None of the three carries a
+            # value: a secret field's ``value`` is always empty.
             "fields": [
                 {
                     "field": field.field,
                     "value": field.value,
                     "options": list(field.options),
                     "read_only": field.read_only,
+                    "secret": field.secret,
+                    "action": field.action,
+                    "group": field.group,
                 }
                 for field in view.fields
             ],

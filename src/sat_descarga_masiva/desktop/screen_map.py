@@ -64,10 +64,17 @@ SCREEN_ACTIONS: Final[Mapping[str, tuple[str, ...]]] = {
     ScreenName.PROCESS.value: (ScreenAction.RUN.value,),
     ScreenName.HISTORY.value: (),
     ScreenName.VERIFY.value: (ScreenAction.RUN.value,),
-    # ``CHOOSE`` is the folder picker: the configuration screen asks the *window* for a
-    # directory, which is the one thing a WebView cannot supply as a value (it would have
-    # to type a host path, which B5 forbids).
-    ScreenName.CONFIGURE.value: (ScreenAction.SAVE.value, ScreenAction.CHOOSE.value),
+    # ``CHOOSE`` is the folder picker and ``PICK`` the file picker: the configuration screen
+    # asks the *window* for a path, which is the one thing a WebView cannot supply as a value
+    # (it would have to type a host path, which B5 forbids). ``INSTALL`` is the credentials
+    # section's own write, separate from ``SAVE`` so a settings save can never install a FIEL
+    # and an installation can never rewrite the configuration.
+    ScreenName.CONFIGURE.value: (
+        ScreenAction.SAVE.value,
+        ScreenAction.CHOOSE.value,
+        ScreenAction.PICK.value,
+        ScreenAction.INSTALL.value,
+    ),
 }
 
 #: A submitted configuration is bounded: the transport already caps the body, and a

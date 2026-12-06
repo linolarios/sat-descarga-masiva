@@ -194,7 +194,7 @@ def test_verify_reports_on_the_active_taxpayer_and_never_on_the_demo(tmp_path: P
     try:
         checks = {check.check: check.ok for check in provider.query(ScreenName.VERIFY).checks}
 
-        assert checks["credentials"] is False
+        assert checks["identity"] is False
         assert checks["mapping"] is False
     finally:
         provider.close()

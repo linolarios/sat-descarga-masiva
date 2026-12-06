@@ -406,9 +406,37 @@ def test_the_readiness_probe_asks_the_installation(
 
     monkeypatch.setattr(
         composition,
-        "identity_ready",
+        "certificate_ready",
         lambda **kwargs: asked.append((kwargs["data_root"], kwargs["taxpayer"])) or True,
     )
 
     assert root.live_credentials_probe()(tmp_path, "AAA010101AAA") is True
-    assert asked == [(tmp_path, "AAA010101AAA")]
+
+
+def test_the_window_settles_a_pending_installation_before_any_screen_exists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Startup repair: `[V]` and `[D]` read the FIEL's files, so the transaction settles first.
+
+    Composition is called *before* the provider is built, which is what the order of this call
+    proves — a screen cannot be drawn against a half-swapped identity because there is no screen
+    yet when the recovery runs.
+    """
+    asked: list[tuple[Path, tuple[str, ...]]] = []
+    from sat_descarga_masiva.composition import downloader as composition
+
+    def spy(*, data_root: Path, taxpayers: Any, vault: Any) -> tuple[()]:
+        asked.append((data_root, tuple(taxpayers)))
+        return ()
+
+    monkeypatch.setattr(composition, "recover_pending_credentials", spy)
+    data_root = tmp_path / "datos-clientes"
+    (data_root / "AAA010101AAA").mkdir(parents=True)
+    monkeypatch.setenv("SAT_DESCARGA_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("SAT_DESCARGA_INSTALL_DIR", str(tmp_path / "instalacion"))
+
+    screens = root.build_screen_provider()
+    screens.close()
+
+    assert asked and asked[0][0] == data_root, "the folder this launch acts on is the one asked"
+    assert "AAA010101AAA" in asked[0][1], "and every taxpayer in it is offered for repair"

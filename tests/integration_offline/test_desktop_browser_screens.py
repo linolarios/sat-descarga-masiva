@@ -83,7 +83,8 @@ _UNTIL = """
     return panelScreen() === screen && document.querySelectorAll(marker).length !== 0;
   }
   function inputsReady() {
-    return document.querySelectorAll(".screen-input").length === 4;
+    // Four stored settings and four credential fields: the panel carries both forms.
+    return document.querySelectorAll(".screen-input").length === 8;
   }
   function refusalShown() {
     return text("#screen-body").indexOf("USA SOLO") >= 0;
@@ -152,7 +153,8 @@ _OPENS = [
     ("P", "process", "[data-period]", 1),
     ("H", "history", "#screen-body", 0),
     ("V", "verify", "[data-check]", 6),
-    ("C", "configure", ".screen-input", 4),
+    # Four settings and four credential fields: one screen, two forms.
+    ("C", "configure", ".screen-input", 8),
 ]
 
 
@@ -336,6 +338,43 @@ def test_the_form_refuses_a_host_path_and_then_saves_a_folder_name(tmp_path: Pat
     assert "GUARDADO" in seen.get("saved", ""), "a valid save says so"
     values = {field.field: field.value for field in stored.fields}
     assert values["carpeta_descargas"] == "CFDI 2026"
+
+
+def test_the_credentials_section_masks_the_password_and_offers_the_pickers(tmp_path: Path) -> None:
+    """``[C]`` carries two forms: the settings and the FIEL. The FIEL's password is masked.
+
+    A page that drew the password in a plain box would put it on screen for whoever walks past,
+    and a page that offered no show/hide control would make a mistyped secret unfixable. The
+    three pickers are the only way a path enters the form (§B5), and the install button is the
+    only thing that submits the credentials group.
+    """
+    with serving(tmp_path) as (handle, _provider_, _gateway):
+        seen = recorded(handle, "configure-credentials", _CREDENTIALS)
+
+    assert seen.get("masked") == "password", "the password is drawn masked"
+    assert seen.get("shown") == "text", "VER reveals it for the person typing it"
+    assert seen.get("hidden") == "password", "and OCULTAR puts it back"
+    assert seen.get("picks") == "folder,certificate,private_key"
+    assert seen.get("install") == "1"
+
+
+_CREDENTIALS = """
+  api.click("C");
+  until(inputsReady, function () {
+    var password = document.querySelector('.screen-input[data-field="credencial_password"]');
+    api.mark("masked", password ? password.type : "missing");
+    var toggle = document.querySelector("[data-secret-toggle]");
+    toggle.click();
+    api.mark("shown", password.type);
+    toggle.click();
+    api.mark("hidden", password.type);
+    api.mark("picks", Array.prototype.map.call(
+      document.querySelectorAll("[data-pick]"),
+      function (node) { return node.getAttribute("data-pick"); }
+    ).join(","));
+    api.mark("install", String(document.querySelectorAll("[data-credentials-install]").length));
+  });
+"""
 
 
 _HISTORY_EMPTY = """

@@ -34,6 +34,8 @@ Three choices are deliberate:
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Sequence
 from datetime import timedelta
 from importlib import metadata
 from pathlib import Path
@@ -45,10 +47,14 @@ from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
 from sat_descarga_masiva.application.ports.gateways import SatGateway
 from sat_descarga_masiva.application.ports.progress import ProgressReporter
 from sat_descarga_masiva.application.ports.services import Clock, CredentialVault, Sleeper
-from sat_descarga_masiva.application.setup import SetupError
+from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 from sat_descarga_masiva.application.use_cases.execute_download import ExecuteDownloadUseCase
 from sat_descarga_masiva.application.use_cases.ingest_downloaded_package import (
     IngestDownloadedPackageUseCase,
+)
+from sat_descarga_masiva.application.use_cases.recover_credentials import (
+    CredentialRecovery,
+    RecoverCredentialsUseCase,
 )
 from sat_descarga_masiva.domain.model.value_objects import Rfc
 from sat_descarga_masiva.facade.client import SatDownloadClient, VersionInfo
@@ -68,6 +74,9 @@ from sat_descarga_masiva.infrastructure.credentials.fiel import (
     CryptographyFielLoader,
     read_certificate,
 )
+from sat_descarga_masiva.infrastructure.credentials.installation import (
+    FilesystemCredentialStore,
+)
 from sat_descarga_masiva.infrastructure.credentials.vault import (
     InMemoryCredentialVault,
     KeyringCredentialVault,
@@ -86,11 +95,17 @@ __all__ = [
     "build_desktop_client",
     "build_downloader",
     "identity_folder",
-    "identity_ready",
+    "certificate_ready",
     "installed_versions",
     "known_taxpayers",
+    "recover_pending_credentials",
     "source_folder",
 ]
+
+#: Where an interrupted installation is reported. The message names the taxpayer and the action
+#: (never a file's contents, never a password): a window has no console, so the line a person can
+#: act on goes to the log the installation's own diagnostics use.
+_LOGGER = logging.getLogger(__name__)
 
 ENVIRONMENTS: dict[str, Environment] = {
     "produccion": Environment.PRODUCTION,
@@ -200,6 +215,61 @@ def build_desktop_client(  # noqa: PLR0913 (each argument selects one boundary o
     )
 
 
+def recover_pending_credentials(
+    *, data_root: Path, taxpayers: Sequence[str], vault: CredentialVault | None
+) -> tuple[CredentialRecovery, ...]:
+    """Settle any FIEL installation this process never finished (§7, §7a).
+
+    Called **before** anything resolves a FIEL or answers a readiness question, because both of
+    those read the very files an interrupted installation may have left half-swapped. The
+    decision belongs to one use case (``RecoverCredentialsUseCase``); this function is only the
+    wiring: the filesystem store, the keyring that holds the password the transaction was about
+    to store, and the loader that answers "does this pair open with it?".
+
+    ``vault=None`` is a launch with no secure store to consult (a demo, a test): there is
+    nothing to recover *with*, and a scripted launch has no journal either — so it is a no-op
+    rather than an error.
+
+    A problem settles nothing and raises: a run must not start on a mixed identity, and the
+    refusal names what to fix (``credentials_recovery_unavailable`` for an unreadable record,
+    ``vault_unavailable`` for a store that cannot be reached).
+    """
+    if vault is None:
+        return ()
+    recover = RecoverCredentialsUseCase(
+        store=FilesystemCredentialStore(), vault=vault, loader=CryptographyFielLoader()
+    )
+    outcomes: list[CredentialRecovery] = []
+    for taxpayer in taxpayers:
+        try:
+            outcome = recover.recover(data_root=data_root, client_rfc=Rfc(taxpayer))
+        except ValueError as error:  # not an RFC-shaped folder: not a taxpayer to recover
+            raise SetupError(
+                f"no se pudo recuperar la instalación de {taxpayer!r}",
+                problem=SetupProblem.CLIENT_NOT_FOUND,
+                detail="carpeta: no es un RFC",
+            ) from error
+        if outcome.action != "none":
+            _LOGGER.warning(
+                "instalación de credenciales interrumpida para %s: %s%s",
+                outcome.client_rfc.value,
+                outcome.action,
+                "" if outcome.clean else " (limpieza pendiente)",
+            )
+        outcomes.append(outcome)
+    unsettled = [outcome for outcome in outcomes if not outcome.settled]
+    if unsettled:
+        # The store could not be read, so the transaction is exactly as it was: refuse, rather
+        # than let a run resolve a FIEL on top of a pair that may still be the wrong one. The
+        # next start retries — nothing here has to be undone for that to work.
+        raise SetupError(
+            "no se pudo recuperar una instalación de credenciales sin el llavero del sistema",
+            problem=SetupProblem.CREDENTIALS_RECOVERY_UNAVAILABLE,
+            detail=f"llavero: {unsettled[0].detail or SetupProblem.VAULT_UNAVAILABLE.value}",
+        )
+    return tuple(outcomes)
+
+
 def _wired(  # noqa: PLR0913 (each argument selects one boundary or input)
     *,
     data_root: Path,
@@ -224,6 +294,11 @@ def _wired(  # noqa: PLR0913 (each argument selects one boundary or input)
     # An unknown environment is a caller defect, so it is refused before anything on disk
     # is read — no client folder is opened for a run that could never be wired.
     sat_environment = _environment(environment)
+    # Settle an installation a killed process left half-done *before* the FIEL is read: the
+    # pair and the password must agree before this run decides what they are (§7). A
+    # transaction that cannot be settled refuses the run, because downloading on a mixed
+    # identity is exactly the failure this recovery exists to prevent.
+    recover_pending_credentials(data_root=data_root, taxpayers=(taxpayer,), vault=vault)
     # Resolves the client folder, the FIEL pair, the certificate's own RFC and window,
     # and the password — in that order — before any session exists (§7).
     paths = resolve_client(data_root, taxpayer)
@@ -305,24 +380,31 @@ def _installed_satcfdi_version() -> str:
         return SATCFDI_UNKNOWN_VERSION
 
 
-def identity_ready(*, data_root: Path, taxpayer: str, clock: Clock | None = None) -> bool:
-    """Is this client's FIEL present, their own, and inside its validity window (§7)?
+def certificate_ready(*, data_root: Path, taxpayer: str, clock: Clock | None = None) -> bool:
+    """**Certificate** readiness: the pair is present, is this client's, and is in force (§7).
 
-    The readiness question a screen may ask **without spending a secret**: the certificate
-    is public data and its window is a fact, while the password and the private key stay
-    unread — a ``[V]`` probe that opened a key to answer a boolean would be reading a
-    secret to draw a checkmark. Whether the key *opens* is the run's own question, and it
-    refuses with ``missing_password``/``invalid_password`` before any request (§7a).
+    Deliberately *not* called "credential readiness", because it answers three of §7's five
+    questions and says so: the ``.cer`` and its matching ``.key`` are both there (matched by
+    stem, the way a run resolves them), the certificate declares this client's RFC, and the
+    certificate's own window contains ``clock.now()``. All of that is **public data**.
+
+    What it does not answer — and must never be read as answering — is whether the *key*
+    opens: that needs the password, so it happens where the password is (``[C]``'s install
+    and every run's resolve) and refuses with ``missing_password``/``invalid_password``/
+    ``private_key_mismatch``. A ``[V]`` probe that opened a key to draw a checkmark would be a
+    login screen pretending to be a status light.
     """
     try:
         paths = resolve_client(data_root, taxpayer)
-        cer_path, _key_path = resolve_fiel_pair(paths)
+        cer_path, key_path = resolve_fiel_pair(paths)
+        if not key_path.is_file():  # resolve_fiel_pair already requires it; belt and braces
+            return False
         facts = read_certificate(cer_path.read_bytes())
         rfc = matched_rfc(paths.root.name, facts)
         ensure_in_force(facts, rfc, now=as_utc((clock or SystemClock()).now()))
     except (SetupError, ValueError, OSError):
         # Every failure answers the same question the same way: not ready. Which *specific*
-        # problem it is belongs to the run, whose refusal names it (§7a).
+        # problem it is belongs to the run (or to the install), whose refusal names it (§7a).
         return False
     return True
 
