@@ -49,7 +49,7 @@ from sat_descarga_masiva.infrastructure.export.xlsx_workbook import OpenpyxlWork
 from sat_descarga_masiva.infrastructure.mapping.yaml_mapping import YamlMappingProvider
 from sat_descarga_masiva.infrastructure.output.filesystem_output import FilesystemOutputSink
 from sat_descarga_masiva.infrastructure.persistence.sqlite import SqliteLedgerQuery, open_database
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 RFC = "AAA010101AAA"
 NOVEMBER = Period(2026, 11)
@@ -69,8 +69,10 @@ def _provider(tmp_path: Path, root: Path) -> DesktopScreenProvider:
         workdir=tmp_path / "source",
         settings_path=tmp_path / "instalacion" / "configuracion.conf",
         data_root=root,
+        selected_client=RFC,
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider
 
 
@@ -123,8 +125,8 @@ def test_an_undatable_cfdi_is_counted_failed_and_never_posted(tmp_path: Path) ->
         # And it is nowhere near the ledger.
         assert _journal_source_uuids(root) == {DATED}
         assert _document_uuids(root) == {DATED}, "no projection row, so nothing to account"
+        # Process only reads the profile (onboarding belongs to `[C]`), so no stage names it.
         assert report.stages and [stage.stage for stage in report.stages] == [
-            "onboarding",
             "fiscal",
             "accounting",
             "export",

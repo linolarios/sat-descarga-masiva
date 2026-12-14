@@ -528,7 +528,8 @@ def test_the_process_flow_refuses_a_client_that_was_never_onboarded(tmp_path: Pa
     assert returned.status is JobStatus.FAILED
     assert returned.failed_stage == "onboarding"
     assert [report.stage for report in returned.per_stage] == ["onboarding"]
-    assert CSF_RFC.value in (returned.per_stage[0].message or "")
+    # Process only reads a profile: the refusal is the stable code, which `[C]` explains.
+    assert returned.per_stage[0].message == "profile_missing"
     assert chain.count("documents") == 0
     assert chain.count("pipeline_runs") == 1
     assert chain.run_row() == returned

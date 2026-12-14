@@ -22,6 +22,7 @@ accept the key, and a row labelled otherwise would promise a login it never perf
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import cast
 
@@ -72,6 +73,7 @@ def _provider(**kwargs: object) -> DesktopScreenProvider:
     provider = build_screen_provider(
         workdir=_WORKDIR[0],
         data_root=root,
+        selected_client=demo_assets.DEMO_RFC,
         **kwargs,  # type: ignore[arg-type]
     )
     assert isinstance(provider, ScreenProvider)
@@ -129,7 +131,9 @@ def test_running_the_screen_asks_all_six_again() -> None:
 def test_missing_evidence_degrades_the_screen_without_hiding_the_reason(tmp_path: Path) -> None:
     """No evidence is not a broken parser: `fiscal` still proves the parser reads a CFDI."""
     root = build_installation(tmp_path, evidence=False)
-    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source", data_root=root, selected_client=demo_assets.DEMO_RFC
+    )
 
     view = provider.query(ScreenName.VERIFY)
 
@@ -145,7 +149,9 @@ def test_a_taxpayer_with_no_chart_fails_the_mapping_probe(tmp_path: Path) -> Non
     """A chart is a per-taxpayer artifact: missing it is a failing check, not a silent default."""
     root = build_installation(tmp_path)
     (root / "mappings" / f"{demo_assets.DEMO_RFC}.yaml").unlink()
-    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source", data_root=root, selected_client=demo_assets.DEMO_RFC
+    )
 
     checks = _checks(provider)
 
@@ -182,9 +188,12 @@ def test_the_ficheck_is_named_identity_and_never_credentials() -> None:
 
 
 def test_an_unwritable_store_fails_the_storage_probe(tmp_path: Path) -> None:
-    blocker = tmp_path / "blocker"
-    blocker.write_text("not a directory", encoding="utf-8")
-    provider = _provider(settings_path=blocker / "config" / "desktop.conf")
+    # Selecting a taxpayer writes the settings file, so the store is writable while the
+    # launch is built and only then stops being usable: a file now sits where its folder was.
+    config = tmp_path / "config"
+    provider = _provider(settings_path=config / "desktop.conf")
+    shutil.rmtree(config)
+    config.write_text("not a directory", encoding="utf-8")
 
     checks = _checks(provider)
 
@@ -208,7 +217,9 @@ def test_the_probes_touch_no_network_and_no_key() -> None:
 
 def test_no_check_detail_carries_a_path_or_a_secret(tmp_path: Path) -> None:
     root = build_installation(tmp_path, evidence=False, chart=False)
-    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source", data_root=root, selected_client=demo_assets.DEMO_RFC
+    )
 
     for check in provider.query(ScreenName.VERIFY).checks:
         detail = (check.detail or "").lower()

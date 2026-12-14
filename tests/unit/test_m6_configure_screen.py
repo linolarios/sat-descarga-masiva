@@ -201,11 +201,13 @@ def test_nothing_is_persisted_across_launches() -> None:
     """The desktop store has no path: a save lives as long as the process does."""
     first = _provider()
 
-    assert _save(first, {"cliente": "OTRO DESPACHO"}).accepted is True
-    assert _values(first)["cliente"] == "OTRO DESPACHO"
+    assert _save(first, {"carpeta_descargas": "otro despacho"}).accepted is True
+    assert _values(first)["carpeta_descargas"] == "otro despacho"
 
     second = _provider()
-    assert _values(second)["cliente"] != "OTRO DESPACHO", "the demo must not claim persistence"
+    assert _values(second)["carpeta_descargas"] != "otro despacho", (
+        "the demo must not claim persistence"
+    )
 
 
 def test_a_saved_value_is_reported_as_saved_for_the_session() -> None:

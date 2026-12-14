@@ -27,6 +27,7 @@
   var CHECKING = "VERIFICANDO SISTEMA";
   var DISCONNECTED = "SIN CONEXI\u00d3N";
   var NO_CLIENT = "SIN CONTRIBUYENTE";
+  var DOWNLOAD_READY = "LISTO PARA DESCARGAR";
   var CHECK = "\u2713";
 
   //: `credentials.state` → what the FIEL field shows. `long` shrinks the type the way
@@ -153,10 +154,11 @@
 
     var client = plain(state) ? state.client : null;
     if (!plain(client)) return REASONS.no_taxpayer;
-    if (!words(client.name)) return "CONFIGURACI\u00d3N INCOMPLETA";
-
+    // The registered name comes from the CSF, which only *processing* needs: a client
+    // with a valid FIEL can download without it, so a missing name is never "incomplete".
     var credential = credentialOf(state);
     if (credential.say) return credential.say;
+    if (!words(client.name) && authenticationOf(state) !== "failed") return DOWNLOAD_READY;
     var authentication = authenticationOf(state);
     if (authentication === "verified") return READY;
     return AUTHENTICATION[authentication] || AUTHENTICATION.not_attempted;

@@ -95,12 +95,16 @@ def test_two_clients_and_no_selection_is_ambiguous_not_a_guess(tmp_path: Path) -
     assert _reason(resolve_taxpayer(root, None)) == AMBIGUOUS_TAXPAYER
 
 
-def test_one_client_is_the_client(tmp_path: Path) -> None:
-    answer = resolve_taxpayer(_root(tmp_path, A), None)
+def test_one_client_is_offered_but_not_the_client_until_selected(tmp_path: Path) -> None:
+    root = _root(tmp_path, A)
+
+    assert _reason(resolve_taxpayer(root, None)) == NO_TAXPAYER
+
+    answer = resolve_taxpayer(root, A)
 
     assert isinstance(answer, TaxpayerContext)
     assert answer.rfc == Rfc(A)
-    assert answer.selection_reason == "only_one"
+    assert answer.selection_reason == "selected"
 
 
 def test_an_explicit_selection_is_honoured(tmp_path: Path) -> None:

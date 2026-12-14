@@ -42,7 +42,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 from sat_descarga_masiva.domain.model.ledger import JobStatus
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, StageReport
 from sat_descarga_masiva.domain.model.value_objects import Rfc, Uuid
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 PERIOD = Period(2026, 11)
 #: §7's run identity: the taxpayer *and* the month, so two clients never share a row.
@@ -63,11 +63,13 @@ def _provider(tmp_path: Path, **kwargs: object) -> DesktopScreenProvider:
     provider = build_screen_provider(
         workdir=tmp_path / "source",
         data_root=build_installation(tmp_path),
+        selected_client=DEMO_RFC,
         db_path=database,
         output_dir=output,
         **kwargs,  # type: ignore[arg-type]  # one keyword per boundary, as tests need them
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider
 
 
@@ -138,6 +140,7 @@ def _record_with(
         workdir=tmp_path / "source", db_path=database, output_dir=output
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     try:
         record = provider._history_record(run)
         assert record is not None

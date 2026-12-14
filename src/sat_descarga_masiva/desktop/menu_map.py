@@ -34,7 +34,7 @@ __all__ = [
 ]
 
 #: Every key the surface ships, in the order the surface presents them.
-MENU_KEYS: Final[tuple[str, ...]] = ("D", "P", "H", "V", "C", "S")
+MENU_KEYS: Final[tuple[str, ...]] = ("C", "D", "P", "H", "V", "S")
 
 #: The key that closes the window: desktop lifecycle, never an application command.
 EXIT_KEY: Final[str] = "S"

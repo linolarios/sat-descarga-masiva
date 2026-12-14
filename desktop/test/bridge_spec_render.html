@@ -223,8 +223,8 @@
         window.SatRender.render(happy({ client: { name: "", rfc: "AAA010101AAA" } }), everything);
         window.Spec.record("a missing name shows the RFC", client() === "RFC AAA010101AAA");
         window.Spec.record(
-          "a missing name is incomplete, not ready",
-          label() === "CONFIGURACI\u00d3N INCOMPLETA"
+          "a missing name with a valid FIEL is ready to download, not incomplete",
+          label() === "LISTO PARA DESCARGAR"
         );
         return Promise.resolve();
       },

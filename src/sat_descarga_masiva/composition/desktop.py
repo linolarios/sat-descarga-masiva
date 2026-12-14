@@ -328,6 +328,9 @@ def build_screen_provider(
             data_root=data_root(),
             dialog=dialog,
             file_dialog=file_dialog,
+            # "Now" is the system clock in production: the future-month rule must be
+            # judged against the real calendar, never a fixed design instant.
+            clock=SystemClock(),
             # The one place a password may be kept: the OS keyring (§6a.5, §7a). The credentials
             # section writes through this vault and nowhere else — no file, no settings entry.
             vault=KeyringCredentialVault(),

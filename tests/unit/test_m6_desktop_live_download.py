@@ -22,13 +22,13 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
+from sat_descarga_masiva.application.policies.download import query_for_month
 from sat_descarga_masiva.application.ports.desktop_screens import (
-    Period,
     ScreenAction,
     ScreenName,
 )
@@ -50,8 +50,8 @@ from sat_descarga_masiva.facade.client import IngestRun
 from support.installation import build_installation
 
 RFC = "AAA010101AAA"
-PERIOD = Period(2026, 11)
-"""The month the provider's fixed clock calls "in progress", so ``[D]`` offers it."""
+_NOVEMBER = (date(2026, 11, 1), date(2026, 11, 30))
+"""The allowed one-month window against the provider's fixed clock."""
 
 REQUEST_ID = RequestId("4e80345d-917f-40bb-a98f-4a73939353c5")
 
@@ -151,7 +151,9 @@ class _Factory:
 
 
 def _provider(**kwargs: object) -> DesktopScreenProvider:
-    provider = build_screen_provider(workdir=_WORKDIR[0], data_root=_installation(), **kwargs)
+    provider = build_screen_provider(
+        workdir=_WORKDIR[0], data_root=_installation(), selected_client=RFC, **kwargs
+    )
     assert isinstance(provider, DesktopScreenProvider)
     return provider
 
@@ -159,23 +161,32 @@ def _provider(**kwargs: object) -> DesktopScreenProvider:
 # --- the facade owns the chain ----------------------------------------------
 
 
-def test_one_run_builds_one_client_and_issues_one_query() -> None:
-    """One session per run (Q-D), and the query is built once, not rebuilt (§6 provenance)."""
+def test_one_run_builds_one_client_and_issues_one_query_per_unit() -> None:
+    """One session per run (Q-D), and each unit's query is built once, not rebuilt (§6)."""
     factory = _Factory()
     provider = _provider(client_factory=factory)
 
-    assert provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD).accepted is True
+    assert (
+        provider.perform(
+            ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1]
+        ).accepted
+        is True
+    )
     _settle(provider)
 
     assert len(factory.calls) == 1, "one client per run, not one per unit"
-    assert len(factory._facade.queries) == 1, "the query is built exactly once"
+    assert len(factory._facade.queries) == 2, "one query per month/direction unit"
+    assert [query.direction for query in factory._facade.queries] == [
+        Direction.EMITIDOS,
+        Direction.RECIBIDOS,
+    ]
 
 
 def test_the_factory_receives_the_taxpayer_the_root_and_the_progress_channel() -> None:
     factory = _Factory()
     provider = _provider(client_factory=factory)
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
     rfc, root, progress = factory.calls[0]
@@ -189,14 +200,15 @@ def test_the_report_counts_what_the_facade_retained() -> None:
     factory = _Factory(_Facade(packages=2, xmls=3))
     provider = _provider(client_factory=factory)
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
     report = provider.progress.report
     assert report is not None
     assert report.accepted is True
-    assert report.packages == 2
-    assert report.documents == 2
+    assert report.packages == 4, "two directions, two packages each"
+    assert report.xmls == 6, "two directions, three XMLs each"
+    assert report.documents == 0, "a download reports packages/XMLs, not documents"
     assert report.detail == ErrorClassification.OK.value
 
 
@@ -205,13 +217,16 @@ def test_the_query_the_facade_ran_is_the_one_the_screen_built() -> None:
     factory = _Factory()
     provider = _provider(client_factory=factory)
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
-    query = factory._facade.queries[0]
-    assert query.direction is Direction.RECIBIDOS
-    assert query.rfc_solicitante.value == RFC
-    assert (query.date_range.start.year, query.date_range.start.month) == (2026, 11)
+    emitidos, recibidos = factory._facade.queries
+    assert (emitidos.direction, recibidos.direction) == (Direction.EMITIDOS, Direction.RECIBIDOS)
+    assert emitidos.rfc_solicitante.value == RFC
+    assert (emitidos.date_range.start.year, emitidos.date_range.start.month) == (2026, 11)
+    assert emitidos.date_range.start.day == 1
+    assert (emitidos.date_range.end.day, emitidos.date_range.end.second) == (30, 59)
+    assert emitidos == query_for_month(year=2026, month=11, direction=Direction.EMITIDOS, rfc=RFC)
 
 
 # --- readiness refuses before the slot --------------------------------------
@@ -224,7 +239,9 @@ def test_a_setup_failure_refuses_before_the_slot_and_never_queries() -> None:
     )
     provider = _provider(client_factory=factory)
 
-    outcome = provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    outcome = provider.perform(
+        ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1]
+    )
     _settle(provider)
 
     assert outcome.accepted is False
@@ -241,7 +258,7 @@ def test_a_readiness_refusal_is_not_logged_as_a_defect(
     factory = _Factory(failure=SetupError("vencido", problem=SetupProblem.CERTIFICATE_EXPIRED))
     provider = _provider(client_factory=factory)
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
     assert caplog.records == []
@@ -258,7 +275,7 @@ def test_an_unexpected_failure_is_an_internal_error_and_is_logged(
     factory = _Factory(_Facade(failure=RuntimeError("el hilo se cayó")))
     provider = _provider(client_factory=factory)
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
     report = provider.progress.report
@@ -276,10 +293,13 @@ def test_a_scripted_run_leaves_through_the_facade_and_invents_no_version() -> No
     """A scripted manifest must not claim a version this build never read (§6)."""
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1", "P2")))
     provider = build_screen_provider(
-        workdir=_WORKDIR[0], data_root=_installation(evidence=False), gateway=gateway
+        workdir=_WORKDIR[0],
+        data_root=_installation(evidence=False),
+        gateway=gateway,
+        selected_client=RFC,
     )
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
     report = provider.progress.report
@@ -292,4 +312,4 @@ def test_a_scripted_run_leaves_through_the_facade_and_invents_no_version() -> No
     payload = sidecars[0].read_text(encoding="utf-8")
     assert '"satcfdi_version": "desconocida"' in payload
     assert '"application_version": "desconocida"' in payload
-    assert '"direction": "recibidos"' in payload
+    assert '"direction": "emitidos"' in payload

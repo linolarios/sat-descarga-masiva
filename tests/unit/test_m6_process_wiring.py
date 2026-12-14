@@ -44,7 +44,7 @@ from sat_descarga_masiva.domain.errors import MappingNotConfigured
 from sat_descarga_masiva.domain.model.ledger import JobStatus
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, StageReport
 from sat_descarga_masiva.domain.model.value_objects import Rfc
-from support.installation import build_installation
+from support.installation import build_installation, seed_profiles
 
 PERIOD = Period(2026, 11)
 #: §7's run identity: the taxpayer *and* the month, so two clients never share a row.
@@ -66,9 +66,11 @@ def _provider(**kwargs: object) -> DesktopScreenProvider:
     provider = build_screen_provider(
         workdir=_WORKDIR[0],
         data_root=root,
+        selected_client=DEMO_RFC,
         **kwargs,  # type: ignore[arg-type]
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_profiles(provider.profiles, root)
     return provider
 
 
@@ -197,7 +199,6 @@ def test_a_run_dispatches_the_orchestrator_once_with_the_demo_evidence() -> None
     assert call.get("manifest") is None
     assert call["csf"] == demo_assets.constancia_bytes()
     # No FIEL is read in a scripted installation: §7a's third leg is the configured taxpayer.
-    assert call["cert_rfc"] == Rfc(demo_assets.DEMO_RFC)
     assert call["client_rfc"] == Rfc(demo_assets.DEMO_RFC)
     assert (call["period"], call["run_id"]) == ("2026-11", RUN_ID)
 

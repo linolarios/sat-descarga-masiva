@@ -63,7 +63,7 @@ from sat_descarga_masiva.infrastructure.persistence.sqlite import (
     open_database,
     upgrade_run_identities,
 )
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 PERIOD = Period(2026, 11)
 MONTH = "2026-11"
@@ -119,6 +119,7 @@ def _launch(
         rfc=rfc,
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     try:
         yield provider
     finally:

@@ -59,7 +59,7 @@ from sat_descarga_masiva.domain.model.ledger import JobStatus
 from sat_descarga_masiva.domain.model.manifest import Manifest
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, StageReport
 from sat_descarga_masiva.domain.model.results import Package
-from sat_descarga_masiva.domain.model.source import ExtractedXml
+from sat_descarga_masiva.domain.model.source import ExtractedXml, sha256_hex
 from sat_descarga_masiva.domain.model.value_objects import Period, Rfc
 from sat_descarga_masiva.fiscal.projection import ProcessedDocument
 
@@ -69,7 +69,6 @@ if TYPE_CHECKING:
     from sat_descarga_masiva.application.use_cases.execute_accounting import AccountingResult
     from sat_descarga_masiva.application.use_cases.export_period import ExportResult
     from sat_descarga_masiva.application.use_cases.generate_diot import DiotResult
-    from sat_descarga_masiva.application.use_cases.onboard_contributor import OnboardingOutcome
 
 STAGE_ONBOARDING = "onboarding"
 """§7a's onboarding step: the profile the process flow runs *with*, not a §7 stage."""
@@ -89,15 +88,24 @@ DIOT_STAGE = "diot"
 PARSED_COUNT = "parsed"
 """The `fiscal` stage's counter for "became a current fiscal projection" (§7's rule)."""
 
-CURRENT_ATTEMPT_MESSAGE = "current onboarding attempt did not resolve the contributor identity"
+PROFILE_MISSING_MESSAGE = "profile_missing"
+"""No persisted profile for this taxpayer: ``[C]`` must onboard it, Process never does.
+
+The code is stable and the sentence is the page's. It is reported at
+``STAGE_ONBOARDING`` (the existing stage name History already renders as ``REGISTRO``)
+because that is the step that could not be satisfied — but the step now only *reads*.
+"""
+
+CSF_PROFILE_MISMATCH_MESSAGE = "csf_profile_mismatch"
+"""The constancia on disk is not the one the stored profile was built from.
+
+Configuration retained it and created the profile atomically enough that this cannot
+happen by itself; it means somebody replaced (or deleted and re-copied) the PDF after
+onboarding. Reporting it separately from ``profile_missing`` is what stops a stale
+profile from authorising a contributor whose constancia no longer matches.
+"""
 
 _T = TypeVar("_T")
-
-
-class OnboardingStage(Protocol):
-    """The onboarding capability, as the orchestrator uses it (structural: no adapter here)."""
-
-    def onboard(self, csf_bytes: bytes, *, client_rfc: Rfc, cert_rfc: Rfc) -> OnboardingOutcome: ...
 
 
 class IngestionStage(Protocol):
@@ -144,7 +152,6 @@ class ExecuteProcessUseCase:
         runs: PipelineRunRepository,
         stage: ProcessDocumentsUseCase,
         clock: Clock,
-        onboarding: OnboardingStage | None = None,
         ingestion: IngestionStage | None = None,
         accounting: AccountingStage | None = None,
         export: ExportStage | None = None,
@@ -155,7 +162,6 @@ class ExecuteProcessUseCase:
         self._runs = runs
         self._stage = stage
         self._clock = clock
-        self._onboarding = onboarding
         self._ingestion = ingestion
         self._accounting = accounting
         self._export = export
@@ -170,13 +176,17 @@ class ExecuteProcessUseCase:
         period: str,
         run_id: str,
         csf: bytes | None = None,
-        cert_rfc: Rfc | None = None,
         package: Package | None = None,
         manifest: Manifest | None = None,
     ) -> PipelineRun:
-        """Execute the flow and return the run row as it was persisted."""
+        """Execute the flow and return the run row as it was persisted.
+
+        ``csf`` is the constancia **on disk**, supplied only so the profile gate can prove
+        the stored profile still describes it. This use case never parses it, never retains
+        it and never writes a profile: onboarding belongs to ``[C]``.
+        """
         validated_period = Period(period).value
-        self._validate(artifacts, csf=csf, cert_rfc=cert_rfc, package=package, manifest=manifest)
+        self._validate(artifacts, csf=csf, package=package, manifest=manifest)
         running = PipelineRun(
             run_id=run_id,
             flow=PipelineFlow.PROCESS,
@@ -194,7 +204,6 @@ class ExecuteProcessUseCase:
                 period=validated_period,
                 artifacts=artifacts,
                 csf=csf,
-                cert_rfc=cert_rfc,
                 package=package,
                 manifest=manifest,
             )
@@ -206,7 +215,6 @@ class ExecuteProcessUseCase:
         artifacts: tuple[ExtractedXml, ...] | None,
         *,
         csf: bytes | None,
-        cert_rfc: Rfc | None,
         package: Package | None,
         manifest: Manifest | None,
     ) -> None:
@@ -220,8 +228,6 @@ class ExecuteProcessUseCase:
                 raise ValueError("ingestion is not wired: cannot ingest a package")
         elif artifacts is None:
             raise ValueError("supply artifacts or package/manifest")
-        if self._onboarding is not None and (csf is None or cert_rfc is None):
-            raise ValueError("onboarding needs the CSF bytes and the certificate RFC")
 
     def _execute(  # noqa: PLR0913 (the run's own inputs, passed through once)
         self,
@@ -232,44 +238,34 @@ class ExecuteProcessUseCase:
         period: str,
         artifacts: tuple[ExtractedXml, ...] | None,
         csf: bytes | None,
-        cert_rfc: Rfc | None,
         package: Package | None,
         manifest: Manifest | None,
     ) -> PipelineRun:
         """The linear stage sequence; every stage call goes through `_stage_call`."""
         reports: list[StageReport] = []
 
-        onboarding = self._onboarding
-        if onboarding is not None:
-            if csf is None or cert_rfc is None:  # pragma: no cover - rejected by _validate
-                raise ValueError("onboarding needs the CSF bytes and the certificate RFC")
-            outcome = self._stage_call(
-                running,
-                STAGE_ONBOARDING,
-                lambda: onboarding.onboard(csf, client_rfc=client_rfc, cert_rfc=cert_rfc),
-            )
-            if not outcome.onboarded:
-                return self._close(
-                    running,
-                    (StageReport(stage=STAGE_ONBOARDING, message=CURRENT_ATTEMPT_MESSAGE),),
-                    failed_stage=STAGE_ONBOARDING,
-                )
-            reports.append(StageReport(stage=STAGE_ONBOARDING))
-
+        # The profile gate. It *reads*; it never creates. Onboarding is `[C]`'s job (§2), so
+        # a run that finds no profile stops here with a code that sends the accountant to
+        # configuration instead of quietly minting one from a CSV it happened to find.
         resolved = self._stage_call(
             running, STAGE_ONBOARDING, lambda: self._profiles.latest(client_rfc)
         )
-        if resolved is None:
+        if resolved is None or resolved.profile.rfc != client_rfc:
             return self._close(
                 running,
-                (
-                    StageReport(
-                        stage=STAGE_ONBOARDING,
-                        message=f"no resolved contributor profile for {client_rfc.value}",
-                    ),
-                ),
+                (StageReport(stage=STAGE_ONBOARDING, message=PROFILE_MISSING_MESSAGE),),
                 failed_stage=STAGE_ONBOARDING,
             )
+        if csf is not None and resolved.csf_hash != sha256_hex(csf):
+            # A stored profile whose source is not the constancia on disk would authorise a
+            # contributor the installation can no longer prove it onboarded.
+            return self._close(
+                running,
+                (StageReport(stage=STAGE_ONBOARDING, message=CSF_PROFILE_MISMATCH_MESSAGE),),
+                failed_stage=STAGE_ONBOARDING,
+            )
+        # No report on success: this is a *gate*, not a §7 stage, and a stage list that names
+        # a step nothing was done in would be a report of work that did not happen.
 
         if package is not None and manifest is not None:
             ingestion = self._ingestion

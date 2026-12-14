@@ -34,7 +34,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
     build_screen_provider,
 )
 from support import launches
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 PERIOD = Period(2026, 11)
 
@@ -121,7 +121,10 @@ def test_a_workspace_left_through_an_exception_is_still_removed() -> None:
 
 
 def test_a_launch_that_owns_its_directory_removes_it_on_close(tmp_path: Path) -> None:
-    provider = build_screen_provider(data_root=build_installation(tmp_path))
+    provider = build_screen_provider(
+        data_root=build_installation(tmp_path), selected_client="AAA010101AAA"
+    )
+    seed_launch(provider)
 
     workspace = provider.workspace
     assert workspace is not None and workspace.owned is True
@@ -166,8 +169,11 @@ def test_close_never_deletes_a_package_an_operation_is_still_reading(tmp_path: P
     """The wait comes first: files a live run needs are not removed, even at shutdown."""
     blocked = _BlockedProcess()
     provider = build_screen_provider(
-        process=cast(Any, blocked), data_root=build_installation(tmp_path)
+        process=cast(Any, blocked),
+        data_root=build_installation(tmp_path),
+        selected_client="AAA010101AAA",
     )
+    seed_launch(provider)
     workspace = provider.workspace
     assert workspace is not None
     path = workspace.path

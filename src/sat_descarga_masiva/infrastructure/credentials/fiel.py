@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
@@ -51,11 +51,40 @@ def read_certificate(cer: bytes) -> CertificateFacts:
             problem=SetupProblem.CERTIFICATE_UNREADABLE,
             detail="se esperaba un certificado DER",
         ) from error
+    not_before, not_after = _validity_window(certificate)
     return CertificateFacts(
         rfc=_rfc_of(certificate),
-        not_valid_before=certificate.not_valid_before_utc,
-        not_valid_after=certificate.not_valid_after_utc,
+        not_valid_before=not_before,
+        not_valid_after=not_after,
     )
+
+
+def _validity_window(certificate: x509.Certificate) -> tuple[datetime, datetime]:
+    """The certificate's own window as **aware UTC**, on every supported cryptography.
+
+    ``not_valid_before_utc``/``not_valid_after_utc`` exist from cryptography 42 onwards; a
+    frozen build may carry an older wheel, where the same facts are exposed as *naive*
+    datetimes that cryptography documents as UTC. That is why the shipped application raised
+    ``AttributeError: … has no attribute 'not_valid_before_utc'`` and both Configuration
+    readiness and Download failed on a certificate they could read perfectly well.
+
+    The fallback **normalizes, never guesses**: a naive value is interpreted as UTC (the
+    library's own contract for the legacy properties) and anything already aware is
+    converted to UTC. No exception is suppressed and no window is widened — a certificate
+    that is expired stays expired on either API.
+    """
+    not_before = getattr(certificate, "not_valid_before_utc", None)
+    not_after = getattr(certificate, "not_valid_after_utc", None)
+    if isinstance(not_before, datetime) and isinstance(not_after, datetime):
+        return _in_utc(not_before), _in_utc(not_after)
+    return _in_utc(certificate.not_valid_before), _in_utc(certificate.not_valid_after)
+
+
+def _in_utc(value: datetime) -> datetime:
+    """One certificate timestamp as aware UTC — naive means UTC, per cryptography."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _rfc_of(certificate: x509.Certificate) -> Rfc:

@@ -348,6 +348,7 @@ def _wired(  # noqa: PLR0913 (each argument selects one boundary or input)
             application_version=application_version,
         ),
         policy_version=1,
+        progress=progress,
     )
 
 

@@ -14,6 +14,7 @@ The three external boundaries are the only doubles: the SAT gateway (``ScriptedS
 from __future__ import annotations
 
 import time
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,6 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     ScreenAction,
     ScreenName,
     ScreenProvider,
-    ScreenRequestError,
     VerificationLevel,
 )
 from sat_descarga_masiva.composition import demo_assets
@@ -34,8 +34,9 @@ from sat_descarga_masiva.composition.providers.desktop import (
     SettingsStore,
     build_screen_provider,
 )
+from sat_descarga_masiva.domain.enums.catalog import Direction
 from sat_descarga_masiva.domain.enums.request_state import RequestState
-from support.installation import build_installation
+from support.installation import build_installation, seed_profiles
 
 PERIOD = Period(2026, 11)
 
@@ -55,9 +56,11 @@ def _provider(**kwargs: object) -> DesktopScreenProvider:
     provider = build_screen_provider(
         workdir=_WORKDIR[0],
         data_root=root,
+        selected_client=demo_assets.DEMO_RFC,
         **kwargs,  # type: ignore[arg-type]
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_profiles(provider.profiles, root)
     return provider
 
 
@@ -92,28 +95,36 @@ def test_composition_builds_it_and_not_a_double() -> None:
 
 # --- [D] runs the real use case --------------------------------------------
 
+#: The pinned clock calls November 2026 "the current month", so this window is allowed.
+_NOVEMBER = (date(2026, 11, 1), date(2026, 11, 30))
+
 
 def test_a_download_runs_the_real_use_case_and_reports_its_packages() -> None:
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1", "P2")))
     provider = _provider(gateway=gateway)
 
-    started = provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    started = provider.perform(
+        ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1]
+    )
     assert started.accepted is True
     _settle(provider)
 
     report = provider.progress.report
     assert report is not None
     assert report.packages == 2, "the scripted gateway offered two packages"
-    # The boundary really saw the flow: auth, submit, poll, and one fetch per package.
-    assert gateway.authentications == 1
-    assert len(gateway.requests_seen) == 1
+    # The boundary really saw the flow, for *both* directions of the ledger.
+    assert gateway.authentications == 2
+    assert [query.direction for query in gateway.requests_seen] == [
+        Direction.EMITIDOS,
+        Direction.RECIBIDOS,
+    ]
     assert [package.value for package in gateway.downloaded] == ["P1", "P2"]
 
 
 def test_the_history_screen_shows_what_the_run_recorded() -> None:
     provider = _provider()
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
     report = provider.progress.report
@@ -125,32 +136,40 @@ def test_the_history_screen_shows_what_the_run_recorded() -> None:
 def test_a_run_with_no_documents_is_empty_not_a_failure() -> None:
     provider = _provider(gateway=ScriptedSatGateway((RequestState.COMPLETED, "5004", ())))
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
     report = provider.progress.report
     assert report is not None
     assert report.packages == 0
     assert report.detail == "not_found"
+    assert [unit.status for unit in report.units] == ["empty", "empty"]
 
 
 def test_a_terminal_sat_failure_is_reported_as_a_failure() -> None:
     provider = _provider(gateway=ScriptedSatGateway((RequestState.ACCEPTED, "5005", ())))
 
-    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, desde=_NOVEMBER[0], hasta=_NOVEMBER[1])
     _settle(provider)
 
     report = provider.progress.report
     assert report is not None
     assert report.packages == 0
     assert report.detail == "sat_request_failed"
+    assert report.units[0].status == "failed"
+    assert report.units[1].status == "not_attempted", "the run stopped at the first unit"
 
 
-def test_a_period_that_was_not_offered_is_refused_before_the_flow_runs() -> None:
+def test_a_future_month_is_refused_before_the_flow_runs() -> None:
     provider = _provider()
 
-    with pytest.raises(ScreenRequestError):
-        provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=Period(2024, 1))
+    refused = provider.perform(
+        ScreenName.DOWNLOAD, ScreenAction.RUN, desde=date(2027, 1, 1), hasta=date(2027, 1, 31)
+    )
+
+    assert refused.accepted is False
+    assert refused.detail == "future_period"
+    assert provider.progress.report is None
 
 
 # --- [V] and [C] ------------------------------------------------------------

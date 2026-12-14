@@ -38,7 +38,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 from sat_descarga_masiva.composition.seed_evidence import seed
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow
 from sat_descarga_masiva.domain.model.value_objects import Rfc
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 RFC = "AAA010101AAA"
 PERIOD = "2026-11"
@@ -66,6 +66,7 @@ def _provider(tmp_path: Path, *, settings: Path, picker: object | None = None):
         dialog=picker,  # type: ignore[arg-type]
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider
 
 
@@ -98,6 +99,12 @@ def test_one_taxpayer_from_a_chosen_folder_to_a_workbook(tmp_path: Path) -> None
         assert isinstance(provider.query(ScreenName.CONFIGURE), ConfigurationView)
         assert shown["carpeta_datos"] == "datos", "B5: the name, never the path"
 
+        # Choosing the folder does not choose the taxpayer: the person selects it explicitly.
+        assert shown["cliente"] == ""
+        provider.settings.save({"cliente": RFC})
+        assert provider.settings.values()["cliente"] == RFC
+        seed_launch(provider)  # [C] configured the selected taxpayer: [P] only reads the profile
+
         # 3. Evidence arrives through the approved CLI, not through a private shortcut.
         package = tmp_path / "evidencia.zip"
         package.write_bytes(EVIDENCE)
@@ -120,8 +127,9 @@ def test_one_taxpayer_from_a_chosen_folder_to_a_workbook(tmp_path: Path) -> None
         assert "AAA010101AAA_202611.xlsx" in report.outputs
 
         # 5. The facts are on disk where the root says they are.
-        assert (datos / "output" / "AAA010101AAA_202611.xlsx").is_file()
-        assert (datos / "sat-descarga.sqlite3").is_file()
+        assert (datos / "output" / "AAA010101AAA_202611.xlsx").is_file() and (
+            datos / "sat-descarga.sqlite3"
+        ).is_file()
         history = provider.query(ScreenName.HISTORY)
         assert isinstance(history, HistoryView)
         assert [record.run_id for record in history.records] == [f"process-{RFC}-2026-11"]

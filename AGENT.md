@@ -22,6 +22,7 @@ A **complete local accounting tool** for Mexico: per client, **download** their 
 7. **Don't simplify away the §8 corrections.**
 8. **Ask the human on fiscal/legal/ambiguous calls** (see Prime directive).
 9. **The human owns this document.** The agent **proposes** AGENT.md changes in its report (a clearly-marked proposal block, normative wording allowed *there*) and **never edits AGENT.md itself** unless the human's *current* message explicitly says to. "Drift patch / update the spec" in a plan means *propose for approval*, not self-apply. The reverted/declined wording goes only in the report — never relocated into another doc, comment, or module docstring. (This restricts the **agent**; the human may direct spec edits normally.)
+10. never co-author commits
 
 ## 3. Stack
 Python 3.11+, `uv` (commit `uv.lock`). Runtime: `satcfdi` (**pinned**, e.g. `satcfdi~=X.Y`), `cryptography`, `lxml`, `requests`, `pydantic`, `openpyxl`, `rich`, `pyyaml`, `keyring`. Dev: `pytest`, `pytest-cov`, `hypothesis`, `freezegun`, `responses`, `ruff`, `mypy`, `pre-commit`. CI installs the **locked** version; an agent must not casually upgrade `satcfdi` while working on accounting.

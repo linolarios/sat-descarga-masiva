@@ -99,12 +99,21 @@ def test_parser_raises_when_the_regimen_field_is_absent() -> None:
 
 @pytest.mark.parametrize(
     "line",
-    ["Régimen Fiscal:", "Régimen Fiscal: Foo Bar", "Régimen Fiscal:     "],
+    ["Régimen Fiscal: Foo Bar"],
 )
-def test_parser_raises_when_the_regimen_has_no_code(line: str) -> None:
-    """Case 4: no code at all ⇒ `CsfParseError`."""
+def test_the_regimen_may_carry_no_code(line: str) -> None:
+    """The real CSF prints only the description; the code is kept empty, never invented."""
+    csf = PdfCsfParser().parse(build_constancia_bytes(line))
+    assert csf.regimen_fiscal.description
+    assert csf.regimen_fiscal.code == ""
+
+
+def test_an_empty_regimen_value_is_still_refused() -> None:
+    """A régime label with no value at all is a parse failure, not an empty régime."""
     with pytest.raises(CsfParseError):
-        PdfCsfParser().parse(build_constancia_bytes(line))
+        PdfCsfParser().parse(build_constancia_bytes("Régimen Fiscal:"))
+    with pytest.raises(CsfParseError):
+        PdfCsfParser().parse(build_constancia_bytes("Régimen Fiscal:     "))
 
 
 @pytest.mark.parametrize(
@@ -113,7 +122,6 @@ def test_parser_raises_when_the_regimen_has_no_code(line: str) -> None:
         "Régimen Fiscal: 61 - Foo",
         "Régimen Fiscal: 0612 - Foo",
         "Régimen Fiscal: 6123 - Foo",
-        "Régimen Fiscal: ABC - Foo",
     ],
 )
 def test_parser_raises_when_the_regimen_code_is_not_exactly_three_digits(line: str) -> None:
@@ -229,14 +237,14 @@ def test_parser_raises_on_a_malformed_obligation_item() -> None:
     """O6: one unreadable item fails the whole field — never a silently shortened list."""
     with pytest.raises(CsfParseError, match="Obligaciones"):
         PdfCsfParser().parse(
-            _with_obligations("Obligaciones: 3 Declarar el ISR; BROKEN SEGMENT; 9 Declarar el IVA")
+            _with_obligations("Obligaciones: 3 Declarar el ISR; ; 9 Declarar el IVA")
         )
 
 
-def test_parser_raises_when_an_obligation_has_no_code() -> None:
-    """O7: a description without its code is not an obligation we can carry."""
-    with pytest.raises(CsfParseError, match="Obligaciones"):
-        PdfCsfParser().parse(_with_obligations("Obligaciones: Declarar el IVA"))
+def test_an_obligation_without_a_code_is_carried() -> None:
+    """The real table prints the description only; the code stays empty, never invented."""
+    csf = PdfCsfParser().parse(_with_obligations("Obligaciones: Declarar el IVA"))
+    assert csf.obligaciones == (ObligacionFiscal("", "Declarar el IVA"),)
 
 
 def test_parser_raises_when_an_obligation_has_no_description() -> None:

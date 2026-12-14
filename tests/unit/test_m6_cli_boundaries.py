@@ -74,6 +74,7 @@ _PRESENTATION_CLI = (
 _CANONICAL_PREFIXES = (
     f"{_PACKAGE}.domain",
     f"{_PACKAGE}.application.ports",
+    f"{_PACKAGE}.application.policies",
     f"{_PACKAGE}.application.setup",
     f"{_PACKAGE}.cli",
     f"{_PACKAGE}.version",

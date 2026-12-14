@@ -46,16 +46,19 @@ from sat_descarga_masiva.composition.providers.desktop import (
 from sat_descarga_masiva.composition.seed_evidence import seed
 from sat_descarga_masiva.contabilidad.journal import PostingState
 from sat_descarga_masiva.domain.model.value_objects import Rfc, Uuid
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 PERIOD = Period(2026, 11)
 
 
 def _provider(workdir: Path) -> DesktopScreenProvider:
     provider = build_screen_provider(
-        workdir=workdir, data_root=build_installation(workdir.parent / "datos")
+        workdir=workdir,
+        data_root=build_installation(workdir.parent / "datos"),
+        selected_client="AAA010101AAA",
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider
 
 
@@ -87,8 +90,8 @@ def test_the_demo_process_screen_runs_and_reports_the_golden_counts(tmp_path: Pa
     counts = {stage.stage: dict(stage.counts) for stage in report.stages}
     # Since M4/M5 the run also produces the period's two reports, and they are stages like any
     # other: the screen reads their counters from the run it persisted.
-    assert list(counts) == ["onboarding", "fiscal", "accounting", "export", "diot"]
-    assert counts["onboarding"] == {}
+    # No `onboarding` stage: Process only reads the profile `[C]` created.
+    assert list(counts) == ["fiscal", "accounting", "export", "diot"]
     # The run read evidence the download had already retained, so it ingested no package.
     assert counts["fiscal"]["parsed"] == 1
     assert counts["fiscal"] == {
@@ -212,8 +215,11 @@ def test_a_package_with_one_refused_document_completes_and_reports_the_refusal(
     _seed(root, tmp_path, "cfdi_tfd_4_0.xml", fecha="2026-11-06T10:00:00", uuid=SECOND)
     _seed(root, tmp_path, "cfdi_ingreso_3_3.xml", fecha="2026-11-07T10:00:00", uuid=None)
 
-    provider = build_screen_provider(workdir=tmp_path / "work" / "source", data_root=root)
+    provider = build_screen_provider(
+        workdir=tmp_path / "work" / "source", data_root=root, selected_client="AAA010101AAA"
+    )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     try:
         started = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
         assert started.accepted is True

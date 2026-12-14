@@ -56,6 +56,10 @@
     };
   </script>
   <script src="../../src/sat_descarga_masiva/desktop/_assets/bridge.js"></script>
+  <!-- The shipped status line too: `screens.js` paints the header through `SatRender`, and the
+       two checks that matter most here (the header agrees with the panel, and the loading
+       sentence never outlives its request) can only be read from the real one. -->
+  <script src="../../src/sat_descarga_masiva/desktop/_assets/render.js"></script>
   <script src="../../src/sat_descarga_masiva/desktop/_assets/screens.js"></script>
   <script src="spec.js"></script>
 

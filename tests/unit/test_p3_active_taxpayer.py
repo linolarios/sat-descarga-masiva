@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import shutil
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -50,7 +50,7 @@ from sat_descarga_masiva.infrastructure.persistence.memory import (
     InMemoryContributorProfileRepository,
 )
 from sat_descarga_masiva.infrastructure.runtime import SystemClock
-from support.installation import build_installation
+from support.installation import build_installation, seed_profiles
 
 #: The taxpayer the committed demo package belongs to (``DemoAssets.client_rfc``).
 CLIENT_A = "AAA010101AAA"
@@ -62,6 +62,8 @@ NEITHER = "CCC010101CCC"
 CLIENT_C = "DDD010101DDD"
 
 PERIOD = Period(2026, 11)
+#: The allowed one-month window against the provider's fixed clock.
+NOVEMBER = (date(2026, 11, 1), date(2026, 11, 30))
 STAMP = datetime(2026, 11, 28, 10, 24)
 FORM = {"carpeta_descargas": "descargas"}
 
@@ -100,6 +102,8 @@ def _launch(
         credentials=credentials,
     )
     assert isinstance(provider, DesktopScreenProvider)
+    if data_root is not None:
+        seed_profiles(provider.profiles, data_root)
     return provider
 
 
@@ -113,7 +117,9 @@ def _settle(provider: DesktopScreenProvider, *, limit: float = 10.0) -> None:
 
 
 def _download(provider: DesktopScreenProvider) -> None:
-    started = provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    started = provider.perform(
+        ScreenName.DOWNLOAD, ScreenAction.RUN, desde=NOVEMBER[0], hasta=NOVEMBER[1]
+    )
     assert started.accepted is True
     _settle(provider)
 
@@ -200,17 +206,36 @@ def test_verify_reports_on_the_active_taxpayer_and_never_on_the_demo(tmp_path: P
         provider.close()
 
 
-def test_the_only_client_is_selected_without_any_save(tmp_path: Path) -> None:
+def test_the_only_client_is_offered_but_never_selected_on_its_own(tmp_path: Path) -> None:
+    """A folder that exists is not a choice: nobody acts until a person selects the client."""
+    root = _installation(tmp_path, CLIENT_A)
+    provider = _launch(tmp_path, root)
+    try:
+        assert provider.settings.values()["cliente"] == ""
+        assert provider.query(ScreenName.DOWNLOAD).available is False
+        assert provider.query(ScreenName.DOWNLOAD).detail == "no_taxpayer"
+        assert provider.query(ScreenName.PROCESS).available is False
+        assert provider.query(ScreenName.PROCESS).detail == "no_taxpayer"
+    finally:
+        provider.close()
+
+
+def test_the_only_client_acts_once_it_is_selected(tmp_path: Path) -> None:
     root = _installation(tmp_path, CLIENT_A)
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
     provider = _launch(tmp_path, root, gateway=gateway)
     try:
+        _select(provider, CLIENT_A)
+
         assert provider.query(ScreenName.DOWNLOAD).available is True
         assert provider.query(ScreenName.PROCESS).available is True
 
         _download(provider)
 
-        assert [query.rfc_solicitante.value for query in gateway.requests_seen] == [CLIENT_A]
+        assert [query.rfc_solicitante.value for query in gateway.requests_seen] == [
+            CLIENT_A,
+            CLIENT_A,
+        ], "both directions of the ledger name the only client"
     finally:
         provider.close()
 
@@ -243,15 +268,21 @@ def test_verification_says_the_configuration_is_incomplete_while_it_is_ambiguous
         provider.close()
 
 
-def test_verification_is_ready_for_the_only_client_without_any_save(tmp_path: Path) -> None:
-    """One folder and nothing saved is a configuration that works, and ``[V]`` says so."""
+def test_verification_is_not_ready_for_the_only_client_until_it_is_selected(
+    tmp_path: Path,
+) -> None:
+    """One folder and nothing saved is no choice, and ``[V]`` says so until one is made."""
     root = _installation(tmp_path, CLIENT_A)
     provider = _launch(tmp_path, root)
     try:
         assert provider.settings.values()["cliente"] == ""
 
         checks = {check.check: check.ok for check in provider.query(ScreenName.VERIFY).checks}
+        assert checks["settings"] is False
 
+        _select(provider, CLIENT_A)
+
+        checks = {check.check: check.ok for check in provider.query(ScreenName.VERIFY).checks}
         assert checks["settings"] is True
     finally:
         provider.close()
@@ -273,8 +304,10 @@ def test_a_download_names_the_selected_taxpayer_and_a_switch_changes_it(tmp_path
 
         assert [query.rfc_solicitante.value for query in gateway.requests_seen] == [
             CLIENT_A,
+            CLIENT_A,
             CLIENT_B,
-        ]
+            CLIENT_B,
+        ], "each download asks for both directions, and names the selected client"
     finally:
         provider.close()
 
@@ -325,11 +358,16 @@ def test_a_session_launch_offers_no_choice_and_keeps_its_client(tmp_path: Path) 
         fields = {field.field: field for field in provider.query(ScreenName.CONFIGURE).fields}
         assert fields["cliente"].options == ()
         process = provider.query(ScreenName.PROCESS)
-        assert (process.available, process.detail) == (False, "csf_unavailable")
+        # Nothing has been configured for the session client, so the first unsatisfied
+        # prerequisite is the profile — `[C]` creates it, and Process only reports it.
+        assert (process.available, process.detail) == (False, "profile_missing")
 
         _download(provider)
 
-        assert [query.rfc_solicitante.value for query in gateway.requests_seen] == [DEMO_RFC]
+        assert [query.rfc_solicitante.value for query in gateway.requests_seen] == [
+            DEMO_RFC,
+            DEMO_RFC,
+        ], "both directions name the session client"
     finally:
         provider.close()
 
@@ -486,7 +524,9 @@ def test_without_a_taxpayer_nothing_is_sent_and_nothing_is_written(tmp_path: Pat
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
     provider = _launch(tmp_path, root, gateway=gateway)
     try:
-        download = provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+        download = provider.perform(
+            ScreenName.DOWNLOAD, ScreenAction.RUN, desde=NOVEMBER[0], hasta=NOVEMBER[1]
+        )
         process = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
 
         assert (download.accepted, download.detail) == (False, "ambiguous_taxpayer")
@@ -555,14 +595,21 @@ def test_the_header_and_the_screens_name_the_same_taxpayer(tmp_path: Path) -> No
         provider.close()
 
 
-def test_a_lone_remaining_client_is_the_one_selected(tmp_path: Path) -> None:
-    """The auto-selection rule, stated where it matters: one client left is *the* client."""
+def test_a_lone_remaining_client_is_offered_and_never_inherits_the_selection(
+    tmp_path: Path,
+) -> None:
+    """The selected client left: the one that remains is offered, not silently selected."""
     root = _installation(tmp_path, CLIENT_A, CLIENT_B)
     provider = _launch(tmp_path, root)
     try:
         _select(provider, CLIENT_A)
 
         shutil.rmtree(root / CLIENT_A)
+
+        assert provider.query(ScreenName.DOWNLOAD).available is False
+        assert provider.query(ScreenName.PROCESS).available is False
+
+        _select(provider, CLIENT_B)
 
         assert provider.query(ScreenName.DOWNLOAD).available is True
         assert provider.query(ScreenName.PROCESS).available is True, (

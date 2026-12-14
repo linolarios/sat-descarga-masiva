@@ -203,7 +203,7 @@ def test_a_stored_profile_names_the_taxpayer_and_its_rfc(tmp_path: Path) -> None
     profiles = InMemoryContributorProfileRepository()
     profiles.save(_record())
 
-    state = _provider(tmp_path, profiles=profiles).app_state()
+    state = _provider(tmp_path, profiles=profiles, selected=RFC).app_state()
 
     assert state.client is not None
     assert state.client.name == "ESCUELA KEMPER URGATE"
@@ -215,7 +215,7 @@ def test_without_a_profile_the_rfc_is_known_and_the_name_is_not_invented(tmp_pat
     """A certificate names an RFC, not a razón social: the header shows what it has."""
     _installation(tmp_path, cer=_certificate())
 
-    state = _provider(tmp_path).app_state()
+    state = _provider(tmp_path, selected=RFC).app_state()
 
     assert state.client is not None
     assert state.client.name == ""
@@ -227,7 +227,7 @@ def test_the_identity_is_read_from_the_folder_the_application_would_use(tmp_path
     """The header and the download path must agree on who the client is."""
     _installation(tmp_path, cer=_certificate())
 
-    state = _provider(tmp_path).app_state()
+    state = _provider(tmp_path, selected=RFC).app_state()
 
     assert state.client is not None
     assert state.client.rfc == (tmp_path / RFC).name
@@ -256,7 +256,7 @@ def test_a_certificate_in_force_is_configured_and_publishes_its_expiry(tmp_path:
     """In force is the strongest thing a file can say — and it says when it lapses."""
     _installation(tmp_path, cer=_certificate(not_after=NOW + dt.timedelta(days=30)))
 
-    credentials = _provider(tmp_path).app_state().credentials
+    credentials = _provider(tmp_path, selected=RFC).app_state().credentials
 
     assert credentials.state is CredentialState.CONFIGURED
     assert credentials.expires_on == (NOW + dt.timedelta(days=30)).date().isoformat()
@@ -265,13 +265,15 @@ def test_a_certificate_in_force_is_configured_and_publishes_its_expiry(tmp_path:
 def test_an_expired_certificate_is_expired_not_configured(tmp_path: Path) -> None:
     _installation(tmp_path, cer=_certificate(not_after=NOW - dt.timedelta(days=1)))
 
-    assert _provider(tmp_path).app_state().credentials.state is CredentialState.CERTIFICATE_EXPIRED
+    provider = _provider(tmp_path, selected=RFC)
+
+    assert provider.app_state().credentials.state is CredentialState.CERTIFICATE_EXPIRED
 
 
 def test_a_certificate_that_is_not_yet_in_force_is_its_own_state(tmp_path: Path) -> None:
     _installation(tmp_path, cer=_certificate(not_before=NOW + dt.timedelta(days=1)))
 
-    state = _provider(tmp_path).app_state().credentials.state
+    state = _provider(tmp_path, selected=RFC).app_state().credentials.state
 
     assert state is CredentialState.CERTIFICATE_NOT_YET_VALID
 
@@ -280,14 +282,16 @@ def test_a_certificate_from_another_taxpayer_is_a_mismatch(tmp_path: Path) -> No
     """§7's identity check: the folder is named by the RFC the certificate must match."""
     _installation(tmp_path, rfc=RFC, cer=_certificate(rfc=OTHER_RFC))
 
-    assert _provider(tmp_path).app_state().credentials.state is CredentialState.CERTIFICATE_MISMATCH
+    provider = _provider(tmp_path, selected=RFC)
+
+    assert provider.app_state().credentials.state is CredentialState.CERTIFICATE_MISMATCH
 
 
 def test_bytes_that_are_not_a_certificate_are_unavailable_not_missing(tmp_path: Path) -> None:
     """Present but useless is a different fix from absent (§7)."""
     _installation(tmp_path, cer=b"not a DER certificate")
 
-    state = _provider(tmp_path).app_state().credentials.state
+    state = _provider(tmp_path, selected=RFC).app_state().credentials.state
 
     assert state is CredentialState.CERTIFICATE_UNAVAILABLE
 
@@ -310,9 +314,10 @@ def test_an_unreadable_certificate_is_an_access_error(
             raise PermissionError(13, "Permission denied", str(self))
         return real(self)
 
+    provider = _provider(tmp_path, selected=RFC)
     monkeypatch.setattr(Path, "read_bytes", refuse)
 
-    assert _provider(tmp_path).app_state().credentials.state is CredentialState.ACCESS_ERROR
+    assert provider.app_state().credentials.state is CredentialState.ACCESS_ERROR
 
 
 def test_a_probe_that_cannot_answer_says_unknown(
@@ -325,7 +330,8 @@ def test_a_probe_that_cannot_answer_says_unknown(
         _raise_ambiguous,
     )
 
-    assert _provider(tmp_path).app_state().credentials.state is CredentialState.UNKNOWN
+    state = _provider(tmp_path, selected=RFC).app_state().credentials.state
+    assert state is CredentialState.UNKNOWN
 
 
 #: A §7 refusal the probe has no state for — "we could not decide" (§7).
@@ -342,7 +348,7 @@ def test_a_valid_certificate_is_not_an_authenticated_session(tmp_path: Path) -> 
     """The single claim this header must never make: files in place are not a session."""
     _installation(tmp_path, cer=_certificate())
 
-    credentials = _provider(tmp_path).app_state().credentials
+    credentials = _provider(tmp_path, selected=RFC).app_state().credentials
 
     assert credentials.state is CredentialState.CONFIGURED
     assert credentials.authentication is SatAuthentication.NOT_ATTEMPTED
@@ -353,7 +359,8 @@ def test_a_real_authentication_that_succeeded_is_reported_as_ready(tmp_path: Pat
     """``READY`` exists, and only the SAT boundary can produce it."""
     _installation(tmp_path, cer=_certificate())
 
-    credentials = _provider(tmp_path, authentication=_Authenticated()).app_state().credentials
+    provider = _provider(tmp_path, selected=RFC, authentication=_Authenticated())
+    credentials = provider.app_state().credentials
 
     assert credentials.authentication is SatAuthentication.VERIFIED
     assert credentials.readiness is CredentialReadiness.READY
@@ -363,7 +370,7 @@ def test_a_rejected_authentication_is_never_ready(tmp_path: Path) -> None:
     _installation(tmp_path, cer=_certificate())
     rejected = _Authenticated(SatAuthentication.FAILED)
 
-    credentials = _provider(tmp_path, authentication=rejected).app_state().credentials
+    credentials = _provider(tmp_path, selected=RFC, authentication=rejected).app_state().credentials
 
     assert credentials.authentication is SatAuthentication.FAILED
     assert credentials.readiness is not CredentialReadiness.READY
@@ -380,7 +387,7 @@ def test_a_failing_read_is_an_explicit_unavailable_state(tmp_path: Path) -> None
         def latest(self, client_rfc: Rfc) -> ContributorProfileRecord | None:
             raise RuntimeError("the store is gone")
 
-    state = _provider(tmp_path, profiles=_Broken()).app_state()
+    state = _provider(tmp_path, profiles=_Broken(), selected=RFC).app_state()
 
     assert state.ready is False
     assert state.detail == STATE_UNAVAILABLE

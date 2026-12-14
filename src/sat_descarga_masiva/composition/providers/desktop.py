@@ -42,11 +42,21 @@ What is a double, and only at a true external boundary:
 
 Nothing here fakes a *use case*, a repository, or a result: a screen that showed an outcome
 this module invented would be the one thing this milestone forbids.
+
+Two capabilities this surface **does not claim**, stated so nobody infers them from a
+progress bar:
+
+- **No user cancellation.** A download run walks every selected month/direction to its
+  terminal answer; the operation channel is read-only and offers no way to stop it.
+- **No interrupted-run resumption.** The request repository is in memory for the length
+  of the process. A window closed mid-run keeps its retained §6 evidence on disk, but it
+  does not resume the request that was in flight when it closed, and there is no durable
+  request store to resume *from*.
 """
 
 from __future__ import annotations
 
-import calendar
+import contextlib
 import logging
 import os
 import shutil
@@ -56,12 +66,14 @@ import threading
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Final, Protocol
 
 from sat_descarga_masiva.application.policies.backoff import ExponentialBackoff, PollingPolicy
+from sat_descarga_masiva.application.policies.download import query_for_month
 from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
+from sat_descarga_masiva.application.policies.periods import Month, WindowError, download_window
 from sat_descarga_masiva.application.ports.accounting import AccountMapping, MappingProvider
 from sat_descarga_masiva.application.ports.desktop_dialogs import (
     DirectoryChoice,
@@ -72,9 +84,11 @@ from sat_descarga_masiva.application.ports.desktop_dialogs import (
     NoFileChooser,
 )
 from sat_descarga_masiva.application.ports.desktop_progress import (
+    DownloadUnitOutcome,
     OperationReport,
     ProgressSnapshot,
     StageCount,
+    UnitStatus,
 )
 from sat_descarga_masiva.application.ports.desktop_screens import (
     ConfigurationField,
@@ -87,6 +101,7 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
     OperationStatus,
     Period,
     ProcessView,
+    ReadinessItem,
     ScreenAction,
     ScreenName,
     ScreenOutcome,
@@ -152,35 +167,34 @@ from sat_descarga_masiva.contabilidad.validator import PostingEligibilityValidat
 from sat_descarga_masiva.diot.obligation import DiotObligation, diot_obligation
 from sat_descarga_masiva.diot.profiles.diot_2025 import DIOT_2025
 from sat_descarga_masiva.diot.projection import diot_file_name
-from sat_descarga_masiva.domain.enums.catalog import (
-    Direction,
-    DocumentStatus,
-    RequestType,
-    ServiceType,
-)
+from sat_descarga_masiva.domain.enums.catalog import Direction
 from sat_descarga_masiva.domain.enums.request_state import RequestState
-from sat_descarga_masiva.domain.enums.sat_status import SatStatusCode
+from sat_descarga_masiva.domain.enums.sat_status import ErrorClassification, SatStatusCode
 from sat_descarga_masiva.domain.errors import (
     AuthenticationError,
+    CsfParseError,
+    ExtractionError,
+    SatClientError,
     SatRequestFailedError,
     SatTimeoutError,
+    SourceIntegrityError,
     UnexpectedSatResponseError,
 )
+from sat_descarga_masiva.domain.model.contributor import ObligacionFiscal
 from sat_descarga_masiva.domain.model.credentials import SigningIdentity
 from sat_descarga_masiva.domain.model.ledger import JobStatus
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, process_run_id
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
-    DownloadOutcome,
     Package,
     SubmitResult,
     VerificationResult,
 )
 from sat_descarga_masiva.domain.model.source import ExtractedXml, sha256_hex
 from sat_descarga_masiva.domain.model.token import AccessToken
-from sat_descarga_masiva.domain.model.value_objects import DateRange, PackageId, RequestId, Rfc
+from sat_descarga_masiva.domain.model.value_objects import PackageId, RequestId, Rfc
 from sat_descarga_masiva.export.workbook import workbook_file_name
-from sat_descarga_masiva.facade.client import SatDownloadClient, VersionInfo
+from sat_descarga_masiva.facade.client import IngestRun, SatDownloadClient, VersionInfo
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
 from sat_descarga_masiva.fiscal.projection import project_document
 from sat_descarga_masiva.infrastructure.client_layout import (
@@ -189,6 +203,7 @@ from sat_descarga_masiva.infrastructure.client_layout import (
     known_clients,
     resolve_fiel_pair,
 )
+from sat_descarga_masiva.infrastructure.credentials.fiel import read_certificate
 from sat_descarga_masiva.infrastructure.credentials.installation import (
     FilesystemCredentialStore,
     validate_pair,
@@ -272,6 +287,10 @@ DEMO_RFC: Final[str] = "AAA010101AAA"
 #: ``_process_periods``), and only ``build_screen_provider(demo=True)`` passes this tuple.
 DEMO_PERIODS: Final[tuple[Period, ...]] = (Period(2026, 11), Period(2026, 10), Period(2026, 9))
 
+#: Both sides of the ledger, in the CLI's fixed order so a rerun issues the same queries
+#: and a report's units read the same way every time.
+_DIRECTIONS: Final[tuple[Direction, ...]] = (Direction.EMITIDOS, Direction.RECIBIDOS)
+
 #: "Resolve the demo's assets" — distinct from ``None``, which a caller passes to mean
 #: "this installation has none" (the honest answer ``[P]`` and ``[V]`` must be able to give).
 _RESOLVE_ASSETS: Final[object] = object()
@@ -281,6 +300,29 @@ _RESOLVE_ASSETS: Final[object] = object()
 #: setting (and a settings save from installing a FIEL).
 CONFIGURATION_GROUP: Final[str] = "configuracion"
 CREDENTIALS_GROUP: Final[str] = "credenciales"
+#: The constancia and the chart are two *content* artifacts a person imports, not settings
+#: and not credentials. One group, because they answer one question: who is this taxpayer
+#: and which accounts do their books use. `[C]` draws them after the FIEL, in that order.
+TAXPAYER_GROUP: Final[str] = "contribuyente"
+
+CSF_FIELD: Final[str] = "csf_archivo"
+CSF_STATE_FIELD: Final[str] = "csf_estado"
+#: The `PICK` kind that names the constancia: the one pick that *validates* (§1).
+CSF_KIND: Final[str] = "csf"
+
+RAZON_FIELD: Final[str] = "contribuyente_razon_social"
+PERSONA_FIELD: Final[str] = "contribuyente_persona_tipo"
+OBLIGACIONES_FIELD: Final[str] = "contribuyente_obligaciones"
+
+#: The five prerequisites `[C]` answers, in the order a person satisfies them. Codes only:
+#: the sentences and the ✓/✗ glyphs belong to the page (§4 #6).
+READINESS_ITEMS: Final[tuple[str, ...]] = (
+    "contribuyente",
+    "fiel",
+    "csf",
+    "regimen",
+    "catalogo",
+)
 
 CREDENTIAL_RFC_FIELD: Final[str] = "credencial_rfc"
 CREDENTIAL_CERTIFICATE_FIELD: Final[str] = "credencial_cer"
@@ -308,9 +350,14 @@ class _PairNames:
     private_key: str = ""
 
 
-#: The two files a person picks, by the name the page sends back, and the extension each dialog
-#: filters on. Small on purpose: anything not here is not a credential file.
-_CREDENTIAL_KINDS: Final[Mapping[str, str]] = {"certificate": ".cer", "private_key": ".key"}
+#: The files a person picks, by the name the page sends back, and the extension each dialog
+#: filters on. Small on purpose: anything not here is not a file this screen imports. ``csf``
+#: is the constancia that *creates* the taxpayer profile (§2) — picked, then imported.
+_CREDENTIAL_KINDS: Final[Mapping[str, str]] = {
+    "certificate": ".cer",
+    "private_key": ".key",
+    "csf": ".pdf",
+}
 
 #: Which form field each pick fills, so a missing pick is reported on the row that is empty.
 _CREDENTIAL_FIELDS_BY_KIND: Final[tuple[tuple[str, str], ...]] = (
@@ -622,12 +669,17 @@ class OperationState:
         self._total: int | None = None
         self._sequence = 0
         self._report: OperationReport | None = None
+        self._period: str | None = None
+        self._direction: str | None = None
+        self._phase: str | None = None
 
     # --- ProgressReporter (called by the real use case) ----------------------
 
     def waiting(self, activity: Activity) -> None:
         with self._lock:
             self._activity = activity.value
+            # The phase *is* the use case's own activity: a real event, not a timer.
+            self._phase = activity.value
             self._completed = self._total = None
             self._sequence += 1
 
@@ -636,6 +688,21 @@ class OperationState:
             self._activity = None
             self._completed = progress.completed
             self._total = progress.total
+            self._sequence += 1
+
+    def begin_unit(self, period: str, direction: str) -> None:
+        """Mark which month/direction the loop is about to execute.
+
+        Called by the desktop *orchestration* between units, not by the use case: the
+        month and direction are the loop's facts. It resets the phase so the next
+        ``waiting``/``units_completed`` starts the unit cleanly.
+        """
+        with self._lock:
+            self._period = period
+            self._direction = direction
+            self._activity = None
+            self._phase = None
+            self._completed = self._total = None
             self._sequence += 1
 
     # --- ProgressChannel (read by the surface) ------------------------------
@@ -649,6 +716,9 @@ class OperationState:
                 completed=self._completed,
                 total=self._total,
                 sequence=self._sequence,
+                period=self._period,
+                direction=self._direction,
+                phase=self._phase,
             )
 
     @property
@@ -672,6 +742,7 @@ class OperationState:
             self._running = True
             self._activity = None
             self._completed = self._total = None
+            self._period = self._direction = self._phase = None
             self._report = None
             self._sequence += 1
             return True
@@ -681,6 +752,7 @@ class OperationState:
             self._running = False
             self._activity = None
             self._completed = self._total = None
+            self._period = self._direction = self._phase = None
             self._report = report
             self._sequence += 1
 
@@ -818,13 +890,13 @@ class SettingsStore:
         """Is there a taxpayer this installation can act for, and a download folder to use?
 
         The readiness check, not a copy check: ``[V]`` asking "is every box non-empty" would
-        call a fresh installation incomplete when it holds exactly one client — the app works
-        for that client without anybody saving a selection — and would call an installation
-        with *two* clients complete while every screen refuses with ``ambiguous_taxpayer``.
+        call an installation with a saved name that is no longer a folder complete while every
+        screen refuses with ``no_taxpayer``.
 
         So ``cliente`` is resolved the way the rest of the launch resolves it
-        (``client_layout.choose_client``): the saved name when it is a folder, the only folder
-        when there is one, nobody otherwise. A store with **no folder source at all** has
+        (``client_layout.choose_client``): the saved name when it is a folder, nobody
+        otherwise. A lone folder is offered, never chosen: the person selects it. A store with
+        **no folder source at all** has
         nothing to judge a value against, so it answers for what it holds — the same rule
         ``_client_refusals`` applies.
         """
@@ -888,7 +960,11 @@ class SettingsStore:
         """One value as the page may see it: a folder named, everything else verbatim."""
         if name == self.ROOT_FIELD:
             return Path(value).name if value.strip() else ""
-        if name == self.CLIENT_FIELD and choices and value not in choices:
+        if (
+            name == self.CLIENT_FIELD
+            and (choices or self._clients is not None)
+            and (value not in choices)
+        ):
             return ""
         return value
 
@@ -1018,7 +1094,9 @@ class SettingsStore:
                 return [FieldError(field=self.CLIENT_FIELD, reason="too_long")]
             return []
         if not value:
-            return [FieldError(field=self.CLIENT_FIELD, reason="required")]
+            # The neutral `SELECCIONAR CARPETA` entry: nobody is selected, which is a state a
+            # person must be able to return to — it clears the taxpayer, it is not an error.
+            return []
         if len(value) > self.MAX_LENGTH:
             return [FieldError(field=self.CLIENT_FIELD, reason="too_long")]
         if value not in known:
@@ -1126,14 +1204,98 @@ MAPPINGS_DIR_NAME: Final[str] = "mappings"
 UNKNOWN_VERSION: Final[str] = "desconocida"
 
 
-def csf_path(context: TaxpayerContext) -> Path:
-    """The taxpayer's constancia: the one file §7a's onboarding reads.
+#: The constancia's names, in the order a lookup prefers them: the canonical one this
+#: application writes, then the name the SAT portal itself uses (``carta_situacion_fiscal``).
+#: Real installations hold one or the other, and requiring a rename would be the application
+#: refusing to read a document it can already parse.
+CSF_FILE_NAMES: Final[tuple[str, ...]] = (
+    "constancia_situacion_fiscal.pdf",
+    "carta_situacion_fiscal.pdf",
+)
 
-    Under its own ``identidad/`` folder, named exactly as ``client_layout`` documents, so a
-    run for A can only ever read A's constancia — the profile it produces is what authorises
-    the run, and reading somebody else's would authorise the wrong contributor.
+#: What a PDF's *name* must contain to be taken for a constancia when it matches neither
+#: canonical name (``CSF_ACME.pdf``, ``Constancia 2026.pdf``). Name-based, never content-based:
+#: guessing by content would mean parsing every PDF in the folder on each screen read.
+_CSF_HINTS: Final[tuple[str, ...]] = ("situacion_fiscal", "situación_fiscal", "constancia", "carta")
+
+
+def csf_path(context: TaxpayerContext) -> Path:
+    """The taxpayer's constancia: the file that is **already there**, or the canonical name.
+
+    §7a's onboarding reads one document per taxpayer, and this is the one place that decides
+    which file that is. It used to return a hardcoded name, so an installation holding
+    ``identidad/carta_situacion_fiscal.pdf`` — the name the SAT portal gives the download —
+    was reported as having no constancia at all, and the accountant was told to load a file
+    that was already in place.
+
+    Discovery is by *name*, in a fixed order (see :data:`CSF_FILE_NAMES`), then by a hint in
+    the name, and only inside the client's own ``identidad/`` folder: a constancia for A can
+    never be read for B. When nothing matches, the canonical path is returned — so an import
+    creates the file this application documents, and ``[P]``'s "missing" answer stays true.
     """
-    return context.paths.identity / "constancia_situacion_fiscal.pdf"
+    identity = context.paths.identity
+    for name in CSF_FILE_NAMES:
+        candidate = identity / name
+        if candidate.is_file():
+            return candidate
+    try:
+        found = sorted(
+            path
+            for path in identity.glob("*.pdf")
+            if path.is_file() and any(hint in path.name.casefold() for hint in _CSF_HINTS)
+        )
+    except OSError:
+        found = []
+    return found[0] if found else identity / CSF_FILE_NAMES[0]
+
+
+def _write_atomic(target: Path, content: bytes) -> None:
+    """Write ``content`` to ``target`` so a torn write cannot leave half a constancia.
+
+    `[C]` writes the validated PDF to the fixed name ``[P]`` reads. A plain write that died
+    midway would leave a file whose hash is not the one the profile recorded — readiness
+    would say so, but the person would see a "valid" PDF turn into a mismatch. Same
+    directory, ``os.replace``: the reader sees the old file or the whole new one.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        dir=target.parent, prefix=".csf-", suffix=".tmp", delete=False
+    ) as handle:
+        temporary = Path(handle.name)
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)
+
+
+def _obligations_text(obligations: tuple[ObligacionFiscal, ...]) -> str:
+    """The constancia's obligations as one reported line: ``code description · code …``.
+
+    Carried verbatim (§7a: the domain does not interpret them); a constancia with none is
+    the empty string, which the page draws as the em dash rather than as "none".
+    """
+    return " · ".join(
+        f"{obligation.code} {obligation.description}".strip() for obligation in obligations
+    )
+
+
+def _present_names(root: Path, client: str) -> _PairNames:
+    """The FIEL files actually in ``identidad/``, by **name**, even when the pair is partial.
+
+    ``resolve_fiel_pair`` refuses a half pair on purpose (a run must not proceed on one), but
+    Configuration has to *show* it: "certificate present, key missing" is the sentence that
+    tells a person what to copy. Names only — a path never reaches the page (B5).
+    """
+    try:
+        identity = client_paths(root, client).identity
+        certificates = sorted(path.name for path in identity.glob("*.cer") if path.is_file())
+        keys = sorted(path.name for path in identity.glob("*.key") if path.is_file())
+    except OSError:
+        return _PairNames()
+    return _PairNames(
+        certificate=certificates[0] if certificates else "",
+        private_key=keys[0] if keys else "",
+    )
 
 
 def _extracted_artifacts(source: Path) -> tuple[ExtractedXml, ...]:
@@ -1336,6 +1498,9 @@ class DesktopScreenProvider:
     ) -> None:
         self._builder = builder
         self._current = storage
+        #: The last automatic CSF attempt: ``valid`` or the coded reason it failed. Read by
+        #: ``_taxpayer_fields`` so the screen shows the *actual* outcome, never a bare "pending".
+        self._csf_auto_state: str | None = None
         self._settings = settings
         self._state = state
         self._repository = repository
@@ -1548,16 +1713,18 @@ class DesktopScreenProvider:
             return self._verify_view()
         return self._configuration_view()
 
-    def perform(  # noqa: PLR0911 (one return per screen/action pair: clearer than a chain)
+    def perform(  # noqa: PLR0911, PLR0913 (one return per screen/action pair; each arg a boundary)
         self,
         screen: ScreenName,
         action: ScreenAction,
         *,
         period: Period | None = None,
         values: Mapping[str, str] | None = None,
+        desde: date | None = None,
+        hasta: date | None = None,
     ) -> ScreenOutcome:
         if screen is ScreenName.DOWNLOAD and action is ScreenAction.RUN:
-            return self._start_download(period)
+            return self._start_download(desde, hasta)
         if screen is ScreenName.CONFIGURE and action is ScreenAction.SAVE:
             return self._save(values)
         if screen is ScreenName.CONFIGURE and action is ScreenAction.CHOOSE:
@@ -1566,6 +1733,8 @@ class DesktopScreenProvider:
             return self._pick_credential_file(values)
         if screen is ScreenName.CONFIGURE and action is ScreenAction.INSTALL:
             return self._install_credentials(values)
+        if screen is ScreenName.CONFIGURE and action is ScreenAction.IMPORT:
+            return self._import(values)
         if screen is ScreenName.VERIFY and action is ScreenAction.RUN:
             return ScreenOutcome(accepted=True, view=self._verify_view())
         if screen is ScreenName.PROCESS and action is ScreenAction.RUN:
@@ -1611,9 +1780,14 @@ class DesktopScreenProvider:
         periods = self._process_periods(context)
         if self._state.running:
             return ProcessView(periods=periods, available=False, detail="operation_running")
-        detail = self._process_blocker(context)
-        if detail is not None:
-            return ProcessView(periods=periods, available=False, detail=detail)
+        blockers = self._process_blockers(context)
+        if blockers:
+            return ProcessView(
+                periods=periods,
+                available=False,
+                detail=blockers[0],
+                blockers=blockers,
+            )
         return ProcessView(periods=periods, available=True)
 
     # --- the periods a taxpayer actually has ---------------------------------
@@ -1669,22 +1843,38 @@ class DesktopScreenProvider:
             raise ScreenRequestError(f"period {period.year}-{period.month:02d} is not offered")
         return period
 
-    def _process_blocker(self, context: TaxpayerContext) -> str | None:
-        """Why this taxpayer cannot be processed right now, or ``None`` when it can.
+    def _process_blockers(self, context: TaxpayerContext) -> tuple[str, ...]:
+        """Every prerequisite this taxpayer is missing, in the order a person fixes them.
 
-        Asked by the view *and* by ``_start_process`` before the slot is claimed: a screen
-        that offers an operation the run would refuse is the bug this method exists to
-        prevent, and asking it once means the two cannot disagree.
+        Empty means "this taxpayer can be processed right now". Returning the whole list —
+        not just the first — is what lets ``[P]`` show a checklist instead of revealing one
+        missing file per attempt. ``_start_process`` refuses with the first entry.
+
+        The profile is **read**, never created: onboarding belongs to ``[C]`` (§2). The
+        mismatch entry is the guard against a falsely-ready installation: a stored profile
+        whose ``csf_hash`` is not the constancia on disk describes a source this
+        installation can no longer prove it retained.
         """
+        missing: list[str] = []
+        if context.profile is None:
+            missing.append("profile_missing")
+        path = csf_path(context)
+        if not path.is_file():
+            missing.append("csf_unavailable")
+        elif context.profile is not None:
+            try:
+                digest = sha256_hex(path.read_bytes())
+            except OSError:
+                digest = None
+            if digest is not None and context.profile.csf_hash != digest:
+                missing.append("csf_profile_mismatch")
         try:
             self._store().mapping.mapping_for(context.rfc)
         except Exception:  # no chart, or a chart this build cannot read
-            return "mapping_unavailable"
-        if not csf_path(context).is_file():
-            return "csf_unavailable"
+            missing.append("mapping_unavailable")
         if not _extracted_artifacts(context.paths.source):
-            return "no_evidence"
-        return None
+            missing.append("no_evidence")
+        return tuple(missing)
 
     def _configuration_view(self) -> ConfigurationView:
         """The settings form *and* the credentials form, with derived values filled by their owners.
@@ -1700,20 +1890,81 @@ class DesktopScreenProvider:
         is a write-only field whose value is always empty, which is why the page must draw it
         as a masked input rather than reading something back.
         """
-        view = self._settings.view()
+        try:
+            view = self._settings.view()
+        except Exception:  # an unreadable installation directory is not a reason to hide `[C]`
+            _LOGGER.exception("no se pudo leer la configuración")
+            view = ConfigurationView(fields=())
+        try:
+            context: TaxpayerContext | Unavailable = self._context()
+        except Exception:  # a broken data root must degrade the checklist, not the screen (P0)
+            _LOGGER.exception("no se pudo resolver el contribuyente para la configuración")
+            context = Unavailable("state_unavailable")
+        if isinstance(context, TaxpayerContext):
+            # §1: a detected constancia is parsed and validated **now**, not on a click, and
+            # the context is re-resolved afterwards so the profile this read just persisted is
+            # the one the sections display.
+            self._auto_validate_csf(context)
+            context = self._context()
         regimen = ""
-        context = self._context()
         if isinstance(context, TaxpayerContext) and context.profile is not None:
-            regimen = context.profile.profile.regimen_fiscal.code
+            regimen = (
+                context.profile.profile.regimen_fiscal.code
+                or context.profile.profile.regimen_fiscal.description
+            )
+        # The taxpayer the screen is acting for is stated, not implied: a single folder is
+        # resolved without a save, and a form that left the selection looking empty would
+        # read as "choose one" every visit (P0 UX).
+        resolved_client = context.rfc.value if isinstance(context, TaxpayerContext) else ""
         fields = tuple(
             replace(field, value=regimen)
             if field.field == "regimen"
             else replace(field, action="folder")
             if field.field == SettingsStore.ROOT_FIELD
+            else replace(field, value=field.value or (resolved_client if self._session else ""))
+            if field.field == SettingsStore.CLIENT_FIELD
             else field
             for field in view.fields
         )
-        return ConfigurationView(fields=(*fields, *self._credential_fields(context)))
+        return ConfigurationView(
+            fields=(
+                *fields,
+                *self._credential_fields(context),
+                *self._taxpayer_fields(context),
+            ),
+            readiness=self._readiness(context),
+            hints=self._configuration_hints(context),
+        )
+
+    def _configuration_hints(self, context: TaxpayerContext | Unavailable) -> tuple[str, ...]:
+        """Facts a person needs that no field can carry — as codes, never secrets.
+
+        The install button must be *disabled* until it could work, and only the provider knows
+        whether a password is already available (the client's ``<RFC>.clave.txt`` or the OS
+        keyring). Reporting *where* it comes from lets the page enable the action without ever
+        receiving the password.
+        """
+        hints: list[str] = []
+        if all(kind in self._credential_picks for kind, _ in _CREDENTIAL_FIELDS_BY_KIND):
+            # Both files were picked and not installed yet: the one save has work to do.
+            hints.append("credentials_pending")
+        if isinstance(context, Unavailable):
+            return tuple(hints)
+        try:
+            if self._vault.get(context.rfc) is not None:
+                hints.append("password_source_keyring")
+        except Exception:  # an unreachable keyring is "no password from here", not a crash
+            pass
+        try:
+            from sat_descarga_masiva.infrastructure.credentials.client_fiel import (  # noqa: PLC0415
+                _clue_file,
+            )
+
+            if _clue_file(context.paths.identity, context.rfc) is not None:
+                hints.append("password_source_file")
+        except Exception:  # a folder that cannot be read is "no password file here"
+            pass
+        return tuple(hints)
 
     # --- the credentials section --------------------------------------------
 
@@ -1781,7 +2032,10 @@ class DesktopScreenProvider:
             paths = client_paths(root, context.rfc.value)
             cer_path, key_path = resolve_fiel_pair(paths)
         except (SetupError, OSError):
-            return _PairNames()
+            # A *half* pair is still information a person needs: name the side that is there,
+            # so the form says "certificate present, key missing" instead of two blank rows
+            # and an unexplained refusal. Never a path — the folder is named, not shown (B5).
+            return _present_names(root, context.rfc.value)
         return _PairNames(certificate=cer_path.name, private_key=key_path.name)
 
     def _history_view(self, record: str | None) -> HistoryView:
@@ -2033,29 +2287,35 @@ class DesktopScreenProvider:
 
     # --- the operations ------------------------------------------------------
 
-    def _start_download(self, period: Period | None) -> ScreenOutcome:
-        """Claim the slot and run the flow for the active taxpayer, resolved once here.
+    def _start_download(  # noqa: PLR0911 (one return per refusal: clearer than a status var)
+        self, desde: date | None, hasta: date | None
+    ) -> ScreenOutcome:
+        """Claim the slot and run every month/direction unit for the active taxpayer.
 
         The taxpayer is resolved before the claim and handed to the worker, so one download
         names one client from its first request to its last: a selection changed while the
-        operation runs cannot make its report describe two taxpayers. No active taxpayer
-        means no request at all — the refusal comes before the slot, before any write and
-        before anything leaves this machine.
+        operation runs cannot make its report describe two taxpayers.
 
-        The refusal comes before the period check too, because "there is nobody to download
-        for" is the fact a person can act on; "that month is not offered" would be a
-        complaint about a list this screen is not offering either.
+        The date range is validated **here**, against the injected clock, because it is the
+        one validation that needs "now": a range whose last month is after the current month
+        cannot be answered by SAT yet. The offered month list is a convenience only; it never
+        authorises or restricts what history may be requested.
 
-        The SAT client is built here — **once per run** (Q-D) — and not in the worker,
-        because that construction is where §7's readiness lives: the client folder, the FIEL
-        pair, the certificate's own RFC and window, and a password the keyring actually
-        holds. Building it first turns "no FIEL" into a named refusal a person can fix,
-        instead of a slot claimed for a run that could never issue a request.
+        The SAT client is built once per run (Q-D), not per unit: one FIEL read, one session.
+        Building it first turns "no FIEL" into a named refusal a person can fix, instead of a
+        slot claimed for a run that could never issue a request.
         """
         context = self._context()
         if isinstance(context, Unavailable):
             return ScreenOutcome(accepted=False, detail=context.reason, view=self._download_view())
-        chosen = self._require_period(period, offered=self._download_periods())
+        if desde is None or hasta is None:
+            return ScreenOutcome(
+                accepted=False, detail="missing_date_range", view=self._download_view()
+            )
+        try:
+            months = download_window(desde=desde, hasta=hasta, today=self._clock.now().date())
+        except WindowError as error:
+            return ScreenOutcome(accepted=False, detail=error.code, view=self._download_view())
         if self._state.running:
             # Asked before the client is built: a session costs a keyring read and a key
             # unwrap, and an operation already in flight would discard it unused.
@@ -2072,86 +2332,165 @@ class DesktopScreenProvider:
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._download_view()
             )
+        # Built before the worker starts, for the same reason as the Process view.
+        view = self._download_view()
         self._start_worker(
-            lambda: self._run_download(chosen, context, client), name="sat-desktop-download"
+            lambda: self._run_download(months, context, client), name="sat-desktop-download"
         )
-        return ScreenOutcome(accepted=True, view=self._download_view())
+        return ScreenOutcome(accepted=True, view=view)
 
     def _run_download(
-        self, period: Period, context: TaxpayerContext, client: SatDownloadClient
+        self, months: tuple[Month, ...], context: TaxpayerContext, client: SatDownloadClient
     ) -> None:
-        """Run the SAT round-trip through the facade, then report what it retained (§6, §7).
+        """Walk month × direction, one facade call per unit, and report every unit.
 
-        The query is built **once** and handed to the one thing that owns the rest of the
-        chain: ``SatDownloadClient.download_and_ingest_run`` downloads, stamps each package's
-        §6 manifest from the request that actually produced it, stores the raw artifact and
-        extracts it. Rebuilding either the query or the manifest here is what the CLI never
-        does, and it is how the two surfaces drifted apart.
+        The order is the CLI's: each month's ``EMITIDOS`` then its ``RECIBIDOS``, months
+        ascending. The query for a unit is built **once**, here, and handed to the one chain
+        that owns the rest — ``SatDownloadClient.download_and_ingest_run`` — so the manifest
+        the facade stamps names the exact request that produced the package.
 
-        Failures are three different facts and stay separate:
-
-        - a **typed SAT refusal** is a verdict about the run, and each has its own code;
-        - a **classified non-clean answer** is *data*, not an exception: it arrives in the
-          outcome and is reported as such (5004 included, which is why "no CFDI" is not an
-          error here);
-        - an **unexpected exception** is a defect: it is recorded with its traceback and
-          reported as ``internal_error``, never folded into a SAT verdict (Q-E).
+        A *classified* non-clean answer is data: it is recorded on its unit and the loop
+        continues. An operational exception (a typed SAT failure, an ingestion failure, an
+        unexpected defect) stops the run; units already completed stay in the report, the
+        failing unit is named, and every unit not reached is marked ``not_attempted``.
         """
-        query = self._query_for(period, context.rfc.value)
-        try:
-            run = client.download_and_ingest_run(query)
-        except AuthenticationError:
-            self._state.finish(self._report(False, detail="credentials_rejected"))
-            return
-        except SatTimeoutError:
-            self._state.finish(self._report(False, detail="sat_timeout"))
-            return
-        except SatRequestFailedError:
-            self._state.finish(self._report(False, detail="sat_request_failed"))
-            return
-        except UnexpectedSatResponseError:
-            self._state.finish(self._report(False, detail="unexpected_sat_response"))
-            return
-        except Exception as error:  # a defect, recorded rather than classified
-            _LOGGER.exception(
-                "unexpected failure downloading %s for %s: %s",
-                query.date_range,
-                context.rfc.value,
-                type(error).__name__,
+        plan = tuple((month, direction) for month in months for direction in _DIRECTIONS)
+        units: list[DownloadUnitOutcome] = []
+        stopped_at: int | None = None
+        for index, (month, direction) in enumerate(plan):
+            self._state.begin_unit(month.value, direction.value)
+            query = query_for_month(
+                year=month.year, month=month.month, direction=direction, rfc=context.rfc.value
             )
-            self._state.finish(self._report(False, detail="internal_error"))
-            return
-        self._state.finish(self._report(True, outcome=run.outcome, retained=len(run.artifacts)))
+            try:
+                run = client.download_and_ingest_run(query)
+            except (SourceIntegrityError, ExtractionError) as error:
+                units.append(self._failed_unit(month, direction, "ingestion_error", error))
+                stopped_at = index
+            except SatRequestFailedError as error:
+                units.append(self._sat_failed_unit(month, direction, error))
+                stopped_at = index
+            except AuthenticationError:
+                units.append(self._failed_unit(month, direction, "credentials_rejected"))
+                stopped_at = index
+            except SatTimeoutError:
+                units.append(self._failed_unit(month, direction, "sat_timeout"))
+                stopped_at = index
+            except UnexpectedSatResponseError:
+                units.append(self._failed_unit(month, direction, "unexpected_sat_response"))
+                stopped_at = index
+            except Exception as error:  # a defect, recorded rather than classified (Q-E)
+                _LOGGER.exception(
+                    "unexpected failure downloading %s %s for %s: %s",
+                    month.value,
+                    direction.value,
+                    context.rfc.value,
+                    type(error).__name__,
+                )
+                units.append(self._failed_unit(month, direction, "internal_error", error))
+                stopped_at = index
+            else:
+                units.append(self._unit_from_run(month, direction, run))
+            if stopped_at is not None:
+                break
+        if stopped_at is not None:
+            for month, direction in plan[stopped_at + 1 :]:
+                units.append(
+                    DownloadUnitOutcome(
+                        period=month.value,
+                        direction=direction.value,
+                        status=UnitStatus.NOT_ATTEMPTED.value,
+                    )
+                )
+        self._state.finish(self._download_report(units))
 
-    def _report(
+    def _failed_unit(
         self,
-        accepted: bool,
-        *,
-        outcome: DownloadOutcome | None = None,
-        detail: str | None = None,
-        retained: int = 0,
-    ) -> OperationReport:
-        """Turn the use case's own outcome into a report.
+        month: Month,
+        direction: Direction,
+        error: str,
+        detail: BaseException | None = None,
+    ) -> DownloadUnitOutcome:
+        """A unit that stopped the run. The reason code is the kind, never a sentence."""
+        return DownloadUnitOutcome(
+            period=month.value,
+            direction=direction.value,
+            status=UnitStatus.FAILED.value,
+            error=error,
+            detail=None if detail is None else type(detail).__name__,
+        )
 
-        Every field here comes from the ``DownloadOutcome`` — package count and the
-        classification the use case decided. Nothing is estimated.
+    def _sat_failed_unit(
+        self, month: Month, direction: Direction, error: SatRequestFailedError
+    ) -> DownloadUnitOutcome:
+        """A terminal SAT refusal, keeping everything SAT said (never a generic message)."""
+        return DownloadUnitOutcome(
+            period=month.value,
+            direction=direction.value,
+            status=UnitStatus.FAILED.value,
+            request_state=None if error.estado_solicitud is None else str(error.estado_solicitud),
+            code=error.cod_estatus or None,
+            message=error.mensaje or None,
+            error="sat_request_failed",
+            detail=error.cod_estatus or None,
+        )
 
-        A download is *not* history: a ``HistoryRecord`` is a persisted §7 run, and the
-        Download flow does not write one, so a row invented here would be a run the
-        application never recorded. Its result belongs to its report.
+    def _unit_from_run(
+        self, month: Month, direction: Direction, run: IngestRun
+    ) -> DownloadUnitOutcome:
+        """One completed unit, its counts read from the facade's own result.
+
+        ``NOT_FOUND`` (``5004`` with zero packages) is ``EMPTY``: a completed request with
+        nothing in the period. Any other non-clean classification is ``FAILED`` *data* — it
+        is recorded and the loop continues, exactly as the CLI reports it as incomplete
+        without abandoning the run.
         """
-        packages = len(outcome.packages) if outcome is not None else 0
-        if detail is not None:
-            code = detail
+        outcome = run.outcome
+        status = UnitStatus.OK
+        if outcome.classification is ErrorClassification.NOT_FOUND:
+            status = UnitStatus.EMPTY
+        elif outcome.classification is not ErrorClassification.OK:
+            status = UnitStatus.FAILED
+        return DownloadUnitOutcome(
+            period=month.value,
+            direction=direction.value,
+            status=status.value,
+            request_id=outcome.request_id.value,
+            request_state=outcome.state.name,
+            detail=(
+                None
+                if outcome.classification is ErrorClassification.OK
+                else outcome.classification.value
+            ),
+            packages=len(run.artifacts),
+            xmls=len(run.extracted),
+        )
+
+    def _download_report(self, units: list[DownloadUnitOutcome]) -> OperationReport:
+        """The whole run's report: per-unit results, totals, and the overall verdict.
+
+        The totals are sums of the units, never a re-count, so a later failure cannot erase
+        what an earlier unit retained. ``accepted`` is about the run finishing: an
+        operational stop is not accepted, an empty or classified answer is.
+        """
+        stopped = next((unit for unit in units if unit.error is not None), None)
+        accepted = stopped is None
+        if stopped is not None:
+            detail = stopped.error
+        elif all(unit.status == UnitStatus.EMPTY.value for unit in units):
+            detail = ErrorClassification.NOT_FOUND.value
+        elif any(unit.status == UnitStatus.FAILED.value for unit in units):
+            detail = "incomplete"
         else:
-            code = outcome.classification.value if outcome is not None else "operation_failed"
+            detail = ErrorClassification.OK.value
         return OperationReport(
             operation=ScreenName.DOWNLOAD.value,
             accepted=accepted,
             finished=True,
-            packages=packages,
-            documents=retained,
-            detail=code,
+            packages=sum(unit.packages for unit in units),
+            xmls=sum(unit.xmls for unit in units),
+            detail=detail,
+            units=tuple(units),
         )
 
     # --- the process operation -----------------------------------------------
@@ -2168,16 +2507,20 @@ class DesktopScreenProvider:
         context = self._context()
         if isinstance(context, Unavailable):
             return ScreenOutcome(accepted=False, detail=context.reason, view=self._process_view())
-        blocker = self._process_blocker(context)
-        if blocker is not None:
-            return ScreenOutcome(accepted=False, detail=blocker, view=self._process_view())
+        blockers = self._process_blockers(context)
+        if blockers:
+            return ScreenOutcome(accepted=False, detail=blockers[0], view=self._process_view())
         chosen = self._require_period(period, offered=self._process_periods(context))
         if not self._state.begin(ScreenName.PROCESS.value):
             return ScreenOutcome(
                 accepted=False, detail="operation_running", view=self._process_view()
             )
+        # The view reads the shared sqlite connection, so it is built *before* the worker
+        # starts: a read from this thread while the run writes on its own would interleave
+        # two statements on one connection (misuse errors, half-read rows).
+        view = self._process_view()
         self._start_worker(lambda: self._run_process(chosen, context), name="sat-desktop-process")
-        return ScreenOutcome(accepted=True, view=self._process_view())
+        return ScreenOutcome(accepted=True, view=view)
 
     def _run_process(self, period: Period, context: TaxpayerContext) -> None:
         """Run the one Process use case over *this taxpayer's* evidence and report its run.
@@ -2201,12 +2544,10 @@ class DesktopScreenProvider:
                 client_rfc=context.rfc,
                 period=month,
                 run_id=process_run_id(context.rfc, month),
+                # The constancia is passed for *verification* only: the orchestrator proves
+                # the stored profile was built from these exact bytes. It never parses it,
+                # never retains it and never creates a profile — onboarding is `[C]`'s job.
                 csf=csf,
-                # No FIEL is read in a scripted installation (B5, and Increment F owns live
-                # authentication), so §7a's three-way check runs two-way: the configured
-                # taxpayer and the constancia must agree, and the certificate leg returns the
-                # day a real credential source is wired.
-                cert_rfc=context.rfc,
             )
         except Exception:  # one generic answer: the run explains every expected failure
             self._state.finish(self._report_process_failure("operation_failed"))
@@ -2256,26 +2597,6 @@ class DesktopScreenProvider:
             return ()
         return tuple(sorted(path.name for path in output_dir.iterdir() if path.is_file()))
 
-    def _query_for(self, period: Period, client: str) -> DownloadQuery:
-        """A calendar month for one taxpayer, from its first instant to its last.
-
-        ``client`` is passed rather than read from ``self``: the query belongs to the
-        operation that asked for it, so the request names the taxpayer that was active when
-        the operation started, not whichever one is active when the request is built.
-        """
-        last_day = calendar.monthrange(period.year, period.month)[1]
-        return DownloadQuery(
-            service=ServiceType.CFDI,
-            direction=Direction.RECIBIDOS,
-            request_type=RequestType.CFDI,
-            date_range=DateRange(
-                datetime(period.year, period.month, 1),
-                datetime(period.year, period.month, last_day, 23, 59, 59),
-            ),
-            rfc_solicitante=Rfc(client),
-            document_status=DocumentStatus.VIGENTE,
-        )
-
     def _save(self, values: Mapping[str, str] | None) -> ScreenOutcome:
         """Store the settings form — and only the settings form.
 
@@ -2288,7 +2609,14 @@ class DesktopScreenProvider:
         submitted = {
             name: text for name, text in (values or {}).items() if name not in CREDENTIAL_FIELDS
         }
+        previous = self._selected_client()
         errors = self._settings.save(submitted)
+        if not errors and self._selected_client() != previous:
+            # The FIEL picked in this window and the RFC typed beside it belong to the taxpayer
+            # they were picked for. A switch is a *different* taxpayer: keeping them would show
+            # one contributor's file names — and install one contributor's pair — while another
+            # is selected (P0).
+            self._forget_picks()
         view = self._configuration_view()
         if errors:
             return ScreenOutcome(
@@ -2375,7 +2703,371 @@ class DesktopScreenProvider:
                 accepted=False, detail="file_cancelled", view=self._configuration_view()
             )
         self._credential_picks[kind] = Path(pick.path)
-        return ScreenOutcome(accepted=True, detail="file_chosen", view=self._configuration_view())
+        # Reading the view is what validates a *constancia*: choosing the document is the
+        # import (§1), so the answer has to report the parse's outcome rather than the plain
+        # "a file was chosen" a .cer or a .key keeps.
+        view = self._configuration_view()
+        if kind != CSF_KIND:
+            return ScreenOutcome(accepted=True, detail="file_chosen", view=view)
+        return self._csf_pick_outcome(view)
+
+    def _csf_pick_outcome(self, view: ConfigurationView) -> ScreenOutcome:
+        """The answer to choosing a constancia, after validation already ran (§1).
+
+        ``valid`` is the success the accountant sees as ``csf_imported``; a coded failure is
+        refused on the constancia's own field, so the panel can print the real reason and offer
+        the picker again. There is deliberately no second action and no validate button.
+        """
+        state = self._csf_auto_state
+        if state == "valid":
+            return ScreenOutcome(accepted=True, detail="csf_imported", view=view)
+        if state is None:
+            # Nothing was read and nothing was refused: this launch has no taxpayer to
+            # validate against, which the view already reports as the unsatisfied item.
+            return ScreenOutcome(accepted=True, detail="file_chosen", view=view)
+        return ScreenOutcome(
+            accepted=False,
+            detail=state,
+            errors=(FieldError(field=CSF_FIELD, reason=state),),
+            view=view,
+        )
+
+    # --- the taxpayer section: identity, constancia, chart ---------------------
+
+    def _import(self, values: Mapping[str, str] | None) -> ScreenOutcome:
+        """Import one content artifact: the constancia (``csf``) or the chart (``catalogo``).
+
+        One action, two kinds, dispatched on ``values["kind"]`` — the same shape ``PICK``
+        uses for the FIEL files, so the page sends a kind instead of learning a second verb.
+        """
+        kind = (values or {}).get("kind", "").strip()
+        if kind == CSF_KIND:
+            return self._import_csf()
+        return ScreenOutcome(
+            accepted=False, detail="invalid_configuration", view=self._configuration_view()
+        )
+
+    def _auto_validate_csf(self, context: TaxpayerContext) -> None:
+        """Detect -> parse -> validate -> persist, with no action from the accountant (§1).
+
+        Two detections count, and they are different facts:
+
+        - a constancia **picked** in this window (``ELEGIR CSF``) is an explicit act, so it is
+          validated even over a profile that already exists — which is exactly what
+          ``csf_profile_mismatch`` tells a person to do. On success it is written to the fixed
+          name ``[P]`` reads, so the picked file does not have to live in the client folder.
+        - a constancia **already on disk** is validated only while there is no profile yet. A
+          document replaced behind the application's back is *not* silently re-validated: it
+          has to surface as ``csf_profile_mismatch`` until somebody loads the replacement.
+
+        Nothing is marked valid because a file exists — ``valid`` still requires the persisted
+        profile whose hash is that file. A failure is recorded by *code* so the screen can
+        print the real reason, and the picked file is kept so a refusal can be retried. Never
+        raises: a broken PDF must not make ``[C]`` unopenable.
+        """
+        self._csf_auto_state = None
+        picked = self._credential_picks.get(CSF_KIND)
+        try:
+            if picked is None:
+                ready, _ = self._csf_readiness(context)
+                if ready:
+                    self._csf_auto_state = "valid"
+                    return
+                if context.profile is not None:
+                    # A profile already exists: the document on disk is *not* silently
+                    # re-validated, because a replaced PDF must surface as
+                    # `csf_profile_mismatch` instead of being accepted on the strength of
+                    # existing. Auto-validation is for the first configuration only.
+                    return
+                detected = csf_path(context)
+                if not detected.is_file():
+                    return
+                source = detected
+            else:
+                source = Path(picked)
+            try:
+                content = source.read_bytes()
+            except OSError:
+                self._csf_auto_state = "csf_unreadable"
+                return
+            outcome = self._onboarder(context).onboard(
+                content, client_rfc=context.rfc, cert_rfc=self._certificate_rfc(context)
+            )
+            if outcome.onboarded:
+                # The file already holds these bytes in the detected case (it is the one we
+                # just parsed), so the write is a no-op there; a *picked* one lives wherever
+                # the accountant keeps it, and `[P]` reads the fixed name.
+                target = source if picked is None else csf_path(context)
+                with contextlib.suppress(OSError):
+                    _write_atomic(target, content)
+                self._credential_picks.pop(CSF_KIND, None)
+                self._csf_auto_state = "valid"
+            else:
+                self._csf_auto_state = "csf_rfc_mismatch"
+        except CsfParseError:
+            self._csf_auto_state = "csf_not_a_constancia"
+        except Exception as error:
+            _LOGGER.exception(
+                "no se pudo validar la constancia de %s: %s",
+                context.rfc.value,
+                type(error).__name__,
+            )
+            self._csf_auto_state = "csf_import_failed"
+
+    def _import_csf(self) -> ScreenOutcome:  # noqa: PLR0911 (one return per refusal)
+        """Parse the constancia, validate its identity, and **create the profile** (§2).
+
+        This is the lifecycle boundary the product requires: the taxpayer exists once this
+        method has run, never as a side effect of ``[P]``. The order matters for the
+        falsely-ready guard — the use case retains the PDF and appends the versioned profile
+        first, and only then is the constancia copied to the fixed name ``[P]`` reads. A
+        failure at any step leaves readiness *not* satisfied, because ``csf`` requires a
+        profile AND a file whose hash is the one the profile recorded.
+        """
+        context = self._context()
+        if isinstance(context, Unavailable):
+            return ScreenOutcome(
+                accepted=False, detail=context.reason, view=self._configuration_view()
+            )
+        picked = self._credential_picks.get(CSF_KIND)
+        if picked is None:
+            return ScreenOutcome(
+                accepted=False, detail="no_csf_chosen", view=self._configuration_view()
+            )
+        try:
+            content = Path(picked).read_bytes()
+        except OSError:
+            return self._csf_refusal("csf_unreadable")
+        try:
+            outcome = self._onboarder(context).onboard(
+                content,
+                client_rfc=context.rfc,
+                cert_rfc=self._certificate_rfc(context),
+            )
+        except (CsfParseError, SetupError):
+            # The PDF is not a constancia this build can read. The parser runs after
+            # retention, so the artifact may exist, but no profile does — which is exactly
+            # what readiness reports.
+            return self._csf_refusal("csf_not_a_constancia")
+        except Exception as error:
+            # Anything else — a storage that cannot be opened, a resolver defect — still has
+            # to *finish* on screen: the page gets a coded refusal and the operator gets the
+            # type. Leaving the action without an answer is what showed "LEYENDO LA
+            # CONSTANCIA" forever.
+            _LOGGER.exception(
+                "no se pudo validar la constancia de %s: %s",
+                context.rfc.value,
+                type(error).__name__,
+            )
+            return self._csf_refusal("csf_import_failed")
+        if not outcome.onboarded:
+            return self._csf_refusal("csf_rfc_mismatch")
+        target = csf_path(context)
+        try:
+            already_stored = target.is_file() and target.read_bytes() == content
+        except OSError:
+            already_stored = False
+        if not already_stored:
+            # A constancia discovered under the accountant's own name (`carta_…pdf`) is
+            # written in place only when its bytes differ; the retained artifact under
+            # `source/csf/<sha256>.pdf` is the immutable record either way.
+            try:
+                _write_atomic(target, content)
+            except OSError:
+                return self._csf_refusal("csf_unavailable")
+        self._credential_picks.pop("csf", None)
+        return ScreenOutcome(accepted=True, detail="csf_imported", view=self._configuration_view())
+
+    def _csf_refusal(self, reason: str) -> ScreenOutcome:
+        """A constancia import that did not create a profile, reported on its own field."""
+        return ScreenOutcome(
+            accepted=False,
+            detail=reason,
+            errors=(FieldError(field=CSF_FIELD, reason=reason),),
+            view=self._configuration_view(),
+        )
+
+    def _onboarder(self, context: TaxpayerContext) -> OnboardContributorUseCase:
+        """The one onboarding capability, built against **this taxpayer's** folders.
+
+        The same use case, the same stores and the same version chain the process flow used
+        to run — only the lifecycle boundary moved. The sink is rooted at ``identidad/``, so
+        a constancia for A can never be retained under B, and the profile repository is the
+        provider's own store: there is no second source of truth to keep in step.
+        """
+        store = self._store()
+        return OnboardContributorUseCase(
+            sink=FilesystemCsfArtifactSink(context.paths.identity, self._clock.now),
+            parser=PdfCsfParser(),
+            resolver=resolve_contributor_profile,
+            artifacts=store.csf_artifacts,
+            profiles=store.profiles,
+            clock=self._clock,
+        )
+
+    def _certificate_rfc(self, context: TaxpayerContext) -> Rfc:
+        """The RFC the installed certificate declares, or the configured one when absent.
+
+        §2 asks Configuration to validate the taxpayer against the *certificate*, and a
+        ``.cer`` carries its RFC without any password (§7a). When no pair is installed yet,
+        the configured RFC stands in — never as a passing check, but so the constancia's own
+        RFC can still be validated; readiness reports ``fiel`` separately as unsatisfied, so
+        the installation cannot look complete while that leg is missing.
+        """
+        try:
+            cer_path, _ = resolve_fiel_pair(context.paths)
+            return read_certificate(cer_path.read_bytes()).rfc
+        except (SetupError, OSError, ValueError):
+            return context.rfc
+
+    def _readiness(self, context: TaxpayerContext | Unavailable) -> tuple[ReadinessItem, ...]:
+        """The five prerequisites, each answered from the installation as it is now.
+
+        **A probe may fail; the screen may not.** ``[C]`` is the first screen of the product
+        and has to open on a fresh, broken or half-installed machine, so each probe is
+        isolated: an exception becomes *that item is not ready*, with a code, and the other
+        four are still answered. Before this isolation, a storage that could not be opened
+        made ``[C]`` raise, the bridge turn it into ``OPERATION_FAILED``, and the accountant
+        see ``ERROR AL PROCESAR`` instead of a configuration screen (P0).
+        """
+        if isinstance(context, Unavailable):
+            return tuple(
+                ReadinessItem(item=name, ready=False, detail=context.reason)
+                for name in READINESS_ITEMS
+            )
+        fiel, fiel_detail = self._readiness_probe(
+            "fiel", lambda: self._identity_ready(context.rfc.value), "identity_unavailable"
+        )
+        csf, csf_detail = self._csf_readiness(context)
+        regimen = context.profile is not None and bool(
+            context.profile.profile.regimen_fiscal.code
+            or context.profile.profile.regimen_fiscal.description
+        )
+        catalogo, catalogo_detail = self._readiness_probe(
+            "catalogo",
+            lambda: self._chart_resolves(context.rfc.value),
+            "mapping_unavailable",
+        )
+        return (
+            ReadinessItem(item="contribuyente", ready=True),
+            ReadinessItem(item="fiel", ready=fiel, detail=fiel_detail),
+            ReadinessItem(item="csf", ready=csf, detail=csf_detail),
+            ReadinessItem(
+                item="regimen", ready=regimen, detail=None if regimen else "profile_missing"
+            ),
+            ReadinessItem(item="catalogo", ready=catalogo, detail=catalogo_detail),
+        )
+
+    def _readiness_probe(
+        self, name: str, answer: Callable[[], bool], detail: str
+    ) -> tuple[bool, str | None]:
+        """One prerequisite, answered without letting a fault reach the screen.
+
+        An exception here is *this* prerequisite being unsatisfied, recorded by type (never
+        by arguments, which could name a path) so a broken installation stays diagnosable
+        without turning Configuration into a traceback viewer.
+        """
+        try:
+            ready = bool(answer())
+        except Exception as error:  # a broken store, an unreadable chart, a bad certificate
+            _LOGGER.warning(
+                "no se pudo comprobar %s para la configuración: %s",
+                name,
+                type(error).__name__,
+            )
+            return False, detail
+        return ready, None if ready else detail
+
+    def _csf_readiness(self, context: TaxpayerContext) -> tuple[bool, str | None]:
+        """Is there a profile whose source is the constancia on disk, and why not."""
+        if context.profile is None:
+            return False, "profile_missing"
+        path = csf_path(context)
+        if not path.is_file():
+            return False, "csf_unavailable"
+        try:
+            digest = sha256_hex(path.read_bytes())
+        except OSError:
+            return False, "csf_unavailable"
+        if context.profile.csf_hash != digest:
+            return False, "csf_profile_mismatch"
+        return True, None
+
+    def _chart_resolves(self, client: str) -> bool:
+        """The chart exists, parses, and names an account for every role a rule can use."""
+        try:
+            mapping = self._store().mapping.mapping_for(Rfc(client))
+            return mapping.unresolved(AccountRole) == ()
+        except (SatClientError, OSError, ValueError):
+            return False
+
+    def _taxpayer_fields(
+        self, context: TaxpayerContext | Unavailable
+    ) -> tuple[ConfigurationField, ...]:
+        """What the constancia said, drawn as *reported* values (never inputs).
+
+        Read from the persisted profile, so the régimen and the razón social appear the
+        moment the import succeeds and are still there after a restart.
+        """
+        facts = (
+            None
+            if isinstance(context, Unavailable) or context.profile is None
+            else (context.profile.profile)
+        )
+        # Detection and validation are different facts (P0): a file that is present but not
+        # yet onboarded is PENDING, never absent and never a validation failure. A document
+        # *picked* in this window counts as detected even before it is copied: otherwise a
+        # refused RFC would be drawn as "nothing here" instead of as the refusal it is.
+        picked = self._picked_name(CSF_KIND)
+        detected = not isinstance(context, Unavailable) and csf_path(context).is_file()
+        if isinstance(context, Unavailable) or not (detected or picked):
+            csf_state = "missing"
+        elif facts is None:
+            csf_state = self._csf_auto_state or "pending"
+        else:
+            ready, detail = self._csf_readiness(context)
+            csf_state = "valid" if ready else (detail or "invalid")
+        stored = self._stored_csf_name(context)
+        return (
+            ConfigurationField(
+                field=RAZON_FIELD,
+                value="" if facts is None else facts.nombre,
+                read_only=True,
+                group=TAXPAYER_GROUP,
+            ),
+            ConfigurationField(
+                field=PERSONA_FIELD,
+                value="" if facts is None else facts.persona_tipo.value,
+                read_only=True,
+                group=TAXPAYER_GROUP,
+            ),
+            ConfigurationField(
+                field=OBLIGACIONES_FIELD,
+                value="" if facts is None else _obligations_text(facts.obligaciones),
+                read_only=True,
+                group=TAXPAYER_GROUP,
+            ),
+            ConfigurationField(
+                field=CSF_FIELD,
+                value=picked or stored,
+                read_only=True,
+                action="csf",
+                group=TAXPAYER_GROUP,
+            ),
+            ConfigurationField(
+                field=CSF_STATE_FIELD,
+                value=csf_state,
+                read_only=True,
+                group=TAXPAYER_GROUP,
+            ),
+        )
+
+    def _stored_csf_name(self, context: TaxpayerContext | Unavailable) -> str:
+        """The constancia already on disk, by name — never by path (B5)."""
+        if isinstance(context, Unavailable):
+            return ""
+        path = csf_path(context)
+        return path.name if path.is_file() else ""
 
     def _install_credentials(self, values: Mapping[str, str] | None) -> ScreenOutcome:
         """Run the one credential installation this window offers (§7, §7a).
@@ -2421,7 +3113,24 @@ class DesktopScreenProvider:
             )
         except SetupError as error:
             return self._credentials_refused(error)
+        except OSError as error:
+            # A permission or disk failure: recorded by type only (never the message, which can
+            # name a path), and answered with its own reason instead of a generic fault.
+            _LOGGER.warning("la instalación de credenciales falló: %s", type(error).__name__)
+            return self._credentials_failed("filesystem_error")
+        except Exception as error:
+            _LOGGER.error("la instalación de credenciales falló: %s", type(error).__name__)
+            return self._credentials_failed("internal_error")
         return self._credentials_installed(installed)
+
+    def _credentials_failed(self, reason: str) -> ScreenOutcome:
+        """A failure no ``SetupProblem`` names: still a terminal, coded answer."""
+        return ScreenOutcome(
+            accepted=False,
+            detail="invalid_configuration",
+            errors=(FieldError(field=CREDENTIALS_FORM_FIELD, reason=reason),),
+            view=self._configuration_view(),
+        )
 
     def _credentials_refused(self, error: SetupError) -> ScreenOutcome:
         """A ``SetupError`` as the form's own answer: which field, and which reason."""
@@ -2460,6 +3169,31 @@ class DesktopScreenProvider:
         else:
             detail = "credentials_installed"
         return ScreenOutcome(accepted=True, detail=detail, view=self._configuration_view())
+
+    def _selected_client(self) -> str:
+        """The taxpayer this launch acts for, by RFC, or empty when nobody is selected.
+
+        The same resolver the screens and the header use, so "did the selection change?" is
+        answered by the truth rather than by comparing two stored strings: a single folder is
+        selected without a stored value, and saving a *different* client must still count as a
+        switch.
+        """
+        try:
+            context = self._context()
+        except Exception:  # an unreadable installation selects nobody, and that is a change
+            return ""
+        return context.rfc.value if isinstance(context, TaxpayerContext) else ""
+
+    def _forget_picks(self) -> None:
+        """Drop the session's picks and the typed credential RFC: they belong to one taxpayer.
+
+        A picked `.cer`, `.key` or constancia is a scratch value for *the* taxpayer the form was
+        drawn for. Carrying them into another selection would show one contributor's file names
+        under another's RFC — and let an installation submit a pair it never picked for them.
+        """
+        self._credential_picks.clear()
+        self._credential_rfc = ""
+        self._csf_auto_state = None
 
     def _remember_typed_rfc(self, values: Mapping[str, str] | None) -> None:
         """Keep what the person typed in ``credencial_rfc`` across a pick round trip.
@@ -2620,8 +3354,15 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     client_factory: DownloadClientFactory | None = None,
     versions: VersionInfo | None = None,
     credentials_probe: CredentialsProbe | None = None,
+    clock: Clock | None = None,
+    selected_client: str | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
+
+    ``selected_client`` is the taxpayer a caller selects *explicitly* before the first
+    request, exactly as a person would with the dropdown. Nothing selects a taxpayer on its
+    own — a folder that exists is a choice on offer, never a choice made — so a production
+    launch never passes it; a test or a scripted launch that acts for one taxpayer does.
 
     ``periods`` is ``None`` for a production launch, and then the screens derive them from the
     active taxpayer's own evidence and runs. ``--demo`` passes ``DEMO_PERIODS`` **and**
@@ -2675,8 +3416,16 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     state = OperationState()
     repository = InMemoryRequestRepository()
     settings = _settings_store(settings_path, data_root)
+    if selected_client is not None:
+        refusals = settings.save({SettingsStore.CLIENT_FIELD: selected_client})
+        if refusals:
+            reasons = ", ".join(refusal.reason for refusal in refusals)
+            raise ValueError(f"the selected client was refused: {reasons}")
     credentials = credentials or ScriptedCredentialSource(rfc)
-    clock = FixedClock()
+    #: A caller that owns "now" passes it: production composition injects ``SystemClock``
+    #: so the future-month rule is judged against the real calendar. The fixed clock is
+    #: the *demo's* and a test's, kept so a scripted screen does not drift with the date.
+    engine_clock = clock or FixedClock()
     policy = PollingPolicy(
         initial_delay=timedelta(seconds=1),
         max_delay=timedelta(seconds=4),
@@ -2701,7 +3450,7 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         repository=repository,
         sat=sat,
         credentials=credentials,
-        clock=clock,
+        clock=engine_clock,
         policy=policy,
         periods=periods,
         rfc=rfc,
@@ -2801,16 +3550,6 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             months=XmlHeaderMonthReader(),
         ),
         clock=clock,
-        onboarding=OnboardContributorUseCase(
-            sink=FilesystemCsfArtifactSink(identity, clock.now),
-            parser=PdfCsfParser(),
-            resolver=resolve_contributor_profile,
-            artifacts=(
-                csf_artifacts if csf_artifacts is not None else InMemoryCsfArtifactRepository()
-            ),
-            profiles=profiles,
-            clock=clock,
-        ),
         ingestion=IngestDownloadedPackageUseCase(
             sink=FilesystemSourceArtifactSink(source),
             extractor=SafeZipExtractor(

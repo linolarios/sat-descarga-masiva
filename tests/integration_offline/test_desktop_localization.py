@@ -42,7 +42,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
 from sat_descarga_masiva.domain.enums.request_state import RequestState
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 pytestmark = pytest.mark.skipif(CHROME is None, reason="no headless Chrome available")
 
@@ -132,8 +132,10 @@ def surface(tmp_path: Path, provider: Any = None) -> Iterator[Any]:
             workdir=tmp_path / "source",
             data_root=build_installation(tmp_path / "datos"),
             gateway=gateway,
+            selected_client="AAA010101AAA",
         )
         assert isinstance(screens, DesktopScreenProvider)
+        seed_launch(screens)
         handle = launch(
             DemoAppStateProvider(), tmp_path, screens=screens, progress=screens.progress
         )
@@ -308,6 +310,7 @@ def test_the_identity_probe_says_identity_and_never_credentials(tmp_path: Path) 
         workdir=tmp_path / "source",
         data_root=build_installation(tmp_path / "datos"),
         credentials=_Unresolvable("AAA010101AAA"),
+        selected_client="AAA010101AAA",
     )
     handle = launch(DemoAppStateProvider(), tmp_path, screens=screens, progress=screens.progress)
     try:
@@ -335,8 +338,9 @@ def test_a_running_and_a_finished_process_are_described_in_spanish(tmp_path: Pat
 
     text = seen.get("body", "")
     assert "COMPLETADA" in text
-    for stage in ("REGISTRO", "FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
+    for stage in ("FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
         assert stage in text, stage
+    assert "REGISTRO" not in text, "Process no longer onboards"
     assert "PROCESADOS=" in text and "EN CUARENTENA=" in text
     assert_spanish(text, "a finished run")
 

@@ -41,7 +41,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 from sat_descarga_masiva.composition.seed_evidence import seed
 from sat_descarga_masiva.domain.model.pipeline_run import process_run_id
 from sat_descarga_masiva.domain.model.value_objects import Rfc
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 RFC = "AAA010101AAA"
 NOVEMBER = Period(2026, 11)
@@ -72,8 +72,10 @@ def _provider(tmp_path: Path, root: Path) -> DesktopScreenProvider:
         workdir=tmp_path / "source",
         settings_path=tmp_path / "instalacion" / "configuracion.conf",
         data_root=root,
+        selected_client=RFC,
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider
 
 
@@ -273,7 +275,7 @@ def test_a_failed_run_leaves_the_earlier_report_untouched(tmp_path: Path) -> Non
         assert report.status == "failed"
         assert report.failed_stage == "fiscal"
         stages = [stage.stage for stage in report.stages]
-        assert stages == ["onboarding", "fiscal"], "no accounting, no export, no DIOT"
+        assert stages == ["fiscal"], "no accounting, no export, no DIOT"
         counts = dict(report.stages[-1].counts)
         assert counts["parsed"] == 0
         assert counts["out_of_period"] == 1, "December's document is not November's"

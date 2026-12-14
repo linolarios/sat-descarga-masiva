@@ -23,9 +23,61 @@ wall-clock times.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-__all__ = ["OperationReport", "ProgressChannel", "ProgressSnapshot", "StageCount"]
+__all__ = [
+    "DownloadUnitOutcome",
+    "OperationReport",
+    "ProgressChannel",
+    "ProgressSnapshot",
+    "StageCount",
+    "UnitStatus",
+]
+
+
+class UnitStatus(StrEnum):
+    """Where one month/direction unit of a download run stands.
+
+    ``EMPTY`` is a real, completed answer — SAT said there is no CFDI in the period
+    (``5004``/``RECHAZADA`` with zero packages). It is deliberately not ``FAILED`` and
+    not ``OK``: a page must be able to say *sin CFDI en el periodo* rather than draw an
+    empty success or a generic failure. ``NOT_ATTEMPTED`` is the tail of a run that
+    stopped on an operational error.
+    """
+
+    OK = "ok"
+    EMPTY = "empty"
+    FAILED = "failed"
+    NOT_ATTEMPTED = "not_attempted"
+
+
+@dataclass(frozen=True)
+class DownloadUnitOutcome:
+    """One month × direction unit of a download run.
+
+    Every fact here is either produced by the run that executed the unit or copied
+    from its terminal answer. ``packages`` and ``xmls`` are separate on purpose: a
+    package is a SAT delivery, an XML is one extracted CFDI, and a screen that said
+    "documents" for both would be describing two different things with one word.
+
+    ``query`` provenance is the unit's ``period`` and ``direction`` — the exact query
+    is built once from those and handed to the one facade call, so there is nothing to
+    rebuild here. ``error`` names the *kind* of failure and ``detail`` the reason code;
+    SAT's own ``code``/``message``/``state`` are kept verbatim when it supplied them.
+    """
+
+    period: str
+    direction: str
+    status: str
+    request_id: str | None = None
+    request_state: str | None = None
+    code: str | None = None
+    message: str | None = None
+    packages: int = 0
+    xmls: int = 0
+    error: str | None = None
+    detail: str | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +94,16 @@ class ProgressSnapshot:
     completed: int | None = None
     total: int | None = None
     sequence: int = 0
+    #: Which month/direction unit is in flight, when the operation is a multi-unit
+    #: download. ``period`` is the ``YYYY-MM`` label, ``direction`` the catalog value.
+    #: Both are facts the loop set, not a page's guess — a process run leaves them
+    #: ``None``.
+    period: str | None = None
+    direction: str | None = None
+    #: The current execution phase: the use case's own ``Activity`` value
+    #: (``submitting-request``, ``polling``, ``ingesting``, …). Indeterminate by nature,
+    #: which is why it never comes with a percentage.
+    phase: str | None = None
 
     def __post_init__(self) -> None:
         if (self.completed is None) != (self.total is None):
@@ -94,6 +156,12 @@ class OperationReport:
     status: str | None = None
     failed_stage: str | None = None
     stages: tuple[StageCount, ...] = ()
+    #: Extracted CFDI files, counted apart from ``packages``: a package is a SAT
+    #: delivery, an XML is one document inside it. A download report fills both; a
+    #: process report fills ``documents`` and leaves these at zero.
+    xmls: int = 0
+    #: One entry per month/direction unit, in execution order. Empty for a process run.
+    units: tuple[DownloadUnitOutcome, ...] = ()
     #: The report files this run wrote, by *name* only (§11 M4's ``<Cliente>_<AAAAMM>.xlsx``,
     #: §9's ``<Cliente>_DIOT_<AAAAMM>.txt``). A name, never a host path: where a file lives is
     #: the launch's business, and a page that was handed a machine path would be a page that

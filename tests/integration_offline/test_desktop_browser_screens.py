@@ -42,7 +42,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
 from sat_descarga_masiva.domain.enums.request_state import RequestState
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 pytestmark = pytest.mark.skipif(CHROME is None, reason="no headless Chrome available")
 
@@ -84,13 +84,16 @@ _UNTIL = """
   }
   function inputsReady() {
     // Four stored settings and four credential fields: the panel carries both forms.
-    return document.querySelectorAll(".screen-input").length === 8;
+    return document.querySelectorAll(".screen-input").length === 6;
   }
   function refusalShown() {
     return text("#screen-body").indexOf("USA SOLO") >= 0;
   }
   function savedShown() {
-    return text("#screen-body").indexOf("GUARDADO") >= 0;
+    return text("#screen-body").indexOf("CONFIGURACIÓN GUARDADA") >= 0;
+  }
+  function clientShown() {
+    return text("#screen-body").indexOf("CLIENTE SELECCIONADO") >= 0;
   }
   function refusedState() {
     return panelState() === "refused";
@@ -116,8 +119,10 @@ def _provider(tmp_path: Path) -> tuple[DesktopScreenProvider, ScriptedSatGateway
         workdir=tmp_path / "source",
         data_root=build_installation(tmp_path / "datos"),
         gateway=gateway,
+        selected_client="AAA010101AAA",
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider, gateway
 
 
@@ -154,7 +159,7 @@ _OPENS = [
     ("H", "history", "#screen-body", 0),
     ("V", "verify", "[data-check]", 6),
     # Four settings and four credential fields: one screen, two forms.
-    ("C", "configure", ".screen-input", 8),
+    ("C", "configure", ".screen-input", 6),
 ]
 
 
@@ -196,7 +201,15 @@ def test_the_pointer_and_the_keyboard_open_the_same_screen(tmp_path: Path) -> No
 
 _DOWNLOAD = """
   api.click("D");
-  until(periodsReady, function () {
+  until(function () {
+    return document.querySelectorAll('.screen-input[data-field="desde"]').length === 1;
+  }, function () {
+    var desde = document.querySelector('.screen-input[data-field="desde"]');
+    desde.value = "2026-11-01";
+    desde.dispatchEvent(new Event("input", { bubbles: true }));
+    var hasta = document.querySelector('.screen-input[data-field="hasta"]');
+    hasta.value = "2026-11-30";
+    hasta.dispatchEvent(new Event("input", { bubbles: true }));
     api.key("Enter");
     until(doneState, function () {
       api.mark("state", panelState());
@@ -214,6 +227,12 @@ def test_a_download_runs_the_real_use_case_and_reports_it(tmp_path: Path) -> Non
     assert seen.get("state") == "done"
     assert "TERMINADA" in body
     assert "PAQUETES" in body
+    assert "XML" in body
+    # Both directions were executed, and each has its own row: EMITIDOS delivered the three
+    # packages, RECIBIDOS answered the empty-period case explicitly.
+    assert "EMITIDOS" in body
+    assert "RECIBIDOS" in body
+    assert "SIN CFDI EN EL PERIODO" in body
     assert [package.value for package in gateway.downloaded] == ["P1", "P2", "P3"]
 
 
@@ -247,8 +266,10 @@ def test_a_process_run_reports_the_stages_and_lands_in_history(tmp_path: Path) -
     assert "EN CUARENTENA=1" in body
     # No INGESTA: the evidence was extracted when it was downloaded, so this run reads it
     # instead of ingesting a package — the stage list says what happened, not what could.
-    for stage in ("REGISTRO", "FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
+    # No REGISTRO either: onboarding belongs to `[C]`, and Process only reads the profile.
+    for stage in ("FISCAL", "CONTABILIDAD", "EXPORTACIÓN", "DIOT"):
         assert stage in body, stage
+    assert "REGISTRO" not in body, "Process no longer onboards"
     for identifier in ("parsed=", "quarantined=", "onboarding", "ingestion"):
         assert identifier not in body, f"{identifier} is an internal identifier"
     # The run the screen listed is the run the orchestrator persisted.
@@ -272,13 +293,15 @@ _CONFIGURE = """
     field.focus();
     field.value = "/etc/passwd";
     field.dispatchEvent(new Event("input", { bubbles: true }));
+    // Enter never saves: the one write is the `GUARDAR CONFIGURACIÓN` button.
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    document.querySelector("[data-credentials-install]").click();
     until(refusalShown, function () {
       api.mark("refused", text("#screen-body"));
       var second = document.querySelector('.screen-input[data-field="carpeta_descargas"]');
       second.value = "CFDI 2026";
       second.dispatchEvent(new Event("input", { bubbles: true }));
-      second.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      document.querySelector("[data-credentials-install]").click();
       until(savedShown, function () {
         api.mark("saved", text("#screen-body"));
       });
@@ -296,9 +319,8 @@ _PICK_CLIENT = """
         return option.value;
       }).join(","));
       select.value = "BBB010101BBB";
-      select.dispatchEvent(new Event("input", { bubbles: true }));
-      select.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      until(savedShown, function () {
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      until(clientShown, function () {
         api.mark("saved", text("#screen-body"));
       });
     });
@@ -325,7 +347,7 @@ def test_the_client_field_is_a_choice_of_the_installed_taxpayers(tmp_path: Path)
 
     # The empty first option is the panel's "nothing chosen yet", not a taxpayer.
     assert seen.get("options") == ",AAA010101AAA,BBB010101BBB"
-    assert "GUARDADO" in seen.get("saved", ""), "a saved choice says so"
+    assert "CLIENTE SELECCIONADO" in seen.get("saved", ""), "a chosen taxpayer says so"
     assert chosen["cliente"] == "BBB010101BBB"
 
 
@@ -335,7 +357,7 @@ def test_the_form_refuses_a_host_path_and_then_saves_a_folder_name(tmp_path: Pat
         stored = provider.query(ScreenName.CONFIGURE)
 
     assert "USA SOLO UN NOMBRE DE CARPETA" in seen.get("saved", "") + seen.get("refused", "")
-    assert "GUARDADO" in seen.get("saved", ""), "a valid save says so"
+    assert "CONFIGURACIÓN GUARDADA" in seen.get("saved", ""), "a valid save says so"
     values = {field.field: field.value for field in stored.fields}
     assert values["carpeta_descargas"] == "CFDI 2026"
 
@@ -354,6 +376,8 @@ def test_the_credentials_section_masks_the_password_and_offers_the_pickers(tmp_p
     assert seen.get("masked") == "password", "the password is drawn masked"
     assert seen.get("shown") == "text", "VER reveals it for the person typing it"
     assert seen.get("hidden") == "password", "and OCULTAR puts it back"
+    # The fixture's constancia is detected and validated on its own, so no CSF picker is offered:
+    # `ELEGIR CSF` appears only when nothing was found or the detected document failed.
     assert seen.get("picks") == "folder,certificate,private_key"
     assert seen.get("install") == "1"
 
@@ -476,8 +500,14 @@ def _hostile(tmp_path: Path) -> tuple[DesktopScreenProvider, ScriptedSatGateway]
         if path.stem == demo_assets.PROJECTED_UUID:
             path.unlink()
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ("P1",)))
-    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root, gateway=gateway)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source",
+        data_root=root,
+        gateway=gateway,
+        selected_client="AAA010101AAA",
+    )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider, gateway
 
 
@@ -524,8 +554,14 @@ def test_a_screen_without_its_inputs_says_so_and_does_not_run(tmp_path: Path) ->
     """
     gateway = ScriptedSatGateway((RequestState.COMPLETED, "5000", ()))
     root = build_installation(tmp_path / "datos", evidence=False)
-    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root, gateway=gateway)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source",
+        data_root=root,
+        gateway=gateway,
+        selected_client="AAA010101AAA",
+    )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     handle = launch(DemoAppStateProvider(), tmp_path, screens=provider, progress=provider.progress)
     try:
         seen = recorded(handle, "no-assets", _REFUSED)

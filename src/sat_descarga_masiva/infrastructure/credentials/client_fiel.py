@@ -97,7 +97,7 @@ class ClientFielResolver:
         rfc = matched_rfc(paths.root.name, facts)
         ensure_in_force(facts, rfc, now=as_utc(self._clock.now()))
 
-        password = self._password(rfc)
+        password = self._password(rfc, paths.identity)
         key = _read(key_path, problem=SetupProblem.PRIVATE_KEY_UNREADABLE, what="la llave privada")
         identity = self._load(cer, key, password, rfc)
 
@@ -112,15 +112,45 @@ class ClientFielResolver:
             )
         return ResolvedFiel(identity=identity, certificate=cer, private_key=key, password=password)
 
-    def _password(self, rfc: Rfc) -> str:
+    def _password(self, rfc: Rfc, identity: Path) -> str:
+        """The FIEL password: the keyring's, else the client's own ``<RFC>.clave.txt``.
+
+        The file is the convention this application already documents for a scripted run
+        (``cli.descargar`` reads exactly ``identidad/<RFC>.clave.txt``), and an installation
+        that ships one next to its ``.key`` expects a run to use it. Asking a person to type
+        a password that is already on disk — or refusing with ``missing_password`` — was the
+        desktop ignoring a supported source.
+
+        Only the line endings are stripped: a FIEL password may legitimately begin or end
+        with a space, and ``strip()`` would silently hand a wrong secret to the key. The value
+        is never logged, never returned to a surface and never written back; the ``.clave.txt``
+        is read-only here.
+        """
         password = self._vault.get(rfc)
-        if password is None:
+        if password is not None:
+            return password
+        clue = _clue_file(identity, rfc)
+        if clue is not None:
+            try:
+                from_file = clue.read_text(encoding="utf-8").rstrip("\r\n")
+            except (OSError, UnicodeDecodeError) as error:
+                raise SetupError(
+                    "no se pudo leer el archivo de contraseña de la FIEL",
+                    problem=SetupProblem.MISSING_PASSWORD,
+                    detail=f"ilegible: {clue.name}",
+                ) from error
+            if from_file:
+                return from_file
             raise SetupError(
-                "el llavero no tiene la contraseña de la FIEL",
+                "el archivo de contraseña de la FIEL está vacío",
                 problem=SetupProblem.MISSING_PASSWORD,
-                detail=f"RFC: {rfc.value}",
+                detail=f"vacío: {clue.name}",
             )
-        return password
+        raise SetupError(
+            "el llavero no tiene la contraseña de la FIEL",
+            problem=SetupProblem.MISSING_PASSWORD,
+            detail=f"RFC: {rfc.value}",
+        )
 
     def _load(self, cer: bytes, key: bytes, password: str, rfc: Rfc) -> SigningIdentity:
         try:
@@ -185,6 +215,36 @@ def _read(path: Path, *, problem: SetupProblem, what: str) -> bytes:
             problem=problem,
             detail=f"archivo: {path.name}",
         ) from error
+
+
+def _clue_file(identity: Path, rfc: Rfc) -> Path | None:
+    """The client's own password file, when it is there — the documented convention first.
+
+    ``<RFC>.clave.txt`` is the name ``cli.descargar`` reads and the one this application
+    documents. An installation may hold it under another name (``<RFC>.txt``, ``clave.txt``),
+    so the search widens **inside the same ``identidad/`` folder** and only to files whose
+    name says they are a password: it never leaves the taxpayer's folder and never guesses by
+    content, so one client's password can never be read for another.
+    """
+    exact = identity / f"{rfc.value}.clave.txt"
+    try:
+        if exact.is_file():
+            return exact
+        candidates = sorted(
+            path
+            for path in identity.glob("*.txt")
+            if path.is_file()
+            and (
+                path.stem.casefold() == rfc.value.casefold()
+                or "clave" in path.name.casefold()
+                or "password" in path.name.casefold()
+                or "contrasena" in path.name.casefold()
+                or "contraseña" in path.name.casefold()
+            )
+        )
+    except OSError:
+        return None
+    return candidates[0] if candidates else None
 
 
 def as_utc(moment: datetime) -> datetime:

@@ -50,7 +50,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.composition.seed_evidence import seed
 from sat_descarga_masiva.domain.enums.request_state import RequestState
-from support.installation import build_installation
+from support.installation import build_installation, seed_profiles
 
 A = "AAA010101AAA"
 B = "BBB010101BBB"
@@ -61,16 +61,24 @@ CURRENT = NOVEMBER
 
 
 def _provider(
-    tmp_path: Path, *, root: Path | None = None, session: bool = False, gateway: object = None
+    tmp_path: Path,
+    *,
+    root: Path | None = None,
+    session: bool = False,
+    gateway: object = None,
+    selected: str | None = None,
 ) -> DesktopScreenProvider:
     provider = build_screen_provider(
         workdir=tmp_path / "source",
         settings_path=tmp_path / "instalacion" / "configuracion.conf",
         data_root=root,
+        selected_client=selected,
         session=session,
         gateway=gateway,  # type: ignore[arg-type]
     )
     assert isinstance(provider, DesktopScreenProvider)
+    if root is not None:
+        seed_profiles(provider.profiles, root)
     return provider
 
 
@@ -151,7 +159,7 @@ def test_the_periods_are_the_months_this_taxpayer_has_evidence_for(tmp_path: Pat
     root = tmp_path / "datos"
     build_installation(root, A, evidence=False)
     _seed_month(root, A, "2026-10", stamp="2026-10-09T10:00:00")
-    provider = _provider(tmp_path, root=root)
+    provider = _provider(tmp_path, root=root, selected=A)
     try:
         download = provider.query(ScreenName.DOWNLOAD)
         process = provider.query(ScreenName.PROCESS)
@@ -188,7 +196,7 @@ def test_a_month_with_no_evidence_is_not_offered_for_processing(tmp_path: Path) 
     root = tmp_path / "datos"
     build_installation(root, A, evidence=False)
     _seed_month(root, A, "2026-10", stamp="2026-10-09T10:00:00")
-    provider = _provider(tmp_path, root=root)
+    provider = _provider(tmp_path, root=root, selected=A)
     try:
         with pytest.raises(ScreenRequestError):
             provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=NOVEMBER)

@@ -63,7 +63,24 @@ if (-not (Test-Path $wheel)) {
 }
 
 Write-Step "instalar el wheel (con la ventana nativa) en el virtualenv de build"
-& $py -m pip install --quiet --force-reinstall "$wheel[desktop]"
+& $py -m pip install --quiet --upgrade --force-reinstall "$wheel[desktop]"
+
+# La version resuelta **se mide y se exige** aqui: el instalador anterior se congelo con una
+# `cryptography` que no exponia `not_valid_before_utc`, y nada en la salida del build lo decia.
+# Este paso convierte "que version se resolvio" en un dato del artefacto (`versions.txt`) y en
+# una puerta: un entorno que no puede leer un certificado no produce instalador.
+Write-Step "verificar las dependencias resueltas"
+$resolved = & $py -c "import cryptography, satcfdi; print(cryptography.__version__, satcfdi.__version__)"
+if ($LASTEXITCODE -ne 0) { throw "no se pudieron leer las versiones resueltas" }
+$parts = ($resolved -split '\s+')
+$cryptographyVersion = $parts[0]
+$satcfdiVersion = $parts[1]
+Write-Host "    cryptography $cryptographyVersion / satcfdi $satcfdiVersion"
+$minimum = [version]"42.0"
+if ([version]$cryptographyVersion -lt $minimum) {
+    throw ("cryptography $cryptographyVersion no expone not_valid_before_utc (se requiere >= 42): " +
+        "la aplicacion no podria leer el certificado. Borre build\\windows\\venv y reconstruya.")
+}
 
 Write-Step "congelar la aplicacion (onedir, sin consola)"
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
@@ -113,6 +130,15 @@ $setup = Join-Path $here "Output\SAT-Descarga-Masiva-Setup-x64.exe"
 if (-not (Test-Path $setup)) {
     throw "Inno Setup no produjo $setup"
 }
+
+# El dato que el instalador anterior no dejaba en ninguna parte: con que dependencias se
+# congelo. Se escribe junto al `.exe`, asi que se puede leer sin abrir la aplicacion.
+@(
+    "application_version=$Version",
+    "cryptography=$cryptographyVersion",
+    "satcfdi=$satcfdiVersion",
+    "built_at=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+) | Set-Content -Encoding ASCII (Join-Path $here "Output\versions.txt")
 
 $size = [math]::Round((Get-Item $setup).Length / 1MB, 1)
 Write-Step "listo: $setup ($size MB, sin firmar)"

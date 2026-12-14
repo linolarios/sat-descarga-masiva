@@ -1,6 +1,6 @@
 [project]
 name = "sat-descarga-masiva"
-version = "0.1.0"
+version = "0.2.1"
 description = "Hexagonal Python client for the SAT (Mexico) Descarga Masiva SOAP web service."
 readme = "README.md"
 requires-python = ">=3.11"

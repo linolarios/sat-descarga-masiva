@@ -218,12 +218,15 @@ def _installation(tmp_path: Path, *clients: str) -> Path:
     return root
 
 
-def test_the_only_client_makes_the_configuration_complete_without_a_save(tmp_path: Path) -> None:
-    """Nothing is chosen and nothing needs to be: the installation holds exactly one client."""
+def test_the_only_client_is_not_complete_until_it_is_chosen(tmp_path: Path) -> None:
+    """A lone folder is offered, not chosen: the configuration is complete once it is saved."""
     root = _installation(tmp_path, "AAA010101AAA")
     store = SettingsStore(tmp_path / "configuracion.conf", clients=lambda: known_clients(root))
 
     assert store.values()["cliente"] == ""
+    assert store.complete() is False
+
+    assert store.save({"cliente": "AAA010101AAA"}) == ()
     assert store.complete() is True
 
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from sat_descarga_masiva.application.ports.progress import Activity, ProgressReporter
 from sat_descarga_masiva.application.ports.services import Clock
 from sat_descarga_masiva.application.ports.source import SourceArtifactSink
 from sat_descarga_masiva.domain.model.manifest import Manifest, build_manifest
@@ -97,6 +98,7 @@ class SatDownloadClient:
         versions: VersionInfo,
         policy_version: int = 1,
         sink: SourceArtifactSink | None = None,
+        progress: ProgressReporter | None = None,
     ) -> None:
         self._executor = executor
         self._ingester = ingester
@@ -104,6 +106,10 @@ class SatDownloadClient:
         self._versions = versions
         self._policy_version = policy_version
         self._sink = sink
+        #: Optional because the M1 client predates the desktop loop. When present, the
+        #: facade announces the one phase it genuinely owns: storing and extracting a
+        #: package's evidence. That is a real event, not a timer.
+        self._progress = progress
 
     def download(self, query: DownloadQuery) -> DownloadRun:
         """Download, persist the immutable evidence, and stop before extraction (§6, §7).
@@ -143,10 +149,21 @@ class SatDownloadClient:
         results: list[ExtractedXml] = []
         for batch in outcome.batches:
             for package in batch.packages:
+                self._announce_ingestion()
                 manifest = self._manifest(query, package, batch.request_id)
                 results.extend(self._ingester.ingest(package, manifest))
                 artifacts.append(manifest)
         return IngestRun(outcome=outcome, artifacts=tuple(artifacts), extracted=tuple(results))
+
+    def _announce_ingestion(self) -> None:
+        """Tell a listening surface that a package is being stored and extracted.
+
+        A passive observation: the facade never branches on it, and a reporter that
+        raises is a reporter defect (``ProgressReporter`` forbids raising). Announcing
+        before the work is honest — it names the phase the run is entering.
+        """
+        if self._progress is not None:
+            self._progress.waiting(Activity.INGESTING)
 
     def _manifest(self, query: DownloadQuery, package: Package, request_id: RequestId) -> Manifest:
         """One §6 manifest, stamped with the SAT request that produced the package."""

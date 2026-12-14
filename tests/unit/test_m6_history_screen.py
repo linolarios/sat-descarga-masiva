@@ -19,6 +19,7 @@ implies the list survived a restart.
 from __future__ import annotations
 
 import time
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -37,9 +38,11 @@ from sat_descarga_masiva.composition.providers.desktop import (
     DesktopScreenProvider,
     build_screen_provider,
 )
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 PERIOD = Period(2026, 11)
+#: The allowed one-month window against the provider's fixed clock.
+NOVEMBER = (date(2026, 11, 1), date(2026, 11, 30))
 #: §7's run identity: the taxpayer *and* the month, so two clients never share a row.
 RUN_ID = f"process-{DEMO_RFC}-2026-11"
 
@@ -57,9 +60,12 @@ def _provider(tmp_path: Path, *, broken_evidence: bool = False) -> DesktopScreen
         for path in extracted.rglob("*.xml"):
             if path.stem == demo_assets.PROJECTED_UUID:
                 path.unlink()
-    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source", data_root=root, selected_client=DEMO_RFC
+    )
     assert isinstance(provider, ScreenProvider)
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider
 
 
@@ -173,7 +179,10 @@ def test_an_empty_evidence_folder_is_refused_before_any_run_row_exists(
 ) -> None:
     """No evidence is not a failed run: nothing was attempted, so nothing is recorded."""
     root = build_installation(tmp_path, evidence=False)
-    provider = build_screen_provider(workdir=tmp_path / "source", data_root=root)
+    provider = build_screen_provider(
+        workdir=tmp_path / "source", data_root=root, selected_client=DEMO_RFC
+    )
+    seed_launch(provider)
 
     outcome = provider.perform(ScreenName.PROCESS, ScreenAction.RUN, period=PERIOD)
 
@@ -188,7 +197,9 @@ def test_a_download_is_not_listed_as_a_process_run(tmp_path: Path) -> None:
     """The Download flow writes no ``PipelineRun`` in the demo, so it cannot be listed."""
     provider = _provider(tmp_path)
 
-    started = provider.perform(ScreenName.DOWNLOAD, ScreenAction.RUN, period=PERIOD)
+    started = provider.perform(
+        ScreenName.DOWNLOAD, ScreenAction.RUN, desde=NOVEMBER[0], hasta=NOVEMBER[1]
+    )
     assert started.accepted is True
     _settle(provider)
 

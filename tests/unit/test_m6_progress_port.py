@@ -113,11 +113,19 @@ def test_the_recording_double_satisfies_the_port_in_order() -> None:
     ]
 
 
-def test_the_activity_vocabulary_is_the_three_unmeasurable_waits() -> None:
+def test_the_activity_vocabulary_is_the_closed_phase_set() -> None:
+    """The phases a run may report, in the order events define them.
+
+    The first three are §7b's unmeasurable SAT waits. ``downloading-packages`` and
+    ``ingesting`` were added for the desktop's month/direction loop: both are real
+    phases of a run, reported when the engine enters them — never a timer.
+    """
     assert [activity.value for activity in Activity] == [
         "checking-credentials",
         "submitting-request",
         "polling",
+        "downloading-packages",
+        "ingesting",
     ]
 
 
@@ -266,7 +274,7 @@ def _one_day_query() -> DownloadQuery:
     )
 
 
-def test_a_completed_run_reports_credential_submit_and_poll_activity() -> None:
+def test_a_completed_run_reports_credential_submit_poll_and_download_activity() -> None:
     sat = ScriptedSat(_reply(RequestState.COMPLETED, packages=("P1",)))
     reporter = RecordingProgressReporter()
 
@@ -276,6 +284,7 @@ def test_a_completed_run_reports_credential_submit_and_poll_activity() -> None:
         "checking-credentials",
         "submitting-request",
         "polling",
+        "downloading-packages",
     ]
 
 

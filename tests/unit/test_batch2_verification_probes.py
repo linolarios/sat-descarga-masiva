@@ -38,6 +38,7 @@ def _view(tmp_path: Path, probe: object) -> VerificationView:
     provider = build_screen_provider(
         workdir=tmp_path / "source",
         data_root=root,
+        selected_client="AAA010101AAA",
         credentials_probe=probe,  # type: ignore[arg-type]
     )
     try:

@@ -37,7 +37,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.domain.model.perspective import Perspective
 from sat_descarga_masiva.domain.model.value_objects import Rfc, Uuid
-from support.installation import build_installation
+from support.installation import build_installation, seed_profiles
 
 A = "AAA010101AAA"
 B = "BBB010101BBB"
@@ -63,6 +63,8 @@ def _provider(tmp_path: Path) -> DesktopScreenProvider:
         data_root=tmp_path / "datos",
     )
     assert isinstance(provider, DesktopScreenProvider)
+    # Nobody is selected yet, so seed every configured taxpayer: each is chosen explicitly later.
+    seed_profiles(provider.profiles, tmp_path / "datos")
     return provider
 
 
@@ -93,6 +95,14 @@ def _run(provider: DesktopScreenProvider) -> None:
     _settle(provider)
     report = provider.progress.report
     assert report is not None
+    if report.status != "completed":
+        # The report only names the failed stage; the persisted run says why (the stage message).
+        persisted = [
+            (run.run_id, [(stage.stage, stage.message) for stage in run.per_stage])
+            for client in (A, B)
+            for run in provider.runs.for_client(Rfc(client))
+        ]
+        raise AssertionError(f"{report.detail}: {persisted}")
     assert report.status == "completed", report.detail
 
 

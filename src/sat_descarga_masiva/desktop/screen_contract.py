@@ -18,13 +18,15 @@ Rules, the same ones ``contract.py`` keeps:
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, Final
 
 from sat_descarga_masiva.application.ports.desktop_progress import (
     OperationReport,
     ProgressSnapshot,
 )
 from sat_descarga_masiva.application.ports.desktop_screens import (
+    ConfigurationField,
     ConfigurationView,
     DownloadView,
     ExportRecord,
@@ -115,6 +117,7 @@ def screen_view_to_wire(view: ScreenView) -> dict[str, Any]:
             "periods": [_period_to_wire(period) for period in view.periods],
             "available": view.available,
             "detail": view.detail,
+            "blockers": list(view.blockers),
         }
     if isinstance(view, HistoryView):
         return {
@@ -133,12 +136,24 @@ def screen_view_to_wire(view: ScreenView) -> dict[str, Any]:
     if isinstance(view, ConfigurationView):
         return {
             "screen": "configure",
+            # ``readiness`` is `[C]`'s whole point: five prerequisites, each with a code so
+            # the page can say what is done and what the next step is (§4).
+            "readiness": [
+                {"item": item.item, "ready": item.ready, "detail": item.detail}
+                for item in view.readiness
+            ],
+            "hints": list(view.hints),
+            # CSF-derived facts travel as **information**, never as form fields: a field is
+            # something the page draws an input for, and these are values the application
+            # reports. Keeping them out of ``fields`` is what stops a generic renderer from
+            # printing their internal names (P0: CONTRIBUYENTE_RAZON_SOCIAL, REGIMEN, …).
+            "csf": _csf_facts_to_wire(view.fields),
             # ``options`` travels with the field: a value that must be one of a closed
             # set is a choice the page draws as a dropdown, and dropping the set here
             # would leave it drawing a text box for a value only the folder can name.
             # ``read_only`` travels for the same reason: a value the application reports
-            # rather than accepts (the chosen folder, the régimen from the constancia)
-            # must not be drawn as something a person can type into.
+            # rather than accepts (the chosen folder) must not be drawn as something a
+            # person can type into.
             # ``secret``, ``action`` and ``group`` travel because they are *what to draw* and
             # *which form to submit*: without them the page would have to recognise field names
             # to know a password is masked, a value is picked with a dialog, or a field belongs
@@ -155,9 +170,41 @@ def screen_view_to_wire(view: ScreenView) -> dict[str, Any]:
                     "group": field.group,
                 }
                 for field in view.fields
+                if field.field not in _CSF_FACT_FIELDS
             ],
         }
     raise TypeError(f"no wire shape for {type(view).__name__}")
+
+
+#: The `ConfigurationField` names that carry constancia-derived information. They are
+#: projected as :func:`_csf_facts_to_wire` instead of as fields, so the presentation layer
+#: cannot draw them as inputs and cannot print an internal identifier for them. The
+#: provider keeps producing them unchanged — this list is a *projection* concern only.
+_CSF_FACT_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "contribuyente_razon_social",
+        "contribuyente_persona_tipo",
+        "contribuyente_obligaciones",
+        "regimen",
+        "csf_archivo",
+        "csf_estado",
+    }
+)
+
+
+def _csf_facts_to_wire(fields: Sequence[ConfigurationField]) -> dict[str, str | None]:
+    """The constancia's own facts, by presentation-safe key — the single place they travel."""
+    facts: dict[str, str | None] = dict.fromkeys(
+        ("documento", "estado", "razon_social", "persona", "regimen", "obligaciones")
+    )
+    by_name = {field.field: field.value for field in fields if field.field in _CSF_FACT_FIELDS}
+    facts["documento"] = by_name.get("csf_archivo") or None
+    facts["estado"] = by_name.get("csf_estado") or None
+    facts["razon_social"] = by_name.get("contribuyente_razon_social") or None
+    facts["persona"] = by_name.get("contribuyente_persona_tipo") or None
+    facts["regimen"] = by_name.get("regimen") or None
+    facts["obligaciones"] = by_name.get("contribuyente_obligaciones") or None
+    return facts
 
 
 def screen_outcome_to_wire(outcome: ScreenOutcome) -> dict[str, Any]:
@@ -181,6 +228,9 @@ def progress_to_wire(snapshot: ProgressSnapshot, report: OperationReport | None)
         "completed": snapshot.completed,
         "total": snapshot.total,
         "sequence": snapshot.sequence,
+        "period": snapshot.period,
+        "direction": snapshot.direction,
+        "phase": snapshot.phase,
         "report": None
         if report is None
         else {
@@ -189,12 +239,29 @@ def progress_to_wire(snapshot: ProgressSnapshot, report: OperationReport | None)
             "finished": report.finished,
             "packages": report.packages,
             "documents": report.documents,
+            "xmls": report.xmls,
             "detail": report.detail,
             "status": report.status,
             "failed_stage": report.failed_stage,
             "stages": [
                 {"stage": stage.stage, "counts": dict(stage.counts), "message": stage.message}
                 for stage in report.stages
+            ],
+            "units": [
+                {
+                    "period": unit.period,
+                    "direction": unit.direction,
+                    "status": unit.status,
+                    "request_id": unit.request_id,
+                    "request_state": unit.request_state,
+                    "code": unit.code,
+                    "message": unit.message,
+                    "packages": unit.packages,
+                    "xmls": unit.xmls,
+                    "error": unit.error,
+                    "detail": unit.detail,
+                }
+                for unit in report.units
             ],
             "outputs": list(report.outputs),
         },

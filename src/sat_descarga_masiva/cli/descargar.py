@@ -31,7 +31,6 @@ Three boundaries are structural:
 
 from __future__ import annotations
 
-import calendar
 import getpass
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -44,6 +43,8 @@ from typing import Final, Protocol
 from rich.console import Console, Group
 from rich.text import Text
 
+from sat_descarga_masiva.application.policies.download import query_for_month
+from sat_descarga_masiva.application.policies.periods import Month, months_between
 from sat_descarga_masiva.application.ports.progress import ProgressReporter
 from sat_descarga_masiva.application.setup import SetupError
 from sat_descarga_masiva.cli import screen
@@ -54,19 +55,14 @@ from sat_descarga_masiva.cli.options import DownloadOptions, UsageError, parse_d
 from sat_descarga_masiva.cli.rich_reporter import RichProgressReporter
 from sat_descarga_masiva.cli.theme import Theme, console_supports_unicode, default_theme
 from sat_descarga_masiva.cli.version import cli_version
-from sat_descarga_masiva.domain.enums.catalog import (
-    Direction,
-    DocumentStatus,
-    RequestType,
-    ServiceType,
-)
+from sat_descarga_masiva.domain.enums.catalog import Direction
 from sat_descarga_masiva.domain.enums.sat_status import ErrorClassification
 from sat_descarga_masiva.domain.errors import SatClientError
 from sat_descarga_masiva.domain.model.manifest import Manifest
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import DownloadOutcome
 from sat_descarga_masiva.domain.model.source import ExtractedXml
-from sat_descarga_masiva.domain.model.value_objects import DateRange, Period, Rfc
+from sat_descarga_masiva.domain.model.value_objects import Period
 
 __all__ = [
     "EXIT_INCOMPLETE",
@@ -91,9 +87,6 @@ EXIT_INTERRUPTED: Final = 130
 
 DIRECTIONS: Final[tuple[Direction, ...]] = (Direction.EMITIDOS, Direction.RECIBIDOS)
 """Both sides of the ledger, in a fixed order so a rerun issues the same queries."""
-
-_DECEMBER: Final = 12
-"""The only calendar fact this module needs: the year rolls over after month 12."""
 
 _CLEAN: Final[frozenset[ErrorClassification]] = frozenset(
     {ErrorClassification.OK, ErrorClassification.NOT_FOUND}
@@ -407,15 +400,17 @@ def _options_month(options: DownloadOptions, flag: str) -> Period:
 
 
 def _months(desde: Period, hasta: Period) -> tuple[Period, ...]:
-    """Every calendar month from ``desde`` to ``hasta`` inclusive, oldest first."""
-    start = datetime.strptime(desde.value, "%Y-%m")
-    end = datetime.strptime(hasta.value, "%Y-%m")
-    months: list[Period] = []
-    year, month = start.year, start.month
-    while (year, month) <= (end.year, end.month):
-        months.append(Period(f"{year:04d}-{month:02d}"))
-        year, month = (year + 1, 1) if month == _DECEMBER else (year, month + 1)
-    return tuple(months)
+    """Every calendar month from ``desde`` to ``hasta`` inclusive, oldest first.
+
+    The walk itself belongs to ``application.policies.periods`` — one policy for both
+    surfaces — so this only parses the CLI's ``AAAA-MM`` words into its ``Month`` and
+    renders them back. A reversed range is refused by that policy, which is where the
+    desktop's date-range validation lives too.
+    """
+    start, _, start_month = desde.value.partition("-")
+    end, _, end_month = hasta.value.partition("-")
+    months = months_between(Month(int(start), int(start_month)), Month(int(end), int(end_month)))
+    return tuple(Period(month.value) for month in months)
 
 
 def _password(
@@ -455,26 +450,13 @@ def _password(
 def _query(period: Period, direction: Direction, taxpayer: str) -> DownloadQuery:
     """One calendar month for one direction — the query the desktop screen builds.
 
-    ``DocumentStatus.VIGENTE`` is not a preference: an XML request cannot be scoped to
-    cancelled comprobantes. SAT answers ``DocumentStatus.TODOS`` with código 301 ("No se
-    permite la descarga de xml que se encuentren cancelados"), because a cancelled CFDI is
-    only deliverable as Metadata, never as XML. It is what ``_query_for`` sends too. The
-    one deliberate difference is the direction: the screen fixes ``RECIBIDOS``, this
-    binary asks for both sides of the ledger.
+    The construction belongs to ``application.policies.download.query_for_month`` so
+    the CLI and the window cannot drift apart. The one deliberate difference between
+    the two surfaces is *which* directions they ask for: the window asks both sides of
+    the ledger, and so does this binary.
     """
     stamp = datetime.strptime(period.value, "%Y-%m")
-    last_day = calendar.monthrange(stamp.year, stamp.month)[1]
-    return DownloadQuery(
-        service=ServiceType.CFDI,
-        direction=direction,
-        request_type=RequestType.CFDI,
-        date_range=DateRange(
-            datetime(stamp.year, stamp.month, 1),
-            datetime(stamp.year, stamp.month, last_day, 23, 59, 59),
-        ),
-        rfc_solicitante=Rfc(taxpayer),
-        document_status=DocumentStatus.VIGENTE,
-    )
+    return query_for_month(year=stamp.year, month=stamp.month, direction=direction, rfc=taxpayer)
 
 
 def _totals(packages: int, xmls: int, job: _Job, *, theme: Theme) -> Group:

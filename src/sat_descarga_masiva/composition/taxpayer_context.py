@@ -120,9 +120,8 @@ def resolve_taxpayer(
         paths = client_paths(root, chosen)
     except SetupError:
         return Unavailable(reason=STATE_UNAVAILABLE)
-    reason = "selected" if chosen == (selected or "").strip() else "only_one"
     return TaxpayerContext(
-        rfc=rfc, paths=paths, profile=_profile(profiles, rfc), selection_reason=reason
+        rfc=rfc, paths=paths, profile=_profile(profiles, rfc), selection_reason="selected"
     )
 
 

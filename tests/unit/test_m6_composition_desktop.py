@@ -134,6 +134,8 @@ def test_the_header_reads_the_store_the_screens_write(
     monkeypatch.setenv(root.DATA_ROOT_ENV, str(tmp_path))
     screens = root.build_screen_provider()
     try:
+        # A folder that exists is offered, not chosen: the person selects it, as in [C].
+        assert screens.settings.save({"cliente": "AAA010101AAA"}) == ()
         provider = root.build_provider(screens=screens)
         before = provider.app_state()
         # The same repository onboarding writes into — not a copy the header keeps.

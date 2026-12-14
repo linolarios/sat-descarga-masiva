@@ -153,19 +153,18 @@ def known_clients(data_root: Path) -> tuple[str, ...]:
 
 
 def choose_client(known: Sequence[str], wanted: str | None) -> str | None:
-    """The selected client, or the only one there is — never a guess among many.
+    """The client the caller **selected**, when it is one of ``known`` — never a guess.
 
-    The one selection rule, applied to an already-discovered list so the header can pass
-    the folders it just read. An explicit selection is honoured only when it is one of
-    ``known``; failing that, an installation holding exactly one client acts for it;
-    otherwise nobody is selected and the caller says why. A selection whose folder has
-    gone never falls through to *another* taxpayer: that is the difference between "this
-    name is stale" and "act for somebody else".
+    Selection is explicit. An installation holding exactly one client used to act for it
+    without anybody choosing it, which made the Configuration screen display a taxpayer — and
+    its credentials — before the accountant had selected anything, and made the neutral
+    ``SELECCIONAR CARPETA`` entry impossible to keep, because the resolver re-selected the
+    folder on the next read. The only rule now is the saved name, and only while a folder still
+    answers to it. A selection whose folder has gone is *nobody selected*; it never falls
+    through to another taxpayer.
     """
     name = (wanted or "").strip()
-    if name and name in known:
-        return name
-    return known[0] if len(known) == 1 else None
+    return name if name in known else None
 
 
 def select_client(data_root: Path, wanted: str | None) -> str | None:

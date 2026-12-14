@@ -165,6 +165,7 @@ class ExecuteDownloadUseCase:
         packages: list[Package] = []
         total = len(verification.ids_paquetes)
         if total:
+            self._progress.waiting(Activity.DOWNLOADING_PACKAGES)
             self._progress.units_completed(UnitProgress(completed=0, total=total))
         for package_id in verification.ids_paquetes:
             packages.append(self._downloader.download(package_id, query.rfc_solicitante, token))

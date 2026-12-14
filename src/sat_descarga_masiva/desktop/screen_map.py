@@ -26,7 +26,9 @@ type-coercion trivia.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+from datetime import date
 from typing import Final
 
 from sat_descarga_masiva.application.ports.desktop_screens import (
@@ -52,6 +54,7 @@ __all__ = [
     "record_of",
     "screen_of",
     "values_of",
+    "window_of",
 ]
 
 #: The five screens, in the order the menu presents them.
@@ -74,6 +77,7 @@ SCREEN_ACTIONS: Final[Mapping[str, tuple[str, ...]]] = {
         ScreenAction.CHOOSE.value,
         ScreenAction.PICK.value,
         ScreenAction.INSTALL.value,
+        ScreenAction.IMPORT.value,
     ),
 }
 
@@ -143,8 +147,43 @@ def period_of(value: object) -> Period | None:
     return Period(year=year, month=month)
 
 
+def window_of(desde: object, hasta: object) -> tuple[date, date] | None:
+    """The inclusive date window a download action asks for, or ``None`` when absent.
+
+    The wire carries two native ``<input type="date">`` values as ``YYYY-MM-DD``
+    strings. Both must be present together or absent together — a half-specified range
+    is a page defect, not a request. Calendar validity and ordering are checked here so
+    the provider receives a window it can trust; the *future-month* rule needs a clock,
+    so it lives where the clock is (``DesktopScreenProvider``).
+
+    A reversed range is refused here rather than silently reordered: reversing the two
+    dates is a typo, and running it would download months the person did not ask for.
+    """
+    if desde is None and hasta is None:
+        return None
+    if desde is None or hasta is None:
+        raise InvalidScreenParamsError("a date window needs both desde and hasta")
+    start = _date_of(desde, "desde")
+    end = _date_of(hasta, "hasta")
+    if start > end:
+        raise InvalidScreenParamsError("desde is later than hasta")
+    return start, end
+
+
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _date_of(value: object, field: str) -> date:
+    """One ``YYYY-MM-DD`` wire value as a calendar date, or ``InvalidScreenParamsError``."""
+    if not isinstance(value, str) or not _DATE.match(value):
+        raise InvalidScreenParamsError(f"{field} must be a YYYY-MM-DD date")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as error:  # a shape-correct but impossible date, e.g. 2025-02-30
+        raise InvalidScreenParamsError(f"{field} is not a calendar date") from error
+
+
 def record_of(value: object) -> str | None:
-    """A history record id; absent stays absent."""
     if value is None:
         return None
     if not isinstance(value, str) or not value.strip():

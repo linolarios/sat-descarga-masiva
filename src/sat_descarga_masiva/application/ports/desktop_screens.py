@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
@@ -47,6 +47,7 @@ __all__ = [
     "OperationStatus",
     "Period",
     "ProcessView",
+    "ReadinessItem",
     "ScreenAction",
     "ScreenName",
     "ScreenOutcome",
@@ -89,6 +90,10 @@ class ScreenAction(StrEnum):
     CHOOSE = "choose"
     PICK = "pick"
     INSTALL = "install"
+    #: A *content* import that is neither settings nor credentials: the constancia and the
+    #: chart of accounts. It validates before it writes, and the kind travels in ``values``
+    #: exactly as ``PICK``'s does — one action, two artifacts, no new transport verb.
+    IMPORT = "import"
 
 
 class OperationStatus(StrEnum):
@@ -203,11 +208,18 @@ class DownloadView:
 
 @dataclass(frozen=True)
 class ProcessView:
-    """What the processing screen may offer."""
+    """What the processing screen may offer.
+
+    ``blockers`` is the whole checklist, not just ``detail``'s first entry: a person fixes
+    one prerequisite per visit, and a screen that revealed one missing file per attempt is
+    the hidden-prerequisite defect this exists to remove. ``detail`` stays the first entry
+    so every existing consumer keeps working.
+    """
 
     periods: tuple[Period, ...]
     available: bool
     detail: str | None = None
+    blockers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -321,10 +333,34 @@ class ConfigurationField:
 
 
 @dataclass(frozen=True)
+class ReadinessItem:
+    """One prerequisite of the accountant's setup, as a code and whether it holds.
+
+    Codes only — ``contribuyente``, ``fiel``, ``csf``, ``regimen``, ``catalogo`` — because
+    the words belong to the page (§4 #6). ``detail`` explains a *failed* item in the same
+    coded vocabulary the rest of the screen uses.
+    """
+
+    item: str
+    ready: bool
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
 class ConfigurationView:
-    """The configuration screen's current values, in presentation order."""
+    """The configuration screen's current values, in presentation order.
+
+    ``readiness`` is what makes ``[C]`` the first step rather than a form: five
+    prerequisites, each answered from the installation's actual state, so the accountant
+    can see what remains instead of discovering it by attempting an operation.
+    """
 
     fields: tuple[ConfigurationField, ...]
+    readiness: tuple[ReadinessItem, ...] = ()
+    #: Codes a *field* cannot express and a person still needs, e.g. where the password will
+    #: come from (``password_source_file`` / ``password_source_keyring``). Codes, never values:
+    #: the secret itself never leaves the provider.
+    hints: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -385,11 +421,13 @@ class ScreenProvider(Protocol):
         record: str | None = None,
     ) -> ScreenView: ...
 
-    def perform(
+    def perform(  # noqa: PLR0913 (each optional argument is a distinct wire input)
         self,
         screen: ScreenName,
         action: ScreenAction,
         *,
         period: Period | None = None,
         values: Mapping[str, str] | None = None,
+        desde: date | None = None,
+        hasta: date | None = None,
     ) -> ScreenOutcome: ...

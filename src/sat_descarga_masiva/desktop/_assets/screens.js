@@ -82,18 +82,27 @@
     // The credentials form's refusals: one `SetupProblem` each (§7), because each is a
     // different thing to go and fix.
     invalid_rfc: "NO ES UN RFC",
-    missing_certificate: "FALTA EL CERTIFICADO",
-    missing_private_key: "FALTA LA LLAVE PRIVADA",
-    certificate_unreadable: "EL CERTIFICADO NO SE PUEDE LEER",
-    private_key_unreadable: "LA LLAVE NO SE PUEDE LEER",
-    missing_password: "FALTA LA CONTRASEÑA",
-    invalid_password: "LA CONTRASEÑA NO ABRE LA LLAVE",
-    private_key_mismatch: "LA LLAVE NO ES DE ESTE CERTIFICADO",
-    certificate_expired: "EL CERTIFICADO ESTÁ VENCIDO",
+    missing_certificate: "FALTA EL CERTIFICADO: ELIJA EL ARCHIVO .CER",
+    missing_private_key: "FALTA LA LLAVE PRIVADA: ELIJA EL ARCHIVO .KEY",
+    certificate_unreadable: "EL CERTIFICADO NO SE PUEDE LEER: ELIJA OTRO ARCHIVO .CER",
+    private_key_unreadable: "LA LLAVE NO SE PUEDE LEER: ELIJA OTRO ARCHIVO .KEY",
+    missing_password: "FALTA LA CONTRASEÑA DE LA LLAVE: CAPTÚRELA",
+    invalid_password: "LA CONTRASEÑA NO ABRE LA LLAVE: REVÍSELA Y VUELVA A GUARDAR",
+    private_key_mismatch: "LA LLAVE NO CORRESPONDE AL CERTIFICADO: ELIJA EL PAR CORRECTO",
+    certificate_expired: "EL CERTIFICADO ESTÁ VENCIDO: USE UNO VIGENTE",
     certificate_not_yet_valid: "EL CERTIFICADO AÚN NO ENTRA EN VIGOR",
-    rfc_mismatch: "EL CERTIFICADO ES DE OTRO RFC",
-    ambiguous_identity: "HAY DOS PARES DE CREDENCIALES",
+    rfc_mismatch: "EL CERTIFICADO ES DE OTRO RFC: USE EL DEL CONTRIBUYENTE",
+    ambiguous_identity: "HAY DOS PARES DE CREDENCIALES: DEJE SOLO UNO EN LA CARPETA",
     vault_unavailable: "NO HAY LLAVERO DEL SISTEMA: NO SE GUARDÓ NADA",
+    // The constancia's refusals, each with the corrective action it needs.
+    csf_unreadable: "NO SE PUEDE LEER LA CONSTANCIA: ELIJA OTRO ARCHIVO",
+    csf_not_a_constancia: "EL ARCHIVO NO ES UNA CONSTANCIA VÁLIDA: ELIJA EL PDF DEL SAT",
+    csf_rfc_mismatch: "LA CONSTANCIA ES DE OTRO RFC: ELIJA LA DEL CONTRIBUYENTE",
+    csf_import_failed: "NO SE PUDO GUARDAR LA CONSTANCIA: REVISE LOS PERMISOS DE LA CARPETA",
+    csf_unavailable: "FALTA LA CONSTANCIA: ELIJA EL PDF DEL SAT",
+    // Not one of the pair's problems: the disk or the application itself.
+    filesystem_error: "NO SE PUDO ESCRIBIR EN LA CARPETA DE DATOS: REVISE LOS PERMISOS",
+    internal_error: "ERROR INTERNO: REINTENTE; SI PERSISTE, REVISE EL REGISTRO",
     credentials_not_installed: "NO SE PUDIERON INSTALAR: SE CONSERVÓ EL PAR ANTERIOR"
   };
   var STATUS = {
@@ -138,7 +147,7 @@
     root_unavailable: "LA CARPETA ELEGIDA YA NO EXISTE",
     storage_unavailable: "NO SE PUDO ABRIR EL ALMACENAMIENTO",
     // Processing is offered only for a taxpayer with a chart, a constancia and evidence.
-    mapping_unavailable: "FALTA EL CATÁLOGO DE CUENTAS DEL CONTRIBUYENTE",
+    mapping_unavailable: "FALTA EL CATÁLOGO DE CUENTAS: SOLO SE NECESITA PARA PROCESAR. CONFIGÚRELO EN LA CARPETA DEL CONTRIBUYENTE",
     csf_unavailable: "FALTA LA CONSTANCIA DE SITUACIÓN FISCAL",
     no_evidence: "NO HAY EVIDENCIA DESCARGADA PARA ESTE CONTRIBUYENTE",
     // The folder picker's own three answers, plus the two ways a choice can land.
@@ -167,6 +176,26 @@
     // An unexpected exception: a defect, recorded with its traceback rather than classified
     // as a SAT verdict (Q-E). It carries no detail because the detail is a traceback.
     internal_error: "ERROR INTERNO",
+    // The download window's refusals, each a different fix a person can make.
+    missing_date_range: "ELIJA LA FECHA INICIAL Y LA FINAL",
+    reversed_range: "LA FECHA INICIAL ES POSTERIOR A LA FINAL",
+    future_period: "NO SE PUEDE DESCARGAR UN MES FUTURO",
+    invalid_date: "FECHA INVÁLIDA",
+    // A package that could not be retained or extracted: an ingestion failure, distinct
+    // from any SAT verdict about the request.
+    ingestion_error: "NO SE PUDO GUARDAR EL PAQUETE",
+    // The taxpayer's setup, as `[C]` explains it. ``profile_missing`` is the one a person
+    // meets first: onboarding happens in Configuration (§2), never as a side effect of `[P]`.
+    profile_missing: "FALTA CONFIGURAR AL CONTRIBUYENTE (CARGUE SU CSF)",
+    csf_profile_mismatch: "LA CONSTANCIA CAMBIÓ DESDE QUE SE CONFIGURÓ: VUÉLVALA A CARGAR",
+    csf_imported: "CONSTANCIA VALIDADA: CONTRIBUYENTE CONFIGURADO",
+    csf_rfc_mismatch: "LA CONSTANCIA ES DE OTRO RFC",
+    csf_not_a_constancia: "EL ARCHIVO NO ES UNA CONSTANCIA LEGIBLE",
+    csf_unreadable: "NO SE PUDO LEER EL ARCHIVO",
+    csf_import_failed: "NO SE PUDO GUARDAR LA CONSTANCIA NI EL PERFIL",
+    no_csf_chosen: "ELIJA LA CONSTANCIA (CSF)",
+    csf_estado_missing: "FALTA CARGARLA",
+    no_values: "NO HAY NADA QUE GUARDAR",
     // §7's error classifications, which a download report carries as its outcome.
     ok: "COMPLETADA",
     retry: "REINTENTO",
@@ -226,11 +255,36 @@
     BRIDGE_CLOSED: "COMUNICACIÓN CERRADA"
   };
 
-  //: §7b's three unmeasurable waits (`Activity`), as the progress line names them.
+  //: §7b's unmeasurable waits (`Activity`), as the progress line names them. The two
+  //: download phases are real events the engine reports, not a timer.
   var ACTIVITIES = {
     "checking-credentials": "REVISANDO CREDENCIALES",
     "submitting-request": "ENVIANDO SOLICITUD",
-    polling: "CONSULTANDO AL SAT"
+    polling: "CONSULTANDO AL SAT",
+    "downloading-packages": "DESCARGANDO PAQUETES",
+    ingesting: "GUARDANDO LA EVIDENCIA"
+  };
+
+  //: One month × direction unit's status (`DownloadUnitOutcome.status`). ``empty`` is a
+  //: completed request with nothing in the period, so it gets the explicit sentence the
+  //: requirement asks for rather than looking like a failure or an empty success.
+  var UNIT_STATUS = {
+    ok: "OK",
+    empty: "SIN CFDI EN EL PERIODO",
+    failed: "FALLO",
+    not_attempted: "NO INTENTADO"
+  };
+
+  //: The two sides of the ledger, in the words SAT's own catalog uses.
+  var DIRECTIONS = { emitidos: "EMITIDOS", recibidos: "RECIBIDOS" };
+
+  //: `[C]`'s five prerequisites. Codes in the port, words here (§4 #6).
+  var READINESS = {
+    contribuyente: "CONTRIBUYENTE SELECCIONADO",
+    fiel: "FIEL CONFIGURADA",
+    csf: "CSF VALIDADA",
+    regimen: "RÉGIMEN FISCAL",
+    catalogo: "CATÁLOGO DE CUENTAS"
   };
 
   var COPY = {
@@ -238,7 +292,44 @@
     choosing: "ABRIENDO EL SELECTOR DE CARPETAS...",
     picking: "ABRIENDO EL SELECTOR DE ARCHIVOS...",
     installing: "INSTALANDO CREDENCIALES...",
-    install: "INSTALAR CREDENCIALES",
+    importCsf: "VALIDAR E IMPORTAR CSF",
+    importing: "LEYENDO LA CONSTANCIA...",
+    importOk: "CONSTANCIA VALIDADA",
+    importFailed: "NO SE PUDO VALIDAR LA CONSTANCIA",
+    csfDetected: "CONSTANCIA DETECTADA: VALÍDELA CON EL BOTÓN",
+    ready: "LISTO",
+    pending: "PENDIENTE",
+    notFound: "NO ENCONTRADO",
+    passwordFound: "ENCONTRADA (ARCHIVO)",
+    passwordKeyring: "ENCONTRADA (LLAVERO)",
+    passwordMissing: "NO ENCONTRADA",
+    csfValid: "VALIDADA",
+    csfPendingValidation: "PENDIENTE DE VALIDACIÓN",
+    csfError: "ERROR",
+    nextPrefix: "SIGUIENTE:",
+    allReady: "CONFIGURACIÓN COMPLETA",
+    downloadReady: "LISTO PARA DESCARGAR",
+    processReady: "LISTO PARA PROCESAR",
+    pendingChart: "PENDIENTE: CATÁLOGO DE CUENTAS (SOLO PARA PROCESAR)",
+    pendingProcess: "PENDIENTE PARA PROCESAR:",
+    readiness: "ESTADO DE LA CONFIGURACIÓN",
+    install: "GUARDAR CONFIGURACIÓN",
+    saving: "GUARDANDO CONFIGURACIÓN...",
+    saved: "CONFIGURACIÓN GUARDADA",
+    savedSession: "CONFIGURACIÓN GUARDADA PARA ESTA SESIÓN",
+    savedInstalled: "CONFIGURACIÓN GUARDADA Y CREDENCIALES INSTALADAS",
+    saveFailed: "NO SE GUARDÓ LA CONFIGURACIÓN",
+    createdNotSelected: "CREDENCIALES INSTALADAS, PERO NO SE PUDO SELECCIONAR EL CLIENTE",
+    savedNotInstalled: "CONFIGURACIÓN GUARDADA, PERO LAS CREDENCIALES NO SE INSTALARON",
+    createClient: "CREAR CLIENTE",
+    cancelCreate: "CANCELAR",
+    newClient: "NUEVO CLIENTE",
+    clientSelected: "CLIENTE SELECCIONADO",
+    clientCleared: "SIN CLIENTE SELECCIONADO",
+    selectingClient: "CAMBIANDO DE CLIENTE...",
+    installBlocked: "PARA GUARDAR LAS CREDENCIALES: ELIJA EL .CER Y EL .KEY Y CAPTURE LA CONTRASEÑA",
+    credentialsInstalled: "CREDENCIALES INSTALADAS",
+    installFailed: "NO SE PUDIERON INSTALAR LAS CREDENCIALES",
     credentials: "CREDENCIALES DEL SAT",
     confirmReplace: "YA HAY OTRAS CREDENCIALES INSTALADAS PARA ESTE RFC",
     replace: "REEMPLAZAR CREDENCIALES",
@@ -247,11 +338,18 @@
     refused: "NO DISPONIBLE",
     running: "OPERACIÓN EN CURSO",
     noPeriods: "SIN PERIODOS",
-    unselected: "SIN SELECCIONAR",
+    unselected: "SELECCIONAR CARPETA",
     noRuns: "SIN EJECUCIONES EN ESTA SESIÓN",
     noChecks: "SIN COMPROBACIONES",
     downloads: "PAQUETES",
     documents: "DOCUMENTOS",
+    xmls: "XML",
+    startDate: "FECHA INICIAL",
+    endDate: "FECHA FINAL",
+    period: "PERIODO",
+    direction: "DIRECCIÓN",
+    phase: "FASE",
+    unit: "UNIDAD",
     generatedNow: "GENERADO EN ESTA EJECUCIÓN",
     generatedBefore: "DE UNA EJECUCIÓN ANTERIOR",
     missingFile: "ARCHIVO YA NO ESTÁ",
@@ -324,6 +422,51 @@
     }
     var month = MESES[period.month - 1];
     return (month || COPY.nothing) + " " + period.year;
+  }
+
+  //: A unit's month, which the application reports as `YYYY-MM` (the CLI's own label),
+  //: written the way this panel writes every other month. A value this build cannot parse
+  //: is shown verbatim rather than guessed at.
+  function unitPeriodText(value) {
+    if (typeof value !== "string") return COPY.nothing;
+    var match = /^(\d{4})-(\d{2})$/.exec(value);
+    if (!match) return value;
+    var month = MESES[parseInt(match[2], 10) - 1];
+    return (month || COPY.nothing) + " " + match[1];
+  }
+
+  function directionText(code) {
+    return Object.prototype.hasOwnProperty.call(DIRECTIONS, code)
+      ? DIRECTIONS[code]
+      : String(code || COPY.nothing).toUpperCase();
+  }
+
+  function unitStatusText(code) {
+    return Object.prototype.hasOwnProperty.call(UNIT_STATUS, code)
+      ? UNIT_STATUS[code]
+      : String(code || COPY.nothing).toUpperCase();
+  }
+
+  //: The first and last calendar day of a suggested month, as the `YYYY-MM-DD` a native
+  //: date input carries. Choosing a suggestion is a *convenience*: it fills the two date
+  //: fields, which are the only thing the run reads. Computed arithmetically because this
+  //: module may not construct a `Date` — one module owns the clock (B8).
+  function monthBounds(period) {
+    if (!period || typeof period.year !== "number" || typeof period.month !== "number") {
+      return null;
+    }
+    return {
+      desde: period.year + "-" + pad2(period.month) + "-01",
+      hasta: period.year + "-" + pad2(period.month) + "-" + pad2(daysInMonth(period.year, period.month))
+    };
+  }
+
+  function daysInMonth(year, month) {
+    if (month === 2) {
+      var leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+      return leap ? 29 : 28;
+    }
+    return [4, 6, 9, 11].indexOf(month) >= 0 ? 30 : 31;
   }
 
   function countText(value) {
@@ -468,7 +611,15 @@
       activity: null,
       completed: null,
       total: null,
-      report: null
+      report: null,
+      // The download screen's two date fields (`YYYY-MM-DD`, a native date input) and the
+      // unit the application reports it is currently executing. The dates are what the run
+      // sends; the suggestion list only fills them.
+      desde: "",
+      hasta: "",
+      progressPeriod: null,
+      progressDirection: null,
+      phase: null
     };
     if (panel) {
       panel.classList.add("is-open");
@@ -544,6 +695,10 @@
     current.running = false;
     stopPolling();
     draw("error", code);
+    // The header carries the same verdict as the panel. Without this it kept whatever the
+    // request announced before it left ("INSTALANDO…", "LEYENDO LA CONSTANCIA…"), so a
+    // person saw a loading sentence for an operation that had already ended.
+    if (render) render.notice(errorText(code));
   }
 
   function draw(state, code) {
@@ -559,13 +714,200 @@
     if (current.screen === "download" || current.screen === "process") drawPeriods(view);
     else if (current.screen === "history") drawHistory(view);
     else if (current.screen === "verify") drawVerify(view);
-    else drawForm(view);
+    else drawConfiguration(view);
     publish(state);
+  }
+
+  // --- configuration: four sections, one status per component -----------------
+
+  //: `[C]` as the accountant reads it: CONTRIBUYENTE · IDENTIDAD FISCAL · CONSTANCIA ·
+  //: CATÁLOGO. Every status comes from what the provider reported — a file being present
+  //: never paints a ✓ by itself — and the password box exists only when no supported
+  //: password source was found.
+  function drawConfiguration(view) {
+    var fields = {};
+    (Array.isArray(view.fields) ? view.fields : []).forEach(function (f) { fields[f.field] = f; });
+    var readiness = {};
+    (Array.isArray(view.readiness) ? view.readiness : []).forEach(function (i) { readiness[i.item] = i; });
+    var hints = Array.isArray(view.hints) ? view.hints : [];
+    var hasFile = hints.indexOf("password_source_file") >= 0;
+    var hasKeyring = hints.indexOf("password_source_keyring") >= 0;
+    if (!current.draft) current.draft = {};
+
+    function value(name) { return fields[name] ? String(fields[name].value || "") : ""; }
+    function st(item) {
+      var r = readiness[item];
+      if (!r) return COPY.nothing;
+      if (r.ready) return COPY.ready;
+      var said = detailText(r.detail);
+      return said === null ? COPY.pending : said;
+    }
+    function mark(ok) { return ok ? "\u2713" : "\u25CB"; }
+    function row(name) {
+      var f = fields[name];
+      if (!f) return null;
+      var node = el("div", "screen-form-row");
+      node.appendChild(el("span", "name", fieldName(name)));
+      var input = fieldElement(f);
+      input.setAttribute("data-field", name);
+      if (name === "cliente") {
+        // The selection is not a draft: it is the application's state, saved the moment it
+        // changes, and the previous taxpayer's view is cleared before the next one is read.
+        input.value = f.value || "";
+        input.addEventListener("change", function () { selectClient(input.value); });
+      } else {
+        input.value = current.draft[name] !== undefined ? current.draft[name] : f.value || "";
+        input.addEventListener("input", function () { current.draft[name] = input.value; });
+      }
+      input.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          back();
+        } else if (event.key === "Enter") {
+          // Enter never saves: the only write on this screen is `GUARDAR CONFIGURACIÓN`.
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      });
+      node.appendChild(input);
+      if (f.secret === true) node.appendChild(secretToggle(input));
+      if (f.action) node.appendChild(pickButton(f));
+      var error = errorFor(name);
+      if (error) node.appendChild(el("span", "name", error));
+      return node;
+    }
+    function add(node) { if (node) bodyNode.appendChild(node); }
+
+    bodyNode.appendChild(note("CONTRIBUYENTE"));
+    add(row("carpeta_datos"));
+    add(row("cliente"));
+    var creating = current.creating === true;
+    if (!value("cliente")) {
+      // Nobody is selected: the data folder and the taxpayer choice are all there is. No
+      // identity, constancia or catalogue is drawn for a taxpayer that does not exist; the
+      // registration form appears only after `CREAR CLIENTE`.
+      if (!creating) {
+        bodyNode.appendChild(createClientButton(value("carpeta_datos") !== ""));
+        if (footNode) footNode.textContent = "TAB · CAMPO    ESC · VOLVER";
+        paintFocus();
+        focusField(current.index);
+        return;
+      }
+      bodyNode.appendChild(rule());
+      bodyNode.appendChild(note(COPY.newClient));
+      add(row("credencial_rfc"));
+      bodyNode.appendChild(line(value("credencial_cer") ? "✓" : "○", "CERTIFICADO", value("credencial_cer") || COPY.notFound));
+      bodyNode.appendChild(line(value("credencial_llave") ? "✓" : "○", "LLAVE PRIVADA", value("credencial_llave") || COPY.notFound));
+      add(row("credencial_cer"));
+      add(row("credencial_llave"));
+      add(row("credencial_password"));
+      bodyNode.appendChild(installButton());
+      if (!canInstall()) bodyNode.appendChild(note(COPY.installBlocked));
+      bodyNode.appendChild(cancelCreateButton());
+      if (footNode) footNode.textContent = "TAB · CAMPO    ESC · VOLVER";
+      paintFocus();
+      focusField(current.index);
+      return;
+    }
+    add(row("carpeta_descargas"));
+    bodyNode.appendChild(rule());
+
+    bodyNode.appendChild(note("IDENTIDAD FISCAL (FIEL)"));
+    bodyNode.appendChild(line(value("credencial_cer") ? "\u2713" : "\u25CB", "CERTIFICADO", value("credencial_cer") || COPY.notFound));
+    bodyNode.appendChild(line(value("credencial_llave") ? "\u2713" : "\u25CB", "LLAVE PRIVADA", value("credencial_llave") || COPY.notFound));
+    bodyNode.appendChild(line(hasFile || hasKeyring ? "\u2713" : "\u25CB", "CONTRASEÑA", hasFile ? COPY.passwordFound : hasKeyring ? COPY.passwordKeyring : COPY.passwordMissing));
+    bodyNode.appendChild(line(mark(readiness.fiel && readiness.fiel.ready), "IDENTIDAD", st("fiel")));
+    add(row("credencial_cer"));
+    add(row("credencial_llave"));
+    if (!(hasFile || hasKeyring)) add(row("credencial_password"));
+    if (current.confirmReplace) {
+      bodyNode.appendChild(note(COPY.confirmReplace));
+      bodyNode.appendChild(confirmButton());
+    }
+    bodyNode.appendChild(installButton());
+    if (!canInstall()) bodyNode.appendChild(note(COPY.installBlocked));
+    bodyNode.appendChild(rule());
+
+    bodyNode.appendChild(note("CONSTANCIA DE SITUACIÓN FISCAL"));
+    // The constancia travels as *facts* (), never as fields: no internal field
+    // name can be printed and no input is drawn for them.
+    var csfFacts = view.csf || {};
+    var csfName = csfFacts.documento || "";
+    var csfState = csfFacts.estado || "";
+    bodyNode.appendChild(line(csfName ? "\u2713" : "\u25CB", "DOCUMENTO", csfName || COPY.notFound));
+    bodyNode.appendChild(line(csfState === "valid" ? "\u2713" : "\u25CB", "ESTADO", csfState === "valid" ? COPY.csfValid : csfState === "missing" ? COPY.csfPendingValidation : (detailText(csfState) || COPY.csfError)));
+    // The extracted facts, as information — never as form fields: no internal field name is
+    // printed, no input box appears, and nothing is repeated elsewhere on the screen.
+    function fact(label, name) {
+      bodyNode.appendChild(line("", label, value(name) || COPY.nothing));
+    }
+    function factText(label, text) {
+      bodyNode.appendChild(line("", label, text || COPY.nothing));
+    }
+    factText("RAZÓN SOCIAL", csfFacts.razon_social);
+    factText("PERSONA", csfFacts.persona);
+    factText("RÉGIMEN FISCAL", csfFacts.regimen);
+    factText("OBLIGACIONES", csfFacts.obligaciones);
+    // Validation is automatic, so there is no validate button, and no picker while a file is
+    // already detected: the only reason to show `ELEGIR CSF` is that nothing was found — or
+    // that validation failed and another document must be chosen.
+    if (!csfName || (csfState !== "valid" && csfState !== "pending")) {
+      var csfRow = el("div", "screen-form-row");
+      csfRow.appendChild(pickButton({ action: "csf", field: "csf_archivo" }));
+      bodyNode.appendChild(csfRow);
+    }
+    bodyNode.appendChild(rule());
+
+    bodyNode.appendChild(note("CATÁLOGO CONTABLE"));
+    bodyNode.appendChild(line(mark(readiness.catalogo && readiness.catalogo.ready), "CATÁLOGO", st("catalogo")));
+
+    drawOperationStatus(view);
+    if (footNode) footNode.textContent = "TAB · CAMPO    ESC · VOLVER";
+    paintFocus();
+    focusField(current.index);
+  }
+
+  //: Readiness is per operation. Downloading needs the taxpayer and a valid FIEL; processing
+  //: also needs the CSF, the régimen and the chart of accounts. A missing chart is therefore
+  //: a *processing* note, never a reason to call the whole configuration incomplete.
+  var DOWNLOAD_ITEMS = ["contribuyente", "fiel"];
+
+  function drawOperationStatus(view) {
+    var items = Array.isArray(view.readiness) ? view.readiness : [];
+    var blocking = items.filter(function (i) {
+      return DOWNLOAD_ITEMS.indexOf(i.item) >= 0 && !i.ready;
+    });
+    if (blocking.length) {
+      bodyNode.appendChild(note(COPY.nextPrefix + " " + readinessLabel(blocking[0])));
+      return;
+    }
+    bodyNode.appendChild(note(COPY.downloadReady));
+    var rest = items.filter(function (i) {
+      return DOWNLOAD_ITEMS.indexOf(i.item) < 0 && !i.ready;
+    });
+    if (!rest.length) {
+      bodyNode.appendChild(note(COPY.processReady));
+      return;
+    }
+    var chartOnly = rest.length === 1 && rest[0].item === "catalogo";
+    bodyNode.appendChild(
+      note(chartOnly ? COPY.pendingChart : COPY.pendingProcess + " " + readinessLabel(rest[0]))
+    );
+  }
+
+  function readinessLabel(item) {
+    var label = Object.prototype.hasOwnProperty.call(READINESS, item.item) ? READINESS[item.item] : String(item.item).toUpperCase();
+    var said = detailText(item.detail);
+    return said === null ? label : label + " (" + said + ")";
   }
 
   // --- the period screens (download / process) ------------------------------
 
   function drawPeriods(view) {
+    // The download screen asks for an inclusive date range with two native date inputs;
+    // the offered months below are a convenience that fills them, never an authorisation.
+    // The process screen still works in single months, so it draws no date fields.
+    if (current.screen === "download") drawDateWindow();
     var periods = Array.isArray(view.periods) ? view.periods : [];
     if (!periods.length) bodyNode.appendChild(note(COPY.noPeriods));
     periods.forEach(function (period, index) {
@@ -590,11 +932,55 @@
     drawOperation();
   }
 
+  //: The two required dates, as native date inputs. Empty on first render on purpose: a
+  //: prefilled date would be a default the requirement forbids, and the run must send
+  //: exactly what a person chose.
+  function drawDateWindow() {
+    bodyNode.appendChild(dateRow(COPY.startDate, "desde"));
+    bodyNode.appendChild(dateRow(COPY.endDate, "hasta"));
+    bodyNode.appendChild(rule());
+  }
+
+  function dateRow(label, field) {
+    var row = el("div", "screen-form-row");
+    row.appendChild(el("span", "name", label));
+    var input = el("input", "screen-input");
+    input.type = "date";
+    input.setAttribute("data-field", field);
+    input.value = current[field] || "";
+    var remember = function () {
+      current[field] = input.value;
+    };
+    input.addEventListener("input", remember);
+    input.addEventListener("change", remember);
+    // While a date field has focus the global handler lets the field answer; these two
+    // keys are the screen's own — Enter runs the download, Esc goes back.
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        run();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        back();
+      }
+    });
+    row.appendChild(input);
+    return row;
+  }
+
   function drawOperation() {
     if (!bodyNode) return;
     if (current.running) {
       bodyNode.appendChild(line("", "ESTADO", COPY.running));
-      if (current.activity) bodyNode.appendChild(line("", "ACTIVIDAD", activityText(current.activity)));
+      // The unit and phase come from the operation channel (real execution events), so a
+      // person can see *which* month/direction is in flight and what it is doing.
+      if (current.progressPeriod) {
+        bodyNode.appendChild(line("", COPY.period, unitPeriodText(current.progressPeriod)));
+      }
+      if (current.progressDirection) {
+        bodyNode.appendChild(line("", COPY.direction, directionText(current.progressDirection)));
+      }
+      if (current.phase) bodyNode.appendChild(line("", COPY.phase, activityText(current.phase)));
       if (typeof current.completed === "number" && typeof current.total === "number") {
         bodyNode.appendChild(line("", "AVANCE", current.completed + " DE " + current.total));
       }
@@ -615,9 +1001,11 @@
     bodyNode.appendChild(line("", "ESTADO", state));
     if (current.screen === "download") {
       bodyNode.appendChild(line("", COPY.downloads, countText(report.packages)));
+      bodyNode.appendChild(line("", COPY.xmls, countText(report.xmls)));
     } else {
       bodyNode.appendChild(line("", COPY.documents, countText(report.documents)));
     }
+    if (current.screen === "download") drawUnits(report);
     if (report.failed_stage) {
       bodyNode.appendChild(line("", "ETAPA FALLIDA", stageText(report.failed_stage)));
     }
@@ -638,6 +1026,60 @@
     var detail = detailText(report.detail);
     if (detail !== null) bodyNode.appendChild(note(detail));
     if (footNode) footNode.textContent = "ENTER · EJECUTAR    ESC · VOLVER";
+  }
+
+  //: One row per month × direction, in execution order. A unit's counts are its own, so a
+  //: later failure can never hide what an earlier unit retained.
+  function drawUnits(report) {
+    if (!Array.isArray(report.units) || !report.units.length) return;
+    bodyNode.appendChild(rule());
+    report.units.forEach(function (unit) {
+      bodyNode.appendChild(unitRow(unit));
+      var said = unitNote(unit);
+      if (said !== null) bodyNode.appendChild(note(said));
+    });
+  }
+
+  function unitRow(unit) {
+    var name = unitPeriodText(unit.period) + " \u00B7 " + directionText(unit.direction);
+    var value = unitStatusText(unit.status);
+    if (unit.status === "ok") {
+      value =
+        value +
+        "  " +
+        COPY.downloads +
+        "=" +
+        countText(unit.packages) +
+        "  " +
+        COPY.xmls +
+        "=" +
+        countText(unit.xmls);
+    }
+    var row = line(unitSymbol(unit.status), name, value);
+    row.setAttribute("data-unit", String(unit.period) + ":" + String(unit.direction));
+    row.setAttribute("data-unit-status", String(unit.status));
+    if (unit.status === "failed" || unit.status === "not_attempted") row.classList.add("is-quiet");
+    return row;
+  }
+
+  function unitSymbol(status) {
+    if (status === "ok") return "\u2713";
+    if (status === "empty") return "\u25CB";
+    if (status === "failed") return "\u2717";
+    return "\u2014";
+  }
+
+  //: A failed unit's own explanation: the kind of failure, plus SAT's code, message and
+  //: request state when it supplied them. Never a secret — these are the same non-secret
+  //: fields the domain's typed errors carry.
+  function unitNote(unit) {
+    var parts = [];
+    var kind = detailText(unit.error) || detailText(unit.detail);
+    if (kind !== null) parts.push(kind);
+    if (unit.code) parts.push("SAT " + String(unit.code));
+    if (unit.request_state) parts.push("ESTADO " + String(unit.request_state));
+    if (unit.message) parts.push(String(unit.message));
+    return parts.length ? parts.join(" \u00B7 ") : null;
   }
 
   //: A stage's counters, in the order the stage wrote them: `PAQUETES=1  ARCHIVOS=2`.
@@ -761,7 +1203,9 @@
   //: The page owns all three drawings; the provider only says which field is which.
   function fieldElement(field) {
     var options = Array.isArray(field.options) ? field.options : [];
-    if (!options.length) {
+    // `cliente` is always a choice, even with no folder to offer: a typed name is never a
+    // taxpayer, and the neutral option is what "nobody selected" looks like.
+    if (!options.length && field.field !== "cliente") {
       var input = el("input", "screen-input");
       input.type = field.secret === true ? "password" : "text";
       // A read-only field is *reported*, not offered: the folder is chosen with the window's
@@ -820,7 +1264,98 @@
   function pickLabel(action) {
     if (action === "certificate") return "ELEGIR .CER";
     if (action === "private_key") return "ELEGIR .KEY";
+    if (action === "csf") return "ELEGIR CSF";
     return "ELEGIR CARPETA";
+  }
+
+  //: Import the picked constancia: the one action that *creates the taxpayer* here, in
+  //: Configuration, instead of leaving it to a Process run (§2). The provider validates the
+  //: identity and persists the profile; a refusal comes back on the constancia's own field.
+  function importButton() {
+    var button = el("button", "screen-button", COPY.importCsf);
+    button.type = "button";
+    button.setAttribute("data-import", "csf");
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      importArtifact("csf");
+    });
+    return button;
+  }
+
+  function importArtifact(kind) {
+    if (!current || current.running || current.importing) return Promise.resolve(null);
+    // The operation starts *now*, and the panel says so in its own body — not only on the
+    // transient status line, which a person can miss while the request is in flight.
+    current.importing = true;
+    bodyNode.appendChild(note(COPY.importing));
+    if (render) render.notice(COPY.importing);
+    return bridge.invoke("screen_action", {
+      screen: "configure",
+      action: "import",
+      values: { kind: kind }
+    }).then(
+      function (outcome) {
+        current.importing = false;
+        settle(outcome);
+        reportImport(outcome);
+        if (outcome && outcome.accepted === true) {
+          document.dispatchEvent(new CustomEvent("sat:state-changed"));
+        }
+        return outcome;
+      },
+      function (error) {
+        // A transport failure must also *end*: the panel says the validation did not finish
+        // instead of leaving the loading line on screen forever.
+        current.importing = false;
+        failed(error, "action");
+        return null;
+      }
+    );
+  }
+
+  //: The terminal sentence of one import, drawn in the panel so the outcome is visible
+  //: without navigating away. Success names what was extracted; a refusal names the reason.
+  function reportImport(outcome) {
+    if (!current || !bodyNode) return;
+    if (!outcome || typeof outcome !== "object") {
+      bodyNode.appendChild(note(COPY.importFailed));
+      return;
+    }
+    if (outcome.accepted === true) {
+      // The extracted facts are drawn *once*, by the CONSTANCIA section itself (§3.1). The
+      // confirmation only says the validation finished, so razón social/régimen are never
+      // printed twice in the same screen.
+      bodyNode.appendChild(note(COPY.importOk));
+      if (render) render.notice(COPY.importOk);
+      return;
+    }
+    var said = detailText(outcome.detail);
+    var text = COPY.importFailed + (said === null ? "" : ": " + said);
+    bodyNode.appendChild(note(text));
+    // The header must not keep "LEYENDO LA CONSTANCIA…": it says how the import ended, in
+    // the same words as the panel.
+    if (render) render.notice(text);
+  }
+
+  //: The terminal sentence of one pick. Choosing a constancia **is** its validation (§1), so
+  //: the import's own success/refusal sentences are printed here — in the panel *and* on the
+  //: header, which would otherwise stay on "ABRIENDO EL SELECTOR…". A `.cer`, a `.key` or a
+  //: folder keeps the plain "what was chosen" sentence its detail already names.
+  function reportPick(outcome, action) {
+    if (!current || !bodyNode) return;
+    var detail = outcome && typeof outcome === "object" ? String(outcome.detail || "") : "";
+    if (action === "csf" && detail !== "file_chosen") {
+      var said = detail === "csf_imported" ? null : detailText(detail);
+      var text =
+        detail === "csf_imported"
+          ? COPY.importOk
+          : COPY.importFailed + (said === null ? "" : ": " + said);
+      bodyNode.appendChild(note(text));
+      if (render) render.notice(text);
+      return;
+    }
+    var chosen = detailText(detail);
+    if (render) render.notice(chosen === null ? COPY.refused : chosen);
   }
 
   //: Ask the window for a path. The folder and the two files are the same round trip: an
@@ -834,6 +1369,7 @@
     return bridge.invoke("screen_action", params).then(
       function (outcome) {
         settle(outcome);
+        reportPick(outcome, action);
         if (outcome && outcome.accepted === true) {
           document.dispatchEvent(new CustomEvent("sat:state-changed"));
         }
@@ -846,38 +1382,223 @@
     );
   }
 
-  //: The install button: it submits the credentials group, never the settings one.
+  //: Whether the one save has credentials to install: a registration (`CREAR CLIENTE`) always
+  //: does, and an existing client does when both files were picked and not installed yet —
+  //: the provider says so with the `credentials_pending` hint.
+  function installPending() {
+    if (!current) return false;
+    if (current.creating === true) return true;
+    var hints = (current.view && current.view.hints) || [];
+    return hints.indexOf("credentials_pending") >= 0;
+  }
+
+  //: The save's real prerequisites. A save with nothing to install is always possible; one
+  //: that installs needs both file names (picked now or already installed), a password —
+  //: typed here or available from the provider (its hint says *where*, never the value) —
+  //: and, for a new client, the RFC.
+  function canInstall() {
+    if (!current) return false;
+    if (!installPending()) return true;
+    if (current.creating === true && !String(draftOf("credencial_rfc") || "").trim()) return false;
+    if (!draftOf("credencial_cer") || !draftOf("credencial_llave")) return false;
+    if (draftOf("credencial_password")) return true;
+    var hints = (current.view && current.view.hints) || [];
+    for (var i = 0; i < hints.length; i += 1) {
+      if (hints[i] === "password_source_file" || hints[i] === "password_source_keyring") return true;
+    }
+    return false;
+  }
+
+  //: The one main button. It saves the configuration and installs the credentials when there
+  //: are any to install; it is disabled while its prerequisites are unmet, so a click can
+  //: never produce a false success state.
   function installButton() {
     var button = el("button", "screen-button", COPY.install);
     button.type = "button";
     button.setAttribute("data-credentials-install", "true");
+    if (!canInstall()) {
+      button.disabled = true;
+      button.classList.add("is-disabled");
+    }
     button.addEventListener("click", function (event) {
       event.preventDefault();
-      install(false);
+      saveConfiguration(false);
     });
     return button;
   }
 
-  //: Run the credential installation. `confirm` is the person's answer to "there are other
-  //: credentials installed; replace them?", which the provider asks for and never assumes.
-  function install(confirm) {
-    if (!current || current.running) return Promise.resolve(null);
-    if (render) render.notice(COPY.installing);
-    var values = { credencial_rfc: draftOf("credencial_rfc"), credencial_password: draftOf("credencial_password") };
-    if (confirm) values.confirm = "1";
-    return bridge.invoke("screen_action", { screen: "configure", action: "install", values: values }).then(
+  function createClientButton(enabled) {
+    var button = el("button", "screen-button", COPY.createClient);
+    button.type = "button";
+    button.setAttribute("data-create-client", "true");
+    if (!enabled) {
+      button.disabled = true;
+      button.classList.add("is-disabled");
+    }
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      current.creating = true;
+      current.draft = {};
+      current.errors = [];
+      current.index = 0;
+      draw("ready");
+    });
+    return button;
+  }
+
+  function cancelCreateButton() {
+    var button = el("button", "screen-button", COPY.cancelCreate);
+    button.type = "button";
+    button.setAttribute("data-create-cancel", "true");
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      current.creating = false;
+      current.draft = {};
+      current.errors = [];
+      draw("ready");
+    });
+    return button;
+  }
+
+  //: Choose a taxpayer (or the neutral option). The previous taxpayer's view is dropped
+  //: *before* the request leaves, so no file name, status or credential of the old one can
+  //: be on screen while the new one is resolved; the answer redraws from the provider's view.
+  function selectClient(name) {
+    if (!current || current.running || current.installing) return Promise.resolve(null);
+    current.installing = true;
+    current.creating = false;
+    current.draft = {};
+    current.errors = [];
+    current.saved = false;
+    current.detail = null;
+    current.confirmReplace = false;
+    current.view = null;
+    clear(bodyNode);
+    bodyNode.appendChild(note(COPY.selectingClient));
+    if (render) render.notice(COPY.selectingClient);
+    return invokeConfigure("save", { cliente: name }).then(
       function (outcome) {
+        current.installing = false;
         settle(outcome);
-        if (outcome && outcome.accepted === true) {
-          document.dispatchEvent(new CustomEvent("sat:state-changed"));
-        }
+        var ok = outcome && outcome.accepted === true;
+        var text = ok
+          ? (name ? COPY.clientSelected + ": " + name : COPY.clientCleared)
+          : COPY.saveFailed + failureSuffix(outcome);
+        bodyNode.appendChild(note(text));
+        if (render) render.notice(text);
+        if (ok) document.dispatchEvent(new CustomEvent("sat:state-changed"));
         return outcome;
       },
       function (error) {
+        current.installing = false;
         failed(error, "action");
         return null;
       }
     );
+  }
+
+  //: A refused outcome's reason as an actionable sentence: the first field error's code
+  //: (the provider's own) or, failing that, its detail. A code this build does not know
+  //: yields nothing rather than an identifier shown to a person.
+  function failureSuffix(outcome) {
+    var text = failureReason(outcome);
+    return text === null ? "" : ": " + text;
+  }
+
+  function failureReason(outcome) {
+    if (!outcome || typeof outcome !== "object") return null;
+    var errors = Array.isArray(outcome.errors) ? outcome.errors : [];
+    for (var i = 0; i < errors.length; i += 1) {
+      var code = errors[i].reason;
+      if (Object.prototype.hasOwnProperty.call(REASONS, code)) {
+        var named = code === "required" && Object.prototype.hasOwnProperty.call(FIELD_NAMES, errors[i].field);
+        return named ? fieldName(errors[i].field) + ": " + REASONS[code] : REASONS[code];
+      }
+      var said = detailText(code);
+      if (said !== null) return said;
+    }
+    return detailText(outcome.detail);
+  }
+
+  function invokeConfigure(action, values) {
+    return bridge.invoke("screen_action", { screen: "configure", action: action, values: values });
+  }
+
+  //: `GUARDAR CONFIGURACIÓN`: the one save. An existing client saves its settings and then
+  //: installs the picked pair when there is one; a new client installs first (that is what
+  //: creates its folder) and then saves the selection. Success is reported only for the
+  //: steps that really succeeded, and every terminal branch clears the busy state.
+  //: `confirm` answers "replace the installed pair?": the settings step already ran, so
+  //: only the installation is repeated.
+  function saveConfiguration(confirm) {
+    if (!current || current.running || current.installing) return Promise.resolve(null);
+    var creating = current.creating === true;
+    var installing = confirm || installPending();
+    var settings = submitted();
+    var rfc = String(draftOf("credencial_rfc") || "").trim().toUpperCase();
+    var credentials = { credencial_rfc: draftOf("credencial_rfc"), credencial_password: draftOf("credencial_password") };
+    if (confirm) credentials.confirm = "1";
+    current.installing = true;
+    bodyNode.appendChild(note(COPY.saving));
+    if (render) render.notice(COPY.saving);
+
+    function finish(text, outcome, changed) {
+      if (!current) return;
+      current.installing = false;
+      if (outcome) settle(outcome);
+      bodyNode.appendChild(note(text));
+      if (render) render.notice(text);
+      if (changed) document.dispatchEvent(new CustomEvent("sat:state-changed"));
+    }
+    function fail(error) {
+      if (current) current.installing = false;
+      failed(error, "action");
+      return null;
+    }
+    function installed(saved, outcome) {
+      var prefix = saved ? COPY.saved + ". " : "";
+      if (outcome && outcome.accepted === true) {
+        var said = detailText(outcome.detail);
+        var plain = outcome.detail === "credentials_installed" || said === null;
+        finish(plain ? (saved ? COPY.savedInstalled : COPY.credentialsInstalled) : prefix + said, outcome, true);
+      } else if (outcome && outcome.detail === "credentials_confirm_replace") {
+        finish(prefix + detailText(outcome.detail), outcome, saved);
+      } else {
+        finish((saved ? COPY.savedNotInstalled : COPY.installFailed) + failureSuffix(outcome), outcome, saved);
+      }
+      return outcome;
+    }
+
+    if (confirm) {
+      return invokeConfigure("install", credentials).then(function (outcome) { return installed(false, outcome); }, fail);
+    }
+    if (creating) {
+      return invokeConfigure("install", credentials).then(function (outcome) {
+        if (!outcome || outcome.accepted !== true) return installed(false, outcome);
+        settings.cliente = rfc;
+        return invokeConfigure("save", settings).then(function (saved) {
+          if (saved && saved.accepted === true) {
+            current.creating = false;
+            current.draft = {};
+            finish(COPY.savedInstalled, saved, true);
+          } else {
+            finish(COPY.createdNotSelected + failureSuffix(saved), saved, true);
+          }
+          return saved;
+        }, fail);
+      }, fail);
+    }
+    return invokeConfigure("save", settings).then(function (saved) {
+      if (!saved || saved.accepted !== true) {
+        finish(COPY.saveFailed + failureSuffix(saved), saved, false);
+        return saved;
+      }
+      if (!installing) {
+        finish(saved.detail === "saved_for_session" ? COPY.savedSession : COPY.saved, saved, true);
+        return saved;
+      }
+      return invokeConfigure("install", credentials).then(function (outcome) { return installed(true, outcome); }, fail);
+    }, fail);
   }
 
   //: One field's current text: what the person typed, falling back to what the screen showed.
@@ -885,6 +1606,9 @@
     if (current && current.draft && current.draft[field] !== undefined) {
       return current.draft[field];
     }
+    // A registration starts blank: nothing the view carries for another taxpayer's credentials
+    // may pre-fill it, whatever the provider sent.
+    if (current && current.creating === true && field.indexOf("credencial_") === 0) return "";
     var fields = (current && current.view && current.view.fields) || [];
     for (var i = 0; i < fields.length; i += 1) {
       if (fields[i].field === field) return fields[i].value;
@@ -894,6 +1618,7 @@
 
   function drawForm(view) {
     var fields = Array.isArray(view.fields) ? view.fields : [];
+    drawReadiness(view);
     if (!current.draft) current.draft = {};
     if (!fields.length) bodyNode.appendChild(note("SIN CAMPOS"));
     var group = null;
@@ -961,6 +1686,13 @@
     bodyNode.appendChild(rule());
     var formError = errorFor(null);
     if (formError) bodyNode.appendChild(note(formError));
+    // A constancia the application *found* but has not validated yet: the accountant needs
+    // to see that the file is recognised and that one action remains, not an empty row.
+    var csfName = draftOf("csf_archivo");
+    var csfState = draftOf("csf_estado");
+    if (csfName && csfState !== "valid") {
+      bodyNode.appendChild(note(COPY.csfDetected + ": " + String(csfName)));
+    }
     // The pair is on disk and a different one was submitted: a person has to say so, and this
     // is the button that says it. Drawn only when the provider asked (never assumed).
     if (current.confirmReplace) {
@@ -974,14 +1706,50 @@
     }
     if (current.saved) bodyNode.appendChild(note(savedText(current.savedDetail)));
     bodyNode.appendChild(installButton());
-    if (footNode) footNode.textContent = "TAB · CAMPO    ENTER · GUARDAR    ESC · VOLVER";
+    if (!canInstall()) bodyNode.appendChild(note(COPY.installBlocked));
+    if (footNode) footNode.textContent = "TAB · CAMPO    ESC · VOLVER";
     paintFocus();
     focusField(current.index);
   }
 
   //: One heading per form, in the panel's own words.
   function groupTitle(group) {
-    return group === "credenciales" ? COPY.credentials : "CONFIGURACIÓN";
+    if (group === "credenciales") return COPY.credentials;
+    if (group === "contribuyente") return "CONTRIBUYENTE Y CONSTANCIA";
+    return "CONFIGURACIÓN";
+  }
+
+  //: `[C]`'s readiness strip: each prerequisite, and the *next* thing to do. This is what
+  //: makes Configuration a guided first step instead of a form whose gaps a person guesses.
+  function drawReadiness(view) {
+    var items = Array.isArray(view.readiness) ? view.readiness : [];
+    if (!items.length) return;
+    bodyNode.appendChild(note(COPY.readiness));
+    items.forEach(function (item) {
+      var label = Object.prototype.hasOwnProperty.call(READINESS, item.item)
+        ? READINESS[item.item]
+        : String(item.item).toUpperCase();
+      var said = item.ready ? "LISTO" : detailText(item.detail);
+      bodyNode.appendChild(line(item.ready ? "\u2713" : "\u2717", label, said === null ? COPY.nothing : said));
+    });
+    var next = null;
+    for (var i = 0; i < items.length; i += 1) {
+      if (!items[i].ready) {
+        next = items[i];
+        break;
+      }
+    }
+    bodyNode.appendChild(
+      note(
+        next === null
+          ? "CONFIGURACIÓN COMPLETA"
+          : "SIGUIENTE: " +
+              (Object.prototype.hasOwnProperty.call(READINESS, next.item)
+                ? READINESS[next.item]
+                : String(next.item).toUpperCase())
+      )
+    );
+    bodyNode.appendChild(rule());
   }
 
   //: The answer to "replace the pair that is already installed?".
@@ -991,7 +1759,7 @@
     button.setAttribute("data-credentials-confirm", "true");
     button.addEventListener("click", function (event) {
       event.preventDefault();
-      install(true);
+      saveConfiguration(true);
     });
     return button;
   }
@@ -1078,7 +1846,17 @@
       return Promise.resolve(null);
     }
     var params = { screen: screen, action: action };
-    if (current.period) params.period = current.period;
+    if (screen === "download") {
+      // Both dates, and only when both are present: a half-filled range is not a request,
+      // so the provider answers `missing_date_range` instead of the transport refusing a
+      // one-sided parameter. The offered month is never sent — the dates are the request.
+      if (current.desde && current.hasta) {
+        params.desde = current.desde;
+        params.hasta = current.hasta;
+      }
+    } else if (current.period) {
+      params.period = current.period;
+    }
     if (screen === "configure") params.values = submitted();
     if (footNode && (screen === "download" || screen === "process")) {
       footNode.textContent = "ESPERANDO AL MOTOR";
@@ -1132,10 +1910,15 @@
       return;
     }
     if (outcome.accepted !== true) {
-      // Refused, and the reason is the provider's own: a refused run never starts.
+      // Refused, and the reason is the provider's own: a refused run never starts. A code
+      // this build names is written as its sentence; an unknown one is shown uppercased
+      // rather than hidden, so a missing date or a bad range is never a silent no-op.
       current.report = null;
       current.running = false;
-      bodyNode.appendChild(note(String(outcome.detail || COPY.refused).toUpperCase()));
+      var why = detailText(outcome.detail);
+      bodyNode.appendChild(
+        note(why !== null ? why : String(outcome.detail || COPY.refused).toUpperCase())
+      );
       publish("refused");
       return;
     }
@@ -1144,6 +1927,9 @@
     current.activity = null;
     current.completed = null;
     current.total = null;
+    current.progressPeriod = null;
+    current.progressDirection = null;
+    current.phase = null;
     draw("running");
     poll();
   }
@@ -1161,6 +1947,9 @@
           var running = Boolean(snapshot && snapshot.running === true);
           current.running = running;
           current.activity = (snapshot && snapshot.activity) || null;
+          current.progressPeriod = (snapshot && snapshot.period) || null;
+          current.progressDirection = (snapshot && snapshot.direction) || null;
+          current.phase = (snapshot && snapshot.phase) || null;
           current.completed =
             snapshot && typeof snapshot.completed === "number" ? snapshot.completed : null;
           current.total = snapshot && typeof snapshot.total === "number" ? snapshot.total : null;
@@ -1203,6 +1992,15 @@
     if (current.screen === "download" || current.screen === "process") {
       var periods = (current.view && current.view.periods) || [];
       if (periods[current.index]) current.period = periods[current.index];
+    }
+    if (current.screen === "download") {
+      // A suggestion is a convenience: choosing one fills the two required dates, which
+      // are still the only thing the run sends.
+      var bounds = monthBounds(current.period);
+      if (bounds) {
+        current.desde = bounds.desde;
+        current.hasta = bounds.hasta;
+      }
     }
     draw("ready");
   }

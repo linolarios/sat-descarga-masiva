@@ -57,6 +57,8 @@ ACTIVITY_LABELS: dict[Activity, str] = {
     Activity.CHECKING_CREDENTIALS: "verificando credenciales",
     Activity.SUBMITTING_REQUEST: "enviando solicitud al SAT",
     Activity.POLLING: "consultando el estado de la solicitud",
+    Activity.DOWNLOADING_PACKAGES: "descargando paquetes",
+    Activity.INGESTING: "guardando la evidencia",
 }
 """§7b's indeterminate waits: what the run is doing, never how long it will take."""
 

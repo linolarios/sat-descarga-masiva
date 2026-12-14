@@ -46,7 +46,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 from sat_descarga_masiva.composition.seed_evidence import seed
 from sat_descarga_masiva.domain.model.pipeline_run import process_run_id
 from sat_descarga_masiva.domain.model.value_objects import Rfc
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 RFC = "AAA010101AAA"
 NOVEMBER = Period(2026, 11)
@@ -69,8 +69,10 @@ def _provider(tmp_path: Path, root: Path) -> DesktopScreenProvider:
         workdir=tmp_path / "source",
         settings_path=tmp_path / "instalacion" / "configuracion.conf",
         data_root=root,
+        selected_client=RFC,
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     return provider
 
 
@@ -257,7 +259,7 @@ def test_a_run_that_parses_nothing_leaves_the_periods_reports_untouched(tmp_path
         stages = row["per_stage"]
         assert isinstance(stages, list)
         ran = [stage["stage"] for stage in stages]
-        assert ran == ["onboarding", "fiscal"], "export and DIOT did not run"
+        assert ran == ["fiscal"], "export and DIOT did not run"
         assert {"accounting", "export", "diot"}.isdisjoint(ran)
         fiscal = stages[-1]
         assert dict(fiscal["counts"])["parsed"] == 0

@@ -39,7 +39,7 @@ from sat_descarga_masiva.composition.providers.desktop import (
 )
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
 from sat_descarga_masiva.domain.enums.request_state import RequestState
-from support.installation import build_installation
+from support.installation import build_installation, seed_launch
 
 pytestmark = pytest.mark.skipif(CHROME is None, reason="no headless Chrome available")
 
@@ -90,6 +90,7 @@ def surface(tmp_path: Path) -> Iterator[tuple[Any, DesktopScreenProvider]]:
         gateway=gateway,
     )
     assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
     handle = launch(DemoAppStateProvider(), tmp_path, screens=provider, progress=provider.progress)
     try:
         yield handle, provider

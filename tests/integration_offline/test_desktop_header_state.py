@@ -80,6 +80,7 @@ def _provider(root: Path, *, profiles: InMemoryContributorProfileRepository | No
         profiles=profiles if profiles is not None else InMemoryContributorProfileRepository(),
         clock=_Clock(),
         data_root=root,
+        selected=lambda: RFC,
     )
 
 

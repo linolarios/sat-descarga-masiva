@@ -26,6 +26,7 @@ unit test instead of a GUI test.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Mapping
 from enum import StrEnum
@@ -69,9 +70,15 @@ from sat_descarga_masiva.desktop.screen_map import (
     record_of,
     screen_of,
     values_of,
+    window_of,
 )
 
 __all__ = ["ALLOWED_METHODS", "BridgeState", "DesktopBridge"]
+
+#: Where a refused dispatch is *recorded*. The page gets a code and never a traceback; the
+#: operator gets method + screen + the exception type, never parameters (which can carry a
+#: password) and never a taxpayer document.
+_LOGGER = logging.getLogger(__name__)
 
 
 class BridgeState(StrEnum):
@@ -219,11 +226,16 @@ class DesktopBridge:
             return failure(request_id, UNKNOWN_METHOD)
         try:
             view = self._screens.query(screen, period=period, record=record)
+            # Projected inside the guard: serialization is the bridge's own step, and a
+            # defect there must not escape as a bare exception the transport reports as a
+            # generic failure with nothing logged (P0: `[C]` showed ERROR AL PROCESAR).
+            payload = screen_view_to_wire(view)
         except ScreenRequestError:
             return failure(request_id, INVALID_PARAMS)
         except Exception:
+            _LOGGER.exception("screen_query failed for screen %s", screen.value)
             return failure(request_id, OPERATION_FAILED)
-        return result(request_id, screen_view_to_wire(view))
+        return result(request_id, payload)
 
     def screen_action(  # noqa: PLR0911 (one return per refusal: clearer than a status var)
         self, request_id: str, params: Mapping[str, object]
@@ -239,6 +251,7 @@ class DesktopBridge:
             action = action_of(screen, params.get("action"))
             period = period_of(params.get("period"))
             values = values_of(params.get("values"))
+            window = window_of(params.get("desde"), params.get("hasta"))
         except UnknownScreenError:
             return failure(request_id, UNKNOWN_METHOD)
         except (UnknownScreenActionError, InvalidScreenParamsError):
@@ -247,13 +260,20 @@ class DesktopBridge:
             return failure(request_id, BRIDGE_CLOSED)
         if self._screens is None:
             return failure(request_id, UNKNOWN_METHOD)
+        desde, hasta = window if window is not None else (None, None)
         try:
-            outcome = self._screens.perform(screen, action, period=period, values=values)
+            outcome = self._screens.perform(
+                screen, action, period=period, values=values, desde=desde, hasta=hasta
+            )
+            payload = screen_outcome_to_wire(outcome)
         except ScreenRequestError:
             return failure(request_id, INVALID_PARAMS)
         except Exception:
+            _LOGGER.exception(
+                "screen_action failed for screen %s action %s", screen.value, action.value
+            )
             return failure(request_id, OPERATION_FAILED)
-        return result(request_id, screen_outcome_to_wire(outcome))
+        return result(request_id, payload)
 
     def read_progress(
         self, request_id: str, params: Mapping[str, object]

@@ -43,7 +43,7 @@ from sat_descarga_masiva.infrastructure.client_layout import client_paths
 from sat_descarga_masiva.infrastructure.sat.extract.extractor import SafeZipExtractor
 from sat_descarga_masiva.infrastructure.source.filesystem_sink import FilesystemSourceArtifactSink
 
-__all__ = ["build_installation", "chart_yaml", "constancia_for", "write_chart"]
+__all__ = ["build_installation", "chart_yaml", "constancia_for", "seed_profile", "write_chart"]
 
 #: The extraction bounds a launch uses; a fixture gets the same ones, not looser ones.
 _EXTRACTION = ExtractionPolicy(max_total_bytes=64 * 1024 * 1024, max_entries=1_000)
@@ -124,6 +124,115 @@ def build_installation(
     if chart:
         write_chart(root, rfc)
     return root
+
+
+def seed_profile(
+    profiles: object,
+    root: Path,
+    rfc: str = demo_assets.DEMO_RFC,
+    *,
+    nombre: str = "CONTRIBUYENTE DE PRUEBA",
+) -> None:
+    """Persist the profile a **configured** installation has, for tests about something else.
+
+    Onboarding belongs to ``[C]`` (Batch 3): a Process run now only *reads* a profile, so a
+    test that means "a taxpayer with evidence can be processed" has to start from one that
+    was configured. This helper is that starting point — it uses the production parser when
+    the constancia is on disk, and a minimal profile when the test deliberately built an
+    installation *without* a constancia (so the surface still reports ``csf_unavailable``).
+
+    ``profiles`` is the provider's own repository (``provider.profiles``), not a second
+    store: the row is the one a real ``[C]`` import would have written.
+    """
+    from sat_descarga_masiva.domain.model.contributor import (  # noqa: PLC0415 - test support
+        ContributorProfile,
+        ContributorProfileRecord,
+        PersonaTipo,
+        RegimenFiscal,
+        SituacionFiscal,
+    )
+    from sat_descarga_masiva.domain.model.csf import CsfData  # noqa: PLC0415 - test support
+    from sat_descarga_masiva.domain.model.source import sha256_hex  # noqa: PLC0415 - test support
+    from sat_descarga_masiva.domain.model.value_objects import Rfc  # noqa: PLC0415 - test support
+    from sat_descarga_masiva.fiscal.onboarding import (  # noqa: PLC0415 - test support
+        resolve_contributor_profile,
+    )
+    from sat_descarga_masiva.infrastructure.csf.pdf_parser import (  # noqa: PLC0415 - test support
+        PdfCsfParser,
+    )
+
+    client = Rfc(rfc)
+    if profiles.latest(client) is not None:  # type: ignore[attr-defined]
+        # Already configured (a second launch over the same database, or [C] validated the
+        # constancia it detected): profile versions are immutable, so a second v1 would conflict.
+        return
+    constancia = client_paths(root, rfc).identity / "constancia_situacion_fiscal.pdf"
+    if constancia.is_file():
+        content = constancia.read_bytes()
+        csf: CsfData = PdfCsfParser().parse(content)
+        resolution = resolve_contributor_profile(configured_rfc=client, cert_rfc=client, csf=csf)
+        profile = resolution.profile
+    else:
+        content = b""
+        profile = ContributorProfile(
+            rfc=client,
+            nombre=nombre,
+            persona_tipo=PersonaTipo.MORAL,
+            regimen_fiscal=RegimenFiscal(code="601", description="General de Ley"),
+            situacion_fiscal=SituacionFiscal.ACTIVO,
+        )
+    now = datetime(2026, 11, 1, tzinfo=UTC)
+    profiles.save(  # type: ignore[attr-defined]
+        ContributorProfileRecord(
+            profile=profile,
+            csf_hash=sha256_hex(content),
+            csf_obtained_at=now,
+            profile_version=1,
+            recorded_at=now,
+        )
+    )
+
+
+def seed_profiles(profiles: object, root: Path) -> None:
+    """Seed one configured profile per taxpayer folder under ``root``.
+
+    A multi-client installation is a real case (two folders, one selected), and a helper that
+    seeded only the demo RFC would leave "the other taxpayer" unconfigured — which is a
+    different test than the one being written.
+    """
+    from sat_descarga_masiva.infrastructure.client_layout import (  # noqa: PLC0415 - test support
+        discover_clients,
+    )
+
+    for rfc in discover_clients(root):
+        try:
+            seed_profile(profiles, root, rfc)
+        except ValueError:  # a folder that is not an RFC (mappings/, output/) is not a client
+            continue
+
+
+def seed_launch(provider: object) -> None:
+    """Seed the profile for the taxpayer a freshly-built provider acts for.
+
+    Batch 3 moved onboarding into ``[C]``: ``[P]`` now only *reads* a profile, so a suite
+    whose subject is something else (accounting, history, durability) has to start from a
+    configured installation. This helper is that starting point, resolved from the provider
+    itself so a test does not have to repeat the data root.
+    """
+    try:
+        from sat_descarga_masiva.composition.taxpayer_context import (  # noqa: PLC0415 - see above
+            Unavailable,
+        )
+
+        context = provider._context()  # noqa: SLF001 - test support, the provider's resolver
+    except Exception:  # a launch with no installation to resolve
+        return
+    if isinstance(context, Unavailable):
+        return
+    try:
+        seed_profile(provider.profiles, context.paths.root.parent, context.rfc.value)  # type: ignore[attr-defined]
+    except (OSError, ValueError):
+        return
 
 
 def _ingest(source: Path, rfc: Rfc, content: bytes) -> None:

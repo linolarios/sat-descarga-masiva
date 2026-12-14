@@ -96,4 +96,4 @@ def test_the_command_vocabulary_has_no_exit_member() -> None:
 
 
 def test_the_shipped_keys_are_a_closed_set_of_six() -> None:
-    assert menu_map.MENU_KEYS == ("D", "P", "H", "V", "C", "S")
+    assert menu_map.MENU_KEYS == ("C", "D", "P", "H", "V", "S")

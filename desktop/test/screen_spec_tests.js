@@ -33,6 +33,44 @@
     ];
   }
 
+  //: The header the window paints (`render.js`), which must never disagree with the panel.
+  function status() {
+    var node = document.querySelector(".status-label");
+    return node ? node.textContent : null;
+  }
+
+  //: One `[C]` payload, shaped like `screen_contract.screen_view_to_wire`: the settings, the
+  //: credentials form, the five prerequisites and the constancia's facts.
+  //: `options.selected` is the chosen taxpayer (`""` is the neutral `SELECCIONAR CARPETA`),
+  //: `options.offered` the RFC folders on offer and `options.pending` whether a picked pair
+  //: waits to be installed (the provider's `credentials_pending` hint).
+  function configureView(csf, options) {
+    var chosen = options && options.selected !== undefined ? options.selected : "AAA010101AAA";
+    var offered = (options && options.offered) || ["AAA010101AAA"];
+    var hints = ["password_source_file"];
+    if (options && options.pending) hints.push("credentials_pending");
+    return {
+      fields: [
+        { field: "carpeta_datos", value: "sat-datos", options: [], read_only: true, secret: false, action: "folder", group: "configuracion" },
+        { field: "cliente", value: chosen, options: offered, read_only: false, secret: false, action: "", group: "configuracion" },
+        { field: "carpeta_descargas", value: "descargas", options: [], read_only: false, secret: false, action: "", group: "configuracion" },
+        { field: "credencial_rfc", value: "AAA010101AAA", options: [], read_only: false, secret: false, action: "", group: "credenciales" },
+        { field: "credencial_cer", value: "AAA010101AAA.cer", options: [], read_only: true, secret: false, action: "certificate", group: "credenciales" },
+        { field: "credencial_llave", value: "AAA010101AAA.key", options: [], read_only: true, secret: false, action: "private_key", group: "credenciales" },
+        { field: "credencial_password", value: "", options: [], read_only: false, secret: true, action: "", group: "credenciales" }
+      ],
+      readiness: [
+        { item: "contribuyente", ready: true, detail: null },
+        { item: "fiel", ready: true, detail: null },
+        { item: "csf", ready: csf.estado === "valid", detail: csf.estado === "valid" ? null : "profile_missing" },
+        { item: "regimen", ready: csf.estado === "valid", detail: null },
+        { item: "catalogo", ready: true, detail: null }
+      ],
+      hints: hints,
+      csf: csf
+    };
+  }
+
   window.SpecTests = [
     function () {
       window.__script.query = function (id) {
@@ -46,10 +84,22 @@
       return window.SatScreens.open("D").then(function () {
         window.Spec.record("the panel opens", window.SatScreens.isOpen());
         window.Spec.record("the title is the screen's", row(".screen-title") === "DESCARGAR DEL SAT");
-        window.Spec.record("one row per period", rows("[data-period]").length === 3);
+        window.Spec.record("one row per offered month", rows("[data-period]").length === 3);
         window.Spec.record(
-          "the first period is selected",
+          "the first offered month is selected",
           rows("[data-period]")[0].getAttribute("data-selected") === "true"
+        );
+        // The two required dates are native inputs, and they start empty: a prefilled date
+        // would be a default the requirement forbids.
+        window.Spec.record(
+          "there are two date inputs",
+          rows('.screen-input[data-field="desde"]').length === 1 &&
+            rows('.screen-input[data-field="hasta"]').length === 1
+        );
+        window.Spec.record(
+          "the dates start empty",
+          rows('.screen-input[data-field="desde"]')[0].value === "" &&
+            rows('.screen-input[data-field="hasta"]')[0].value === ""
         );
         window.Spec.record("the panel publishes what it is", panel().getAttribute("data-screen") === "download");
         window.Spec.record("the footer promises back", row(".cap-label.l3") === "Volver");
@@ -61,9 +111,10 @@
         window.Spec.record("the action names the screen", params.screen === "download");
         window.Spec.record("the action names run", params.action === "run");
         window.Spec.record(
-          "the action carries the chosen period",
-          Boolean(params.period) && params.period.month === 10
+          "the action sends the typed range",
+          params.desde === "2025-01-15" && params.hasta === "2025-03-10"
         );
+        window.Spec.record("an offered month is not the request", params.period === undefined);
         return window.Envelope(id, {
           accepted: true,
           detail: null,
@@ -73,11 +124,27 @@
           view: null
         });
       };
-      window.Spec.record("a digit moves the selection", window.SatScreens.key("2") === true);
+      // A suggestion is a convenience: a digit fills the two dates with that whole month.
+      window.Spec.record("a digit selects a suggestion", window.SatScreens.key("2") === true);
       window.Spec.record(
-        "the second period is selected",
-        rows(".screen-line")[1].getAttribute("data-selected") === "true"
+        "the suggestion is selected",
+        rows("[data-period]")[1].getAttribute("data-selected") === "true"
       );
+      window.Spec.record(
+        "the suggestion fills the initial date",
+        rows('.screen-input[data-field="desde"]')[0].value === "2026-10-01"
+      );
+      window.Spec.record(
+        "the suggestion fills the final date",
+        rows('.screen-input[data-field="hasta"]')[0].value === "2026-10-31"
+      );
+      // Then a person types any inclusive range; that is exactly what the run sends.
+      var desde = rows('.screen-input[data-field="desde"]')[0];
+      desde.value = "2025-01-15";
+      desde.dispatchEvent(new Event("input", { bubbles: true }));
+      var hasta = rows('.screen-input[data-field="hasta"]')[0];
+      hasta.value = "2025-03-10";
+      hasta.dispatchEvent(new Event("input", { bubbles: true }));
       window.SatScreens.key("Enter");
       return Promise.resolve();
     },
@@ -89,10 +156,13 @@
           return window.Envelope(id, {
             operation: "download",
             running: true,
-            activity: "descargando",
+            activity: "polling",
             completed: null,
             total: null,
             sequence: polls,
+            period: "2026-10",
+            direction: "emitidos",
+            phase: "polling",
             report: null
           });
         }
@@ -103,16 +173,49 @@
           completed: null,
           total: null,
           sequence: polls,
+          period: null,
+          direction: null,
+          phase: null,
           report: {
             operation: "download",
             accepted: true,
             finished: true,
             packages: 3,
             documents: 0,
+            xmls: 4,
             detail: "ok",
             status: null,
             failed_stage: null,
-            stages: []
+            stages: [],
+            outputs: [],
+            units: [
+              {
+                period: "2026-10",
+                direction: "emitidos",
+                status: "ok",
+                request_id: "r1",
+                request_state: "COMPLETED",
+                code: null,
+                message: null,
+                packages: 3,
+                xmls: 4,
+                error: null,
+                detail: null
+              },
+              {
+                period: "2026-10",
+                direction: "recibidos",
+                status: "empty",
+                request_id: "r2",
+                request_state: "COMPLETED",
+                code: null,
+                message: null,
+                packages: 0,
+                xmls: 0,
+                error: null,
+                detail: "not_found"
+              }
+            ]
           }
         });
       };
@@ -122,6 +225,17 @@
           body().textContent.indexOf("TERMINADA") >= 0
         );
         window.Spec.record("the package count is the report's", body().textContent.indexOf("3") >= 0);
+        window.Spec.record("the XML count is its own", body().textContent.indexOf("XML") >= 0);
+        window.Spec.record(
+          "every unit is drawn, both directions",
+          rows("[data-unit]").length === 2 &&
+            body().textContent.indexOf("EMITIDOS") >= 0 &&
+            body().textContent.indexOf("RECIBIDOS") >= 0
+        );
+        window.Spec.record(
+          "an empty period says so, and is not a failure",
+          body().textContent.indexOf("SIN CFDI EN EL PERIODO") >= 0
+        );
         window.Spec.record("the panel says it is done", state() === "done");
         return Promise.resolve();
       });
@@ -134,6 +248,422 @@
         row(".cap-label.l3") === "Volver"
       );
       return Promise.resolve();
+    },
+    // The header is not decoration: it names the state of the *system*, so it has to say how
+    // an operation ended — success or failure — instead of keeping whatever the request
+    // announced on its way out. Both branches are driven here: an install that lands and one
+    // that is refused, each read from the real status line.
+    function () {
+      var answer = { result: null };
+      var pending = { csf: { documento: null, estado: "missing" } };
+      window.__script.query = function (id) {
+        return window.Envelope(id, configureView(pending.csf, { pending: true }));
+      };
+      window.__script.action = function (id, params) {
+        // The one save writes the settings first and installs second: the install is the
+        // step this spec reads, so the settings step is simply accepted.
+        if (params.action === "save") {
+          return window.Envelope(id, {
+            accepted: true, detail: "saved", stages: [], result: null, errors: [],
+            view: configureView(pending.csf, { pending: true })
+          });
+        }
+        window.Spec.record("the button sends the install action", params.action === "install");
+        return window.Envelope(id, answer.result);
+      };
+      return window.SatScreens.open("C").then(function () {
+        var button = document.querySelector("[data-credentials-install]");
+        window.Spec.record(
+          "the install button is pressable when the form holds a pair",
+          button !== null && button.disabled === false
+        );
+        answer.result = {
+          accepted: true,
+          detail: "credentials_installed",
+          stages: [],
+          result: null,
+          errors: [],
+          view: configureView({ documento: null, estado: "missing" }, { pending: true })
+        };
+        button.click();
+        return wait(60);
+      }).then(function () {
+        window.Spec.record(
+          "a successful installation reaches the header",
+          status() === "CONFIGURACIÓN GUARDADA Y CREDENCIALES INSTALADAS"
+        );
+        window.Spec.record(
+          "no loading sentence survives success",
+          body().textContent.indexOf("INSTALANDO CREDENCIALES") < 0
+        );
+        answer.result = {
+          accepted: false,
+          detail: "invalid_password",
+          stages: [],
+          result: null,
+          errors: [{ field: "credencial_password", reason: "invalid_password" }],
+          view: configureView({ documento: null, estado: "missing" }, { pending: true })
+        };
+        document.querySelector("[data-credentials-install]").click();
+        return wait(60);
+      }).then(function () {
+        // Settings were saved but the pair was not installed: the sentence must not claim
+        // an installation, and it names the corrective action.
+        window.Spec.record(
+          "a refused installation reaches the header",
+          status().indexOf("CONFIGURACIÓN GUARDADA, PERO LAS CREDENCIALES NO SE INSTALARON") === 0 &&
+            status().indexOf("LA CONTRASEÑA NO ABRE LA LLAVE") >= 0
+        );
+        window.Spec.record(
+          "a refused installation is drawn in the panel",
+          body().textContent.indexOf("LAS CREDENCIALES NO SE INSTALARON") >= 0
+        );
+        window.Spec.record(
+          "a refusal never claims the credentials were installed",
+          status().indexOf("CREDENCIALES INSTALADAS") < 0
+        );
+        window.Spec.record(
+          "no loading sentence survives a refusal",
+          body().textContent.indexOf("INSTALANDO CREDENCIALES") < 0
+        );
+      });
+    },
+    // Choosing a constancia **is** its validation (§1). The panel and the header both say how
+    // it ended, and the loading line is gone either way — a refusal is a terminal answer too.
+    function () {
+      var answer = { result: null };
+      window.__script.query = function (id) {
+        return window.Envelope(id, configureView({ documento: null, estado: "missing" }));
+      };
+      window.__script.action = function (id, params) {
+        window.Spec.record(
+          "choosing the constancia is a pick",
+          params.action === "pick" && params.values.file === "csf"
+        );
+        return window.Envelope(id, answer.result);
+      };
+      return window.SatScreens.open("C").then(function () {
+        var picker = document.querySelector('[data-pick="csf"]');
+        window.Spec.record("a missing constancia offers the picker", picker !== null);
+        answer.result = {
+          accepted: false,
+          detail: "csf_rfc_mismatch",
+          stages: [],
+          result: null,
+          errors: [{ field: "csf_archivo", reason: "csf_rfc_mismatch" }],
+          view: configureView({ documento: "ajena.pdf", estado: "csf_rfc_mismatch" })
+        };
+        picker.click();
+        return wait(60);
+      }).then(function () {
+        window.Spec.record(
+          "a refused constancia reaches the header",
+          status().indexOf("NO SE PUDO VALIDAR LA CONSTANCIA") === 0
+        );
+        window.Spec.record(
+          "the refusal names its reason in the panel",
+          body().textContent.indexOf("LA CONSTANCIA ES DE OTRO RFC") >= 0
+        );
+        window.Spec.record(
+          "no loading sentence survives the refusal",
+          body().textContent.indexOf("ABRIENDO EL SELECTOR") < 0
+        );
+        answer.result = {
+          accepted: true,
+          detail: "csf_imported",
+          stages: [],
+          result: null,
+          errors: [],
+          view: configureView({
+            documento: "constancia_situacion_fiscal.pdf",
+            estado: "valid",
+            razon_social: "ACME SA DE CV",
+            persona: "Persona Moral",
+            regimen: "601",
+            obligaciones: null
+          })
+        };
+        document.querySelector('[data-pick="csf"]').click();
+        return wait(60);
+      }).then(function () {
+        window.Spec.record("a validated constancia reaches the header", status() === "CONSTANCIA VALIDADA");
+        window.Spec.record(
+          "the validated document is drawn",
+          body().textContent.indexOf("constancia_situacion_fiscal.pdf") >= 0
+        );
+        window.Spec.record(
+          "no loading sentence survives the import",
+          body().textContent.indexOf("ABRIENDO EL SELECTOR") < 0
+        );
+        window.SatScreens.close();
+      });
+    },
+    // `SELECCIONAR CARPETA` is a neutral state, not a taxpayer: only the data folder and the
+    // taxpayer choice are drawn, the registration form exists only after `CREAR CLIENTE`, and
+    // cancelling it returns to the neutral state without ever having asked the application.
+    function () {
+      var actions = [];
+      window.__script.query = function (id) {
+        return window.Envelope(
+          id,
+          configureView({ documento: null, estado: "missing" }, { selected: "", offered: ["AAA010101AAA", "BBB020202BBB"] })
+        );
+      };
+      window.__script.action = function (id, params) {
+        actions.push(params.action);
+        return window.Envelope(id, { accepted: true, detail: "saved", stages: [], result: null, errors: [], view: null });
+      };
+      return window.SatScreens.open("C").then(function () {
+        var text = body().textContent;
+        window.Spec.record(
+          "the neutral state offers the data folder and the taxpayer choice",
+          rows('[data-field="carpeta_datos"]').length === 1 && rows('[data-field="cliente"]').length === 1
+        );
+        window.Spec.record(
+          "the neutral option is the selected one",
+          rows('[data-field="cliente"]')[0].value === ""
+        );
+        window.Spec.record(
+          "no taxpayer data is drawn with nobody selected",
+          rows('[data-field="credencial_cer"]').length === 0 &&
+            rows('[data-field="credencial_llave"]').length === 0 &&
+            rows('[data-field="carpeta_descargas"]').length === 0 &&
+            text.indexOf("AAA010101AAA.cer") < 0 &&
+            text.indexOf("CONSTANCIA DE SITUACIÓN FISCAL") < 0 &&
+            text.indexOf("ESTADO DE LA CONFIGURACIÓN") < 0
+        );
+        window.Spec.record("nothing can be saved or installed yet", rows("[data-credentials-install]").length === 0);
+        window.Spec.record(
+          "the registration form is not drawn before CREAR CLIENTE",
+          rows('[data-field="credencial_rfc"]').length === 0 && rows("[data-create-client]").length === 1
+        );
+        window.Spec.record(
+          "CREAR CLIENTE is the explicit action",
+          rows("[data-create-client]")[0].textContent === "CREAR CLIENTE"
+        );
+        rows("[data-create-client]")[0].click();
+        window.Spec.record(
+          "CREAR CLIENTE opens the registration form",
+          rows('[data-field="credencial_rfc"]').length === 1 && rows("[data-credentials-install]").length === 1
+        );
+        window.Spec.record(
+          "the one main button is GUARDAR CONFIGURACIÓN",
+          rows("[data-credentials-install]")[0].textContent === "GUARDAR CONFIGURACIÓN"
+        );
+        window.Spec.record(
+          "the incomplete registration cannot be saved",
+          rows("[data-credentials-install]")[0].disabled === true
+        );
+        rows("[data-create-cancel]")[0].click();
+        window.Spec.record(
+          "cancelling returns to the neutral state",
+          rows('[data-field="credencial_rfc"]').length === 0 && rows("[data-create-client]").length === 1
+        );
+        window.Spec.record("opening and cancelling the form asks nothing of the application", actions.length === 0);
+        window.SatScreens.close();
+      });
+    },
+    // Switching taxpayers drops the previous view before the request leaves: while the new one
+    // is being resolved nothing of the old one is on screen, and the answer is the new one's.
+    function () {
+      var during = { text: null, status: null };
+      var other = configureView({ documento: "constancia-b.pdf", estado: "valid" }, { selected: "BBB020202BBB", offered: ["AAA010101AAA", "BBB020202BBB"] });
+      other.fields[3].value = "BBB020202BBB";
+      other.fields[4].value = "BBB020202BBB.cer";
+      other.fields[5].value = "BBB020202BBB.key";
+      window.__script.query = function (id) {
+        return window.Envelope(
+          id,
+          configureView({ documento: "constancia-a.pdf", estado: "valid" }, { offered: ["AAA010101AAA", "BBB020202BBB"] })
+        );
+      };
+      window.__script.action = function (id, params) {
+        window.Spec.record(
+          "choosing a taxpayer saves exactly the choice",
+          params.action === "save" && params.values.cliente === "BBB020202BBB"
+        );
+        during.text = body().textContent;
+        during.status = status();
+        return window.Envelope(id, { accepted: true, detail: "saved", stages: [], result: null, errors: [], view: other });
+      };
+      return window.SatScreens.open("C").then(function () {
+        window.Spec.record("the first taxpayer is drawn", body().textContent.indexOf("AAA010101AAA.cer") >= 0);
+        var select = rows('[data-field="cliente"]')[0];
+        select.value = "BBB020202BBB";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        return wait(60);
+      }).then(function () {
+        window.Spec.record(
+          "no file of the previous taxpayer is on screen while the new one resolves",
+          during.text !== null &&
+            during.text.indexOf("AAA010101AAA") < 0 &&
+            during.text.indexOf("constancia-a.pdf") < 0 &&
+            during.text.indexOf("CAMBIANDO DE CLIENTE") >= 0
+        );
+        window.Spec.record("the header says the switch is in progress", during.status === "CAMBIANDO DE CLIENTE...");
+        var text = body().textContent;
+        window.Spec.record(
+          "the new taxpayer's files and constancia are drawn",
+          text.indexOf("BBB020202BBB.cer") >= 0 && text.indexOf("constancia-b.pdf") >= 0
+        );
+        window.Spec.record(
+          "nothing of the previous taxpayer survives the switch",
+          text.indexOf("AAA010101AAA.cer") < 0 &&
+            text.indexOf("AAA010101AAA.key") < 0 &&
+            text.indexOf("constancia-a.pdf") < 0
+        );
+        window.Spec.record("the switch is reported", status() === "CLIENTE SELECCIONADO: BBB020202BBB");
+        window.SatScreens.close();
+      });
+    },
+    // `GUARDAR CONFIGURACIÓN` is one workflow: one save and one install per click, in that
+    // order, and a second click while it is in flight starts nothing.
+    function () {
+      var calls = [];
+      window.__script.query = function (id) {
+        return window.Envelope(id, configureView({ documento: null, estado: "missing" }, { pending: true }));
+      };
+      window.__script.action = function (id, params) {
+        calls.push(params.action);
+        return window.Envelope(id, {
+          accepted: true,
+          detail: params.action === "install" ? "credentials_installed" : "saved",
+          stages: [],
+          result: null,
+          errors: [],
+          view: configureView({ documento: null, estado: "missing" }, { pending: true })
+        });
+      };
+      return window.SatScreens.open("C").then(function () {
+        var button = rows("[data-credentials-install]")[0];
+        button.click();
+        button.click();
+        return wait(80);
+      }).then(function () {
+        window.Spec.record("one click runs one save then one install", calls.join(",") === "save,install");
+        window.Spec.record(
+          "the single outcome is reported as saved and installed",
+          status() === "CONFIGURACIÓN GUARDADA Y CREDENCIALES INSTALADAS"
+        );
+        window.Spec.record(
+          "no saving sentence survives the outcome",
+          body().textContent.indexOf("GUARDANDO CONFIGURACIÓN") < 0 && status().indexOf("GUARDANDO") < 0
+        );
+        window.SatScreens.close();
+      });
+    },
+    // Each known installation failure is its own sentence, with the corrective action, drawn in
+    // the panel and on the header. A code the page does not know is never printed as an
+    // identifier, and no sentence claims an installation that did not happen.
+    function () {
+      var cases = [
+        ["missing_certificate", "FALTA EL CERTIFICADO"],
+        ["certificate_unreadable", "EL CERTIFICADO NO SE PUEDE LEER"],
+        ["missing_private_key", "FALTA LA LLAVE PRIVADA"],
+        ["private_key_unreadable", "LA LLAVE NO SE PUEDE LEER"],
+        ["missing_password", "FALTA LA CONTRASEÑA DE LA LLAVE"],
+        ["invalid_password", "LA CONTRASEÑA NO ABRE LA LLAVE"],
+        ["private_key_mismatch", "LA LLAVE NO CORRESPONDE AL CERTIFICADO"],
+        ["rfc_mismatch", "EL CERTIFICADO ES DE OTRO RFC"],
+        ["csf_unavailable", "FALTA LA CONSTANCIA"],
+        ["csf_unreadable", "NO SE PUEDE LEER LA CONSTANCIA"],
+        ["csf_not_a_constancia", "EL ARCHIVO NO ES UNA CONSTANCIA VÁLIDA"],
+        ["csf_rfc_mismatch", "LA CONSTANCIA ES DE OTRO RFC"],
+        ["filesystem_error", "REVISE LOS PERMISOS"],
+        ["internal_error", "ERROR INTERNO"]
+      ];
+      var next = { code: null };
+      var seen = {};
+      window.__script.query = function (id) {
+        return window.Envelope(id, configureView({ documento: null, estado: "missing" }, { pending: true }));
+      };
+      window.__script.action = function (id, params) {
+        if (params.action === "save") {
+          return window.Envelope(id, { accepted: true, detail: "saved", stages: [], result: null, errors: [], view: null });
+        }
+        return window.Envelope(id, {
+          accepted: false,
+          detail: next.code,
+          stages: [],
+          result: null,
+          errors: [{ field: "credenciales", reason: next.code }],
+          view: configureView({ documento: null, estado: "missing" }, { pending: true })
+        });
+      };
+      function attempt(index) {
+        if (index >= cases.length) return Promise.resolve();
+        next.code = cases[index][0];
+        rows("[data-credentials-install]")[0].click();
+        return wait(50).then(function () {
+          var shown = status() || "";
+          seen[cases[index][0]] = shown;
+          window.Spec.record(
+            "the failure " + cases[index][0] + " has its own actionable sentence",
+            shown.indexOf(cases[index][1]) >= 0 && body().textContent.indexOf(cases[index][1]) >= 0
+          );
+          window.Spec.record(
+            "the failure " + cases[index][0] + " is never drawn as an identifier",
+            shown.indexOf(cases[index][0]) < 0 && shown.indexOf("CREDENCIALES INSTALADAS") < 0
+          );
+          return attempt(index + 1);
+        });
+      }
+      return window.SatScreens.open("C").then(function () {
+        return attempt(0);
+      }).then(function () {
+        var distinct = {};
+        Object.keys(seen).forEach(function (code) {
+          distinct[seen[code]] = true;
+        });
+        window.Spec.record("no two failures collapse into one message", Object.keys(distinct).length === cases.length);
+        window.SatScreens.close();
+      });
+    },
+    // An unexpected failure (the transport itself failing) is a terminal answer as well: the
+    // loading sentence goes, the error is drawn safely, and the panel is not left busy — a
+    // second attempt is sent instead of being swallowed.
+    function () {
+      var sent = [];
+      var mode = { fail: true };
+      window.__script.query = function (id) {
+        return window.Envelope(id, configureView({ documento: null, estado: "missing" }, { pending: true }));
+      };
+      window.__script.action = function (id, params) {
+        sent.push(params.action);
+        if (mode.fail) {
+          return { id: id, ok: false, error: { code: "OPERATION_FAILED", message: "Traceback: secret-key-material" } };
+        }
+        return window.Envelope(id, { accepted: true, detail: "saved", stages: [], result: null, errors: [], view: null });
+      };
+      return window.SatScreens.open("C").then(function () {
+        rows("[data-credentials-install]")[0].click();
+        return wait(60);
+      }).then(function () {
+        var text = body().textContent;
+        window.Spec.record("the unexpected failure is drawn as an error", state() === "error");
+        window.Spec.record(
+          "the unexpected failure is a safe sentence",
+          text.indexOf("ERROR AL PROCESAR") >= 0 &&
+            text.indexOf("Traceback") < 0 &&
+            text.indexOf("secret-key-material") < 0 &&
+            (status() || "").indexOf("secret-key-material") < 0
+        );
+        window.Spec.record(
+          "no loading sentence survives the unexpected failure",
+          text.indexOf("GUARDANDO CONFIGURACIÓN") < 0 && (status() || "").indexOf("GUARDANDO") < 0
+        );
+        window.Spec.record("the header carries the same verdict", status() === "ERROR AL PROCESAR");
+        window.SatScreens.close();
+        mode.fail = false;
+        return window.SatScreens.open("C");
+      }).then(function () {
+        sent.length = 0;
+        rows("[data-credentials-install]")[0].click();
+        return wait(60);
+      }).then(function () {
+        window.Spec.record("the next attempt is sent: nothing was left busy", sent[0] === "save");
+        window.SatScreens.close();
+      });
     }
   ];
 })();

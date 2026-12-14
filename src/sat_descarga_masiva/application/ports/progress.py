@@ -31,11 +31,19 @@ __all__ = ["Activity", "ProgressReporter", "UnitProgress"]
 
 
 class Activity(StrEnum):
-    """The unmeasurable SAT waits a use case can be inside of (§7b)."""
+    """The unmeasurable SAT waits a use case can be inside of (§7b).
+
+    ``DOWNLOADING_PACKAGES`` and ``INGESTING`` are additions for the desktop's
+    month/direction loop: both are real phases of a run (the engine is fetching a
+    package, or the facade is storing/extracting it), and reporting them is what lets
+    a window say *what* it is waiting on without inventing a percentage.
+    """
 
     CHECKING_CREDENTIALS = "checking-credentials"
     SUBMITTING_REQUEST = "submitting-request"
     POLLING = "polling"
+    DOWNLOADING_PACKAGES = "downloading-packages"
+    INGESTING = "ingesting"
 
 
 @dataclass(frozen=True)
