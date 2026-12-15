@@ -163,6 +163,28 @@ def test_no_data_root_is_a_fact_and_not_a_default(tmp_path: Path) -> None:
     assert state.credentials.state is CredentialState.NOT_CONFIGURED
 
 
+def test_a_folder_and_a_client_chosen_after_launch_reach_the_header(tmp_path: Path) -> None:
+    """The root is asked on every read: choosing it in `[C]` must not need a restart."""
+    (tmp_path / RFC).mkdir()
+    chosen: dict[str, object] = {"root": None, "client": ""}
+    header = RealAppStateProvider(
+        profiles=InMemoryContributorProfileRepository(),
+        clock=_Clock(),
+        data_root=lambda: chosen["root"],  # type: ignore[arg-type,return-value]
+        selected=lambda: str(chosen["client"]),
+    )
+
+    assert header.app_state().detail == "no_root_chosen"
+
+    chosen["root"] = tmp_path
+    assert header.app_state().detail == "no_taxpayer"
+
+    chosen["client"] = RFC
+    state = header.app_state()
+    assert state.client is not None and state.client.rfc == RFC
+    assert state.detail is None
+
+
 def test_a_folder_that_is_not_an_rfc_is_not_a_contributor(tmp_path: Path) -> None:
     """The layout says a client folder is named by its RFC (§7); anything else is not one."""
     _installation(tmp_path, rfc="cliente-uno", cer=_certificate())

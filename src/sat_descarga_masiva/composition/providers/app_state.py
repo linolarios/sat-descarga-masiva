@@ -94,7 +94,7 @@ class RealAppStateProvider:
         *,
         profiles: ContributorProfileRepository,
         clock: Clock,
-        data_root: Path | None = None,
+        data_root: Path | Callable[[], Path | None] | None = None,
         selected: Callable[[], str | None] | None = None,
         persistence: PersistenceScope = PersistenceScope.SESSION,
         authentication: AuthenticationObserver = NEVER_AUTHENTICATED,
@@ -144,8 +144,10 @@ class RealAppStateProvider:
         for another. The remaining two are this surface's own: the registered name from the
         persisted profile, and the certificate facts from the installation.
         """
+        # A callable is asked on every read, so a folder chosen after launch is the one reported.
+        root = self._data_root() if callable(self._data_root) else self._data_root
         context = resolve_taxpayer(
-            self._data_root,
+            root,
             self._selected() if self._selected is not None else None,
             profiles=self._profiles,
         )

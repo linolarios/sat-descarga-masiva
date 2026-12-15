@@ -205,7 +205,7 @@ def build_provider(
         clock=SystemClock(),
         # The root is read *through the store* on every call, so a folder chosen in ``[C]``
         # is the one the header reports on without a restart.
-        data_root=data_root(wiring.settings.values().get("carpeta_datos")),
+        data_root=lambda: data_root(wiring.settings.values().get("carpeta_datos")),
         selected=lambda: wiring.settings.values().get("cliente"),
         # Said out loud because it is a property of the storage, not a promise: the settings
         # file is what survives a window, and it always exists (the installation directory).
