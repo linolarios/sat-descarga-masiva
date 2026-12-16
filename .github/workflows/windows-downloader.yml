@@ -31,7 +31,7 @@ jobs:
       # and then the data root would be the program folder instead of the user's.
       - name: freeze SAT-Descargar.exe
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build-descargar.ps1 -Version 0.1.0
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build-descargar.ps1
       - name: the artifact is one executable, and it answers --version
         shell: pwsh
         run: |

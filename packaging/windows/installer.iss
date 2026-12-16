@@ -13,12 +13,12 @@
 ; explica cómo continuar (Más información → Ejecutar de todas formas). Firmarlo es un
 ; requisito de liberación, no un detalle cosmético.
 ;
-; Compilar:  iscc /DAppVersion=0.1.0 installer.iss   (o build.ps1, que lo hace todo)
+; Compilar:  iscc /DAppVersion=0.2.1 installer.iss   (o build.ps1, que lo hace todo)
 
 #define AppName "SAT-CFDI Contabilidad"
 #define AppExe "SAT-Descarga-Masiva.exe"
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.1"
 #endif
 
 [Setup]

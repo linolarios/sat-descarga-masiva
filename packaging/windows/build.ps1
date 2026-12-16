@@ -12,7 +12,7 @@
   which is exactly the defect Step 0 removed.
 
 .PARAMETER Version
-  Version written into the installer and the frozen executable's version resource.
+  Version written into the installer. Defaults to pyproject.toml's; if given it must match.
 
 .PARAMETER SkipInstaller
   Freeze only. Useful when iterating on the spec without compiling the setup.
@@ -21,7 +21,7 @@
   powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 #>
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "",
     [string]$PythonCommand = "python",
     [switch]$SkipInstaller
 )
@@ -49,6 +49,16 @@ if (-not (Test-Path $py)) {
 }
 & $py -m pip install --quiet --upgrade pip
 & $py -m pip install --quiet hatchling pyinstaller
+
+# La version sale de pyproject.toml: es la unica fuente. Un -Version explicito solo se acepta si
+# coincide, para que un numero viejo falle aqui, con las dos versiones a la vista, y no mas abajo
+# con "no se construyo el wheel esperado".
+$declared = (& $py -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path(r'$root\pyproject.toml').read_text(encoding='utf-8'))['project']['version'])").Trim()
+if ($LASTEXITCODE -ne 0 -or -not $declared) { throw "no se pudo leer la version de pyproject.toml" }
+if (-not $Version) { $Version = $declared }
+if ($Version -ne $declared) {
+    throw "la version pedida ($Version) no coincide con pyproject.toml ($declared): omita -Version o corrijalo"
+}
 
 Write-Step "wheel del proyecto"
 Push-Location $root

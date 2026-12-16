@@ -51,7 +51,7 @@ jobs:
       # script also vendors the WebView2 Evergreen bootstrapper when it is absent.
       - name: freeze the app and compile the installer
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version 0.1.0
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
       - name: report the artifact
         shell: pwsh
         run: |
