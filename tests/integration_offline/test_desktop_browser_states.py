@@ -229,7 +229,8 @@ def test_an_arrow_key_moves_the_selection_and_asks_nothing(tmp_path: Path) -> No
     with serving(provider, tmp_path) as handle:
         seen = recorded(handle, "arrows", body)
 
-    assert (seen["first"], seen["second"], seen["third"]) == ("P", "H", "P")
+    # The menu is C, D, P, H, V, S and opens on C: Down, Down, Up walks C -> D -> P -> D.
+    assert (seen["first"], seen["second"], seen["third"]) == ("D", "P", "D")
     assert provider.calls == [], "moving the selection is not asking for anything"
 
 
@@ -260,7 +261,7 @@ def test_escape_at_the_menu_never_leaves_the_application(tmp_path: Path) -> None
         assert handle.bridge.closed is False, "Escape must never ask for a shutdown"
         assert handle.shutdown_requested.is_set() is False
 
-    assert seen["selected"] == "D", "Escape does not walk the selection to the exit row"
+    assert seen["selected"] == "C", "Escape does not walk the selection to the exit row"
     assert seen["focused"] == "design-surface", "the keyboard stays on the menu"
     assert provider.calls == []
 

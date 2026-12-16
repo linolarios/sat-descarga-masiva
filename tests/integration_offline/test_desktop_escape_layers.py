@@ -88,6 +88,7 @@ def surface(tmp_path: Path) -> Iterator[tuple[Any, DesktopScreenProvider]]:
         workdir=tmp_path / "source",
         data_root=build_installation(tmp_path / "datos"),
         gateway=gateway,
+        selected_client=DEMO_RFC,
     )
     assert isinstance(provider, DesktopScreenProvider)
     seed_launch(provider)
@@ -213,7 +214,7 @@ def test_escape_at_the_menu_leaves_the_window_open(tmp_path: Path) -> None:
         still_open(handle)
 
     assert seen.get("panel") == "menu"
-    assert seen.get("selected") == "D", "the exit row is not reached by `Esc`"
+    assert seen.get("selected") == "C", "the exit row is not reached by `Esc`"
     assert seen.get("focused") == "design-surface"
     assert provider.runs.get(f"process-{DEMO_RFC}-2026-11") is None, (
         "no flow ran: nothing was activated"
@@ -241,6 +242,7 @@ def test_s_still_closes_the_window(tmp_path: Path) -> None:
 
 
 _FOCUS = """
+  api.key("ArrowDown");
   api.key("ArrowDown");
   api.key("ArrowDown");
   api.key("Enter");

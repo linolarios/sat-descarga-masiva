@@ -97,24 +97,28 @@ def test_a_failed_obligation_write_leaves_no_profile_behind(
 ) -> None:
     """The parent row is written first, so `{COUNT} == 0` can only mean it was rolled back."""
     db = Database(tmp_path / "profiles.sqlite3")
-    # `? || NULL` folds one *bound* value to NULL, so the child insert still binds every
-    # parameter and fails on the column's NOT NULL constraint — after the parent row.
-    monkeypatch.setattr(
-        sqlite_module,
-        "_INSERT_OBLIGACION",
-        "INSERT INTO profile_obligaciones "
-        "(client_rfc, profile_version, ordinal, code, description) VALUES (?, ?, ?, ?, ? || NULL)",
-    )
+    # The patch lives in its own context: a bare ``monkeypatch.undo()`` would also revert the
+    # suite's autouse environment patches (the per-test launch root), and the launch-directory
+    # guard would then scan the real system temp directory at teardown.
+    with monkeypatch.context() as patched:
+        # `? || NULL` folds one *bound* value to NULL, so the child insert still binds every
+        # parameter and fails on the column's NOT NULL constraint — after the parent row.
+        patched.setattr(
+            sqlite_module,
+            "_INSERT_OBLIGACION",
+            "INSERT INTO profile_obligaciones "
+            "(client_rfc, profile_version, ordinal, code, description) "
+            "VALUES (?, ?, ?, ?, ? || NULL)",
+        )
 
-    with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"):
-        db.profiles.save(_record())
+        with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"):
+            db.profiles.save(_record())
 
-    assert _rows(db.conn, "contributor_profiles") == 0
-    assert _rows(db.conn, "profile_obligaciones") == 0
-    assert _rows(db.peer, "contributor_profiles") == 0
-    assert _rows(db.peer, "profile_obligaciones") == 0
+        assert _rows(db.conn, "contributor_profiles") == 0
+        assert _rows(db.conn, "profile_obligaciones") == 0
+        assert _rows(db.peer, "contributor_profiles") == 0
+        assert _rows(db.peer, "profile_obligaciones") == 0
 
-    monkeypatch.undo()
     db.profiles.save(_record())  # the rollback left the store usable
     assert _rows(db.peer, "contributor_profiles") == 1
 
