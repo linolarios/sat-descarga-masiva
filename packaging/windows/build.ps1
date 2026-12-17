@@ -80,7 +80,7 @@ Write-Step "instalar el wheel (con la ventana nativa) en el virtualenv de build"
 # Este paso convierte "que version se resolvio" en un dato del artefacto (`versions.txt`) y en
 # una puerta: un entorno que no puede leer un certificado no produce instalador.
 Write-Step "verificar las dependencias resueltas"
-$resolved = & $py -c "import cryptography, satcfdi; print(cryptography.__version__, satcfdi.__version__)"
+$resolved = & $py -c "from importlib.metadata import version; print(version('cryptography'), version('satcfdi'))"
 if ($LASTEXITCODE -ne 0) { throw "no se pudieron leer las versiones resueltas" }
 $parts = ($resolved -split '\s+')
 $cryptographyVersion = $parts[0]
