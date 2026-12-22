@@ -15,6 +15,7 @@ from sat_descarga_masiva.domain.model.fiscal_event import FiscalEvent
 from sat_descarga_masiva.domain.model.ledger import DownloadJob
 from sat_descarga_masiva.domain.model.metadata_snapshot import MetadataSnapshot
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineRun
+from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import Package
 from sat_descarga_masiva.domain.model.review import (
     ReviewFlag,
@@ -34,6 +35,19 @@ class TokenStore(Protocol):
 class RequestRepository(Protocol):
     def save(self, request_id: RequestId) -> None: ...
     def get(self, request_id: RequestId) -> RequestId | None: ...
+
+
+class PendingRequestLedger(Protocol):
+    """Durable memory of the SAT request a query is still waiting on.
+
+    The SAT keeps preparing a request after this process is gone, and it limits repeated
+    identical requests. Remembering the id of an unresolved request lets the next attempt
+    for the same query keep polling it instead of submitting a duplicate.
+    """
+
+    def recall(self, query: DownloadQuery) -> RequestId | None: ...
+    def remember(self, query: DownloadQuery, request_id: RequestId) -> None: ...
+    def forget(self, query: DownloadQuery) -> None: ...
 
 
 class PackageSink(Protocol):

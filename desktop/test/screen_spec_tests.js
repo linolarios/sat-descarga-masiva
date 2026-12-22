@@ -664,6 +664,87 @@
         window.Spec.record("the next attempt is sent: nothing was left busy", sent[0] === "save");
         window.SatScreens.close();
       });
+    },
+    function () {
+      // An operation outlives its panel: opening [D] while a run is in flight draws that run
+      // (with the bounded wait said out loud) instead of an idle form.
+      window.__script.query = function (id) {
+        return window.Envelope(id, { screen: "download", periods: periods(), available: true, detail: null });
+      };
+      window.__script.progress = function (id) {
+        return window.Envelope(id, {
+          operation: "download",
+          running: true,
+          activity: "polling",
+          completed: null,
+          total: null,
+          sequence: 1,
+          period: "2026-10",
+          direction: "emitidos",
+          phase: "polling",
+          report: null
+        });
+      };
+      return window.SatScreens.open("D").then(function () {
+        return wait(120);
+      }).then(function () {
+        var text = body().textContent;
+        window.Spec.record("a run in flight is redrawn on reopening", state() === "running");
+        window.Spec.record("the reconnected run says it is running", text.indexOf("EN CURSO") >= 0);
+        window.Spec.record(
+          "the one-hour wait limit is stated",
+          text.indexOf("LÍMITE DE ESPERA") >= 0 && text.indexOf("1 HORA POR SOLICITUD") >= 0
+        );
+        window.Spec.record(
+          "the footer awaits the engine while it runs",
+          row("#screen-foot") === "ESPERANDO AL MOTOR"
+        );
+        window.SatScreens.close();
+      });
+    },
+    function () {
+      // A FIEL refusal is a sentence, never a raw code, and it frees the footer again.
+      window.__script.progress = function (id) {
+        return window.Envelope(id, {
+          operation: "download",
+          running: false,
+          activity: null,
+          completed: null,
+          total: null,
+          sequence: 0,
+          period: null,
+          direction: null,
+          phase: null,
+          report: null
+        });
+      };
+      window.__script.action = function (id) {
+        return window.Envelope(id, {
+          accepted: false,
+          detail: "missing_password",
+          stages: [],
+          result: null,
+          errors: [],
+          view: null
+        });
+      };
+      return window.SatScreens.open("D").then(function () {
+        return wait(60);
+      }).then(function () {
+        window.SatScreens.key("2");
+        window.SatScreens.key("Enter");
+        return wait(120);
+      }).then(function () {
+        var text = body().textContent;
+        window.Spec.record("the refusal is drawn as a refusal", state() === "refused");
+        window.Spec.record("the raw FIEL code is never drawn", text.indexOf("missing_password") < 0);
+        window.Spec.record("the refusal is a sentence", text.trim().length > 0);
+        window.Spec.record(
+          "the footer stops awaiting the engine after a refusal",
+          row("#screen-foot") === "ENTER · EJECUTAR    ESC · VOLVER"
+        );
+        window.SatScreens.close();
+      });
     }
   ];
 })();

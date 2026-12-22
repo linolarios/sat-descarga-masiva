@@ -13,7 +13,10 @@ from sat_descarga_masiva.application.ports.gateways import (
     RequestGateway,
     VerificationGateway,
 )
-from sat_descarga_masiva.application.ports.persistence import RequestRepository
+from sat_descarga_masiva.application.ports.persistence import (
+    PendingRequestLedger,
+    RequestRepository,
+)
 from sat_descarga_masiva.application.ports.progress import (
     Activity,
     ProgressReporter,
@@ -80,7 +83,9 @@ class ExecuteDownloadUseCase:
         polling: PollingPolicy,
         sleeper: Sleeper,
         progress: ProgressReporter,
+        pending: PendingRequestLedger | None = None,
     ) -> None:
+        self._pending = pending
         self._identity = identity
         self._auth = auth
         self._requests = requests_gw
@@ -136,23 +141,38 @@ class ExecuteDownloadUseCase:
         """One SAT request: auth -> submit -> verify -> download its packages."""
         self._progress.waiting(Activity.CHECKING_CREDENTIALS)
         token = self._auth.authenticate(self._identity)
-        self._progress.waiting(Activity.SUBMITTING_REQUEST)
-        submitted = self._requests.request(query, token)
-
-        request_id = submitted.request_id
+        # A request this query already submitted and never saw resolved is still the SAT's to
+        # finish: keep polling it instead of sending an identical duplicate.
+        request_id = self._pending.recall(query) if self._pending is not None else None
         if request_id is None:
-            # Technical failure, not an expected SAT outcome:
-            # the request must carry an id or the workflow cannot resume/track it.
-            raise UnexpectedSatResponseError(
-                "SAT request returned no request id",
-                cod_estatus=submitted.cod_estatus.value,
-                mensaje=submitted.mensaje,
-            )
+            self._progress.waiting(Activity.SUBMITTING_REQUEST)
+            submitted = self._requests.request(query, token)
+            request_id = submitted.request_id
+            if request_id is None:
+                # Technical failure, not an expected SAT outcome:
+                # the request must carry an id or the workflow cannot resume/track it.
+                raise UnexpectedSatResponseError(
+                    "SAT request returned no request id",
+                    cod_estatus=submitted.cod_estatus.value,
+                    mensaje=submitted.mensaje,
+                )
+            if self._pending is not None:
+                self._pending.remember(query, request_id)
         self._repository.save(request_id)
 
-        verification = self._wait_for_resolution(request_id, query.rfc_solicitante, token)
+        try:
+            verification = self._wait_for_resolution(request_id, query.rfc_solicitante, token)
+        except SatTimeoutError:
+            # Still unresolved: the id stays remembered so the next attempt resumes it.
+            raise
+        except Exception:
+            # A terminal answer (rejected, failed, expired): the id is dead, so a retry must
+            # submit a fresh request rather than resume this one forever.
+            self._forget(query)
+            raise
         classification = classify_verification(verification)
         if classification is not ErrorClassification.OK:
+            self._forget(query)
             # A real SAT answer with no packages to fetch. WHICH answer it is
             # (nothing found / partition the range / quota exhausted) lives on
             # the classification; package count must never encode it.
@@ -170,12 +190,17 @@ class ExecuteDownloadUseCase:
         for package_id in verification.ids_paquetes:
             packages.append(self._downloader.download(package_id, query.rfc_solicitante, token))
             self._progress.units_completed(UnitProgress(completed=len(packages), total=total))
+        self._forget(query)
         return DownloadOutcome(
             request_id=request_id,
             state=verification.state,
             classification=classification,
             batches=(RequestPackages(request_id, tuple(packages)),) if packages else (),
         )
+
+    def _forget(self, query: DownloadQuery) -> None:
+        if self._pending is not None:
+            self._pending.forget(query)
 
     def _wait_for_resolution(
         self, request_id: RequestId, rfc: Rfc, token: AccessToken

@@ -514,7 +514,12 @@
   }
 
   function detailText(code) {
-    return typeof code === "string" ? codeText(DETAILS, code) : null;
+    if (typeof code !== "string") return null;
+    // A download refused for its FIEL answers with the credential's own code
+    // (`missing_password`, `rfc_mismatch`…): the same sentence Configuration draws for it,
+    // so the person is told what to fix instead of reading a raw identifier.
+    var own = codeText(DETAILS, code);
+    return own !== null ? own : codeText(REASONS, code);
   }
 
   function stageText(code) {
@@ -671,12 +676,38 @@
         if (!current || current.screen !== screen) return null;
         current.view = view;
         draw("ready");
+        reconnect(screen);
         return view;
       },
       function (error) {
         failed(error, "query");
         return null;
       }
+    );
+  }
+
+  //: An operation outlives its panel: leaving [D] and coming back must show the run that is
+  //: still in flight, not "EN ESPERA". Asked once when the panel opens; a snapshot that is
+  //: not running, or a channel that cannot answer, leaves the panel exactly as it was drawn.
+  function reconnect(screen) {
+    if (!current || current.running || (screen !== "download" && screen !== "process")) return;
+    var mine = sequence;
+    bridge.invoke("get_progress", {}).then(
+      function (snapshot) {
+        if (!current || sequence !== mine || current.screen !== screen || current.running) return;
+        if (!snapshot || snapshot.running !== true) return;
+        current.running = true;
+        current.report = null;
+        current.activity = snapshot.activity || null;
+        current.progressPeriod = snapshot.period || null;
+        current.progressDirection = snapshot.direction || null;
+        current.phase = snapshot.phase || null;
+        current.completed = typeof snapshot.completed === "number" ? snapshot.completed : null;
+        current.total = typeof snapshot.total === "number" ? snapshot.total : null;
+        draw("running");
+        poll();
+      },
+      function () {}
     );
   }
 
@@ -984,6 +1015,9 @@
       if (typeof current.completed === "number" && typeof current.total === "number") {
         bodyNode.appendChild(line("", "AVANCE", current.completed + " DE " + current.total));
       }
+      // The SAT can take a long time to prepare a package; the wait is bounded, and saying so
+      // keeps a slow request from looking like a hang.
+      bodyNode.appendChild(line("", "LÍMITE DE ESPERA", "1 HORA POR SOLICITUD"));
       if (footNode) footNode.textContent = "ESPERANDO AL MOTOR";
       return;
     }
@@ -1919,6 +1953,8 @@
       bodyNode.appendChild(
         note(why !== null ? why : String(outcome.detail || COPY.refused).toUpperCase())
       );
+      // Nothing is running, so the footer must stop saying the engine is being awaited.
+      if (footNode) footNode.textContent = "ENTER · EJECUTAR    ESC · VOLVER";
       publish("refused");
       return;
     }

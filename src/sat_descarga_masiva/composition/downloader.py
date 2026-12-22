@@ -22,11 +22,12 @@ Three choices are deliberate:
 - **The real wait.** ``ThreadSleeper``, not a no-op: a poll that answers "still
   processing" must actually back off, or the run turns into a tight loop against the
   SAT. The *policy* stays in ``application.policies``; this only supplies the wait.
-- **No durable state.** ``InMemoryRequestRepository`` keeps request ids for the
-  length of the process. The downloader's durable output is §6 evidence on disk
+- **No database.** The downloader's durable output is §6 evidence on disk
   (``source/raw`` and ``source/extracted``), and creating a SQLite database beside an
-  accountant's FIEL folders would be a second, unwanted store. **A window therefore does
-  not resume an interrupted run**; that capability is not claimed by either surface.
+  accountant's FIEL folders would be a second, unwanted store. The one thing remembered
+  between launches is the id of a SAT request that was submitted and never resolved, in a
+  hidden JSON file in the client's folder, so the next attempt for the same query keeps
+  polling it instead of sending a duplicate. Package downloads are not resumed.
 - **The password is resolved, never assumed.** A session cannot exist before
   ``ClientFielResolver`` has proven the certificate, its window, the pair's RFC and the
   password — and a failure there is a ``SetupError`` that names what to fix (§7).
@@ -82,6 +83,9 @@ from sat_descarga_masiva.infrastructure.credentials.vault import (
     KeyringCredentialVault,
 )
 from sat_descarga_masiva.infrastructure.persistence.memory import InMemoryRequestRepository
+from sat_descarga_masiva.infrastructure.persistence.pending_requests import (
+    FilePendingRequestLedger,
+)
 from sat_descarga_masiva.infrastructure.runtime import SystemClock, ThreadSleeper
 from sat_descarga_masiva.infrastructure.sat.extract.extractor import SafeZipExtractor
 from sat_descarga_masiva.infrastructure.sat.session import open_sat_session
@@ -334,6 +338,8 @@ def _wired(  # noqa: PLR0913 (each argument selects one boundary or input)
         polling=_POLLING_POLICY,
         sleeper=sleeper or ThreadSleeper(),
         progress=progress,
+        # Hidden, so it is never mistaken for a document or a credential in the client folder.
+        pending=FilePendingRequestLedger(paths.root / ".solicitudes-pendientes.json"),
     )
     ingester = IngestDownloadedPackageUseCase(
         sink=FilesystemSourceArtifactSink(paths.source),
