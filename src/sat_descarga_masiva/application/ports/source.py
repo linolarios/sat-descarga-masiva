@@ -2,11 +2,30 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Protocol
 
 from sat_descarga_masiva.domain.model.manifest import Manifest
+from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.source import ExtractedXml
 from sat_descarga_masiva.domain.model.value_objects import PackageId
+
+
+class DownloadedQueries(Protocol):
+    """Read-only: is this exact query already retained on disk?
+
+    ``True`` only when the evidence is intact (manifest readable, query equal, artifact
+    present). Anything doubtful answers ``False``, so the cost of a bad file is one more SAT
+    request, never a skipped period.
+
+    ``record`` remembers that a query *as a whole* was satisfied by the given package digests.
+    A month SAT made the client split is stored as halves, so only this record can say the
+    month is complete. It never raises: a record that cannot be kept just means a repeat request.
+    """
+
+    def has(self, query: DownloadQuery) -> bool: ...
+
+    def record(self, query: DownloadQuery, package_hashes: Iterable[str]) -> None: ...
 
 
 class SourceArtifactSink(Protocol):

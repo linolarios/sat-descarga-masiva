@@ -63,6 +63,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -128,6 +129,7 @@ from sat_descarga_masiva.application.ports.progress import (
     UnitProgress,
 )
 from sat_descarga_masiva.application.ports.services import Clock, CredentialVault
+from sat_descarga_masiva.application.ports.source import DownloadedQueries
 from sat_descarga_masiva.application.ports.transactions import UnitOfWork
 from sat_descarga_masiva.application.setup import SetupError, SetupProblem
 from sat_descarga_masiva.application.use_cases.execute_accounting import ExecuteAccountingUseCase
@@ -174,6 +176,7 @@ from sat_descarga_masiva.domain.errors import (
     AuthenticationError,
     CsfParseError,
     ExtractionError,
+    OperationCancelledError,
     SatClientError,
     SatRequestFailedError,
     SatTimeoutError,
@@ -241,6 +244,7 @@ from sat_descarga_masiva.infrastructure.persistence.sqlite import (
 from sat_descarga_masiva.infrastructure.persistence.transactions import SqliteUnitOfWork
 from sat_descarga_masiva.infrastructure.sat.extract.extractor import SafeZipExtractor
 from sat_descarga_masiva.infrastructure.source.csf_sink import FilesystemCsfArtifactSink
+from sat_descarga_masiva.infrastructure.source.downloaded_index import DownloadedQueryIndex
 from sat_descarga_masiva.infrastructure.source.extracted_reader import (
     FilesystemExtractedXmlReader,
 )
@@ -290,6 +294,15 @@ DEMO_PERIODS: Final[tuple[Period, ...]] = (Period(2026, 11), Period(2026, 10), P
 #: Both sides of the ledger, in the CLI's fixed order so a rerun issues the same queries
 #: and a report's units read the same way every time.
 _DIRECTIONS: Final[tuple[Direction, ...]] = (Direction.EMITIDOS, Direction.RECIBIDOS)
+
+#: SAT answers a repeated identical request at submission, with no request id: 5005 when the
+#: request is already registered, 5002 when the lifetime allowance for these parameters is
+#: spent. The count lives at SAT, so neither is a fault of this client; each maps to the reason
+#: the page words.
+_SAT_REPEAT_LIMITS: Final[dict[str, str]] = {
+    "5005": "sat_duplicate_request",
+    "5002": "sat_lifetime_limit",
+}
 
 #: "Resolve the demo's assets" — distinct from ``None``, which a caller passes to mean
 #: "this installation has none" (the honest answer ``[P]`` and ``[V]`` must be able to give).
@@ -660,8 +673,10 @@ class OperationState:
     ``sequence`` only ever increases so a late poller can tell stale from current.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, monotonic: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
+        self._monotonic = monotonic
+        self._unit_started: float | None = None
         self._operation: str | None = None
         self._running = False
         self._activity: str | None = None
@@ -700,6 +715,7 @@ class OperationState:
         with self._lock:
             self._period = period
             self._direction = direction
+            self._unit_started = self._monotonic()
             self._activity = None
             self._phase = None
             self._completed = self._total = None
@@ -719,6 +735,11 @@ class OperationState:
                 period=self._period,
                 direction=self._direction,
                 phase=self._phase,
+                waited_seconds=(
+                    None
+                    if self._unit_started is None
+                    else max(0, int(self._monotonic() - self._unit_started))
+                ),
             )
 
     @property
@@ -743,6 +764,7 @@ class OperationState:
             self._activity = None
             self._completed = self._total = None
             self._period = self._direction = self._phase = None
+            self._unit_started = None
             self._report = None
             self._sequence += 1
             return True
@@ -753,6 +775,7 @@ class OperationState:
             self._activity = None
             self._completed = self._total = None
             self._period = self._direction = self._phase = None
+            self._unit_started = None
             self._report = report
             self._sequence += 1
 
@@ -1578,11 +1601,16 @@ class DesktopScreenProvider:
                 profile=None,
                 selection_reason="session",
             )
-        return resolve_taxpayer(
-            self._root_path(),
-            self._settings.values().get(SettingsStore.CLIENT_FIELD),
-            profiles=self._current.profiles,
-        )
+        storage = self._current
+        # The profile read shares the unit of work's connection, so it takes the same lock:
+        # unguarded, a concurrent History read could fault it, and ``resolve_taxpayer``
+        # turns a faulted read into "no profile" (a false ``profile_missing``).
+        with storage.lock if storage.lock is not None else nullcontext():
+            return resolve_taxpayer(
+                self._root_path(),
+                self._settings.values().get(SettingsStore.CLIENT_FIELD),
+                profiles=storage.profiles,
+            )
 
     def _active(self) -> str | None:
         """The active taxpayer's RFC, or ``None`` when nobody is selected."""
@@ -2357,40 +2385,37 @@ class DesktopScreenProvider:
         plan = tuple((month, direction) for month in months for direction in _DIRECTIONS)
         units: list[DownloadUnitOutcome] = []
         stopped_at: int | None = None
+        retained: DownloadedQueries = DownloadedQueryIndex(context.paths.source)
         for index, (month, direction) in enumerate(plan):
             self._state.begin_unit(month.value, direction.value)
             query = query_for_month(
                 year=month.year, month=month.month, direction=direction, rfc=context.rfc.value
             )
+            if retained.has(query):
+                # SAT caps identical requests (5002/5005), and this period's package is
+                # already retained: nothing is sent, and the unit is a clean result.
+                units.append(
+                    DownloadUnitOutcome(
+                        period=month.value,
+                        direction=direction.value,
+                        status=UnitStatus.ALREADY_DOWNLOADED.value,
+                    )
+                )
+                continue
             try:
                 run = client.download_and_ingest_run(query)
-            except (SourceIntegrityError, ExtractionError) as error:
-                units.append(self._failed_unit(month, direction, "ingestion_error", error))
-                stopped_at = index
-            except SatRequestFailedError as error:
-                units.append(self._sat_failed_unit(month, direction, error))
-                stopped_at = index
-            except AuthenticationError:
-                units.append(self._failed_unit(month, direction, "credentials_rejected"))
-                stopped_at = index
-            except SatTimeoutError:
-                units.append(self._failed_unit(month, direction, "sat_timeout"))
-                stopped_at = index
-            except UnexpectedSatResponseError:
-                units.append(self._failed_unit(month, direction, "unexpected_sat_response"))
-                stopped_at = index
-            except Exception as error:  # a defect, recorded rather than classified (Q-E)
-                _LOGGER.exception(
-                    "unexpected failure downloading %s %s for %s: %s",
-                    month.value,
-                    direction.value,
-                    context.rfc.value,
-                    type(error).__name__,
-                )
-                units.append(self._failed_unit(month, direction, "internal_error", error))
-                stopped_at = index
+            except Exception as error:  # a defect is recorded rather than classified (Q-E)
+                unit, stops = self._unit_for_failure(month, direction, context.rfc.value, error)
+                units.append(unit)
+                if stops:
+                    stopped_at = index
             else:
-                units.append(self._unit_from_run(month, direction, run))
+                unit = self._unit_from_run(month, direction, run)
+                units.append(unit)
+                if unit.status == UnitStatus.OK.value:
+                    # A month SAT made the client split is stored as halves; this record is
+                    # what lets the next run recognise the whole month as already downloaded.
+                    retained.record(query, (manifest.sha256 for manifest in run.artifacts))
             if stopped_at is not None:
                 break
         if stopped_at is not None:
@@ -2403,6 +2428,57 @@ class DesktopScreenProvider:
                     )
                 )
         self._state.finish(self._download_report(units))
+
+    def _unit_for_failure(
+        self, month: Month, direction: Direction, rfc: str, error: Exception
+    ) -> tuple[DownloadUnitOutcome, bool]:
+        """Map an exception from one unit to its outcome and whether it stops the run.
+
+        SAT's refusal to repeat an identical request (5002 / 5005) is an answer: the unit is
+        failed with SAT's own code and the run goes on. Every other failure stops the run.
+        """
+        if isinstance(error, UnexpectedSatResponseError):
+            return self._unit_for_unexpected_answer(month, direction, error)
+        if isinstance(error, SatRequestFailedError):
+            return self._sat_failed_unit(month, direction, error), True
+        if isinstance(error, OperationCancelledError):
+            # The window is closing: not a fault, so it is not logged as one.
+            return self._failed_unit(month, direction, "internal_error", error), True
+        detail: BaseException | None = None
+        if isinstance(error, (SourceIntegrityError, ExtractionError)):
+            kind, detail = "ingestion_error", error
+        elif isinstance(error, AuthenticationError):
+            kind = "credentials_rejected"
+        elif isinstance(error, SatTimeoutError):
+            kind = "sat_timeout"
+        else:
+            _LOGGER.error(
+                "unexpected failure downloading %s %s for %s: %s",
+                month.value,
+                direction.value,
+                rfc,
+                type(error).__name__,
+                exc_info=error,
+            )
+            kind, detail = "internal_error", error
+        return self._failed_unit(month, direction, kind, detail), True
+
+    def _unit_for_unexpected_answer(
+        self, month: Month, direction: Direction, error: UnexpectedSatResponseError
+    ) -> tuple[DownloadUnitOutcome, bool]:
+        """5002 / 5005 let the run go on; any other unexpected answer stops it."""
+        reason = _SAT_REPEAT_LIMITS.get(error.cod_estatus or "")
+        if reason is not None:
+            return self._sat_repeat_unit(month, direction, reason, error), False
+        unit = DownloadUnitOutcome(
+            period=month.value,
+            direction=direction.value,
+            status=UnitStatus.FAILED.value,
+            code=error.cod_estatus or None,
+            message=error.mensaje or None,
+            error="unexpected_sat_response",
+        )
+        return unit, True
 
     def _failed_unit(
         self,
@@ -2418,6 +2494,27 @@ class DesktopScreenProvider:
             status=UnitStatus.FAILED.value,
             error=error,
             detail=None if detail is None else type(detail).__name__,
+        )
+
+    def _sat_repeat_unit(
+        self,
+        month: Month,
+        direction: Direction,
+        reason: str,
+        error: UnexpectedSatResponseError,
+    ) -> DownloadUnitOutcome:
+        """SAT would not take this request again (5002 / 5005): failed, but the run goes on.
+
+        ``error`` stays ``None`` on purpose: that field names a failure that *stopped* the
+        run, and this one did not. ``detail`` carries the reason the page words.
+        """
+        return DownloadUnitOutcome(
+            period=month.value,
+            direction=direction.value,
+            status=UnitStatus.FAILED.value,
+            code=error.cod_estatus or None,
+            message=error.mensaje or None,
+            detail=reason,
         )
 
     def _sat_failed_unit(

@@ -43,13 +43,15 @@ class UnitStatus(StrEnum):
     (``5004``/``RECHAZADA`` with zero packages). It is deliberately not ``FAILED`` and
     not ``OK``: a page must be able to say *sin CFDI en el periodo* rather than draw an
     empty success or a generic failure. ``NOT_ATTEMPTED`` is the tail of a run that
-    stopped on an operational error.
+    stopped on an operational error. ``ALREADY_DOWNLOADED`` is a unit whose exact query is
+    already retained on disk: nothing was sent to SAT, and it is a clean result.
     """
 
     OK = "ok"
     EMPTY = "empty"
     FAILED = "failed"
     NOT_ATTEMPTED = "not_attempted"
+    ALREADY_DOWNLOADED = "already_downloaded"
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,10 @@ class ProgressSnapshot:
     #: (``submitting-request``, ``polling``, ``ingesting``, …). Indeterminate by nature,
     #: which is why it never comes with a percentage.
     phase: str | None = None
+    #: Whole seconds the current month/direction unit has been in flight, measured by the
+    #: loop that owns the unit. ``None`` outside a unit. A fact for the page's wait line,
+    #: never a forecast.
+    waited_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if (self.completed is None) != (self.total is None):

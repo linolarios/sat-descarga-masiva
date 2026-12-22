@@ -90,3 +90,13 @@ def _query_from_dict(payload: dict[str, Any]) -> DownloadQuery:
         rfc_emisor=Rfc(emisor) if emisor is not None else None,
         rfc_receptor=Rfc(receptor) if receptor is not None else None,
     )
+
+
+def query_to_dict(query: DownloadQuery) -> dict[str, Any]:
+    """The query as the manifest sidecar records it, for other stores that key on a query."""
+    return _query_to_dict(query)
+
+
+def query_from_dict(payload: dict[str, Any]) -> DownloadQuery:
+    """Inverse of :func:`query_to_dict`; invalid values fail through the domain constructors."""
+    return _query_from_dict(payload)

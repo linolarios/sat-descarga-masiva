@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from sat_descarga_masiva.application.policies.download import query_for_month
+from sat_descarga_masiva.application.ports.desktop_progress import OperationReport
 from sat_descarga_masiva.application.ports.desktop_screens import ScreenAction, ScreenName
 from sat_descarga_masiva.application.ports.progress import Activity
 from sat_descarga_masiva.composition.providers.desktop import (
@@ -26,7 +27,11 @@ from sat_descarga_masiva.composition.providers.desktop import (
 from sat_descarga_masiva.domain.enums.catalog import Direction
 from sat_descarga_masiva.domain.enums.request_state import RequestState
 from sat_descarga_masiva.domain.enums.sat_status import ErrorClassification
-from sat_descarga_masiva.domain.errors import SatRequestFailedError, SourceIntegrityError
+from sat_descarga_masiva.domain.errors import (
+    SatRequestFailedError,
+    SourceIntegrityError,
+    UnexpectedSatResponseError,
+)
 from sat_descarga_masiva.domain.model.manifest import build_manifest
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
@@ -34,9 +39,11 @@ from sat_descarga_masiva.domain.model.results import (
     Package,
     RequestPackages,
 )
-from sat_descarga_masiva.domain.model.source import ExtractedXml
+from sat_descarga_masiva.domain.model.source import ExtractedXml, sha256_hex
 from sat_descarga_masiva.domain.model.value_objects import PackageId, RequestId
 from sat_descarga_masiva.facade.client import IngestRun
+from sat_descarga_masiva.infrastructure.client_layout import client_paths
+from sat_descarga_masiva.infrastructure.source.filesystem_sink import FilesystemSourceArtifactSink
 from support.installation import build_installation
 
 RFC = "AAA010101AAA"
@@ -262,6 +269,25 @@ def test_the_operation_state_names_period_direction_and_phase() -> None:
     assert later.sequence > before, "progress only ever moves forward"
 
 
+def test_the_operation_state_reports_the_seconds_a_unit_has_waited() -> None:
+    now = [100.0]
+    state = OperationState(monotonic=lambda: now[0])
+    assert state.snapshot().waited_seconds is None
+
+    assert state.begin(ScreenName.DOWNLOAD.value) is True
+    assert state.snapshot().waited_seconds is None, "no unit is in flight yet"
+
+    state.begin_unit("2025-01", "emitidos")
+    now[0] = 850.9
+    assert state.snapshot().waited_seconds == 750
+
+    state.begin_unit("2025-01", "recibidos")
+    assert state.snapshot().waited_seconds == 0, "each unit starts its own clock"
+
+    state.finish(OperationReport(operation="download", accepted=True, finished=True))
+    assert state.snapshot().waited_seconds is None
+
+
 # --- continuation and classified outcomes ----------------------------------
 
 
@@ -411,3 +437,156 @@ def test_all_empty_is_a_completed_empty_result(tmp_path: Path) -> None:
     assert report.detail == "not_found"
     assert all(unit.status == "empty" for unit in report.units)
     assert (report.packages, report.xmls) == (0, 0)
+
+
+# --- SAT repeat limits and periods already on disk -------------------------
+
+
+def test_a_repeat_limit_answer_keeps_its_sat_code_and_the_run_goes_on(tmp_path: Path) -> None:
+    def behaviour(query: DownloadQuery, index: int) -> object:
+        if index == 2:
+            return UnexpectedSatResponseError(
+                "SAT request returned no request id", cod_estatus="5005", mensaje="duplicada"
+            )
+        return _run(query)
+
+    facade = _Facade(behaviour)
+    provider, _ = _provider(tmp_path, facade)
+    try:
+        _download(provider)
+    finally:
+        provider.close()
+
+    report = provider.progress.report
+    assert report is not None
+    assert report.accepted is True, "SAT's refusal to repeat is an answer, not a run fault"
+    assert len(facade.queries) == 6, "the units after the refused one were still requested"
+    refused = report.units[1]
+    assert refused.status == "failed"
+    assert (refused.code, refused.message) == ("5005", "duplicada")
+    assert refused.detail == "sat_duplicate_request"
+    assert refused.error is None
+    assert report.detail == "incomplete"
+
+
+def test_the_lifetime_limit_has_its_own_reason(tmp_path: Path) -> None:
+    def behaviour(query: DownloadQuery, index: int) -> object:
+        if index == 1:
+            return UnexpectedSatResponseError(
+                "SAT request returned no request id", cod_estatus="5002", mensaje="agotadas"
+            )
+        return _run(query)
+
+    facade = _Facade(behaviour)
+    provider, _ = _provider(tmp_path, facade)
+    try:
+        _download(provider)
+    finally:
+        provider.close()
+
+    report = provider.progress.report
+    assert report is not None
+    assert report.units[0].detail == "sat_lifetime_limit"
+    assert report.units[0].code == "5002"
+
+
+def test_any_other_unexpected_answer_stops_the_run_but_keeps_what_sat_said(
+    tmp_path: Path,
+) -> None:
+    def behaviour(query: DownloadQuery, index: int) -> object:
+        if index == 2:
+            return UnexpectedSatResponseError(
+                "SAT request returned no request id", cod_estatus="300", mensaje="usuario"
+            )
+        return _run(query)
+
+    facade = _Facade(behaviour)
+    provider, _ = _provider(tmp_path, facade)
+    try:
+        _download(provider)
+    finally:
+        provider.close()
+
+    report = provider.progress.report
+    assert report is not None
+    assert report.accepted is False
+    assert report.detail == "unexpected_sat_response"
+    assert (report.units[1].code, report.units[1].message) == ("300", "usuario")
+    assert [unit.status for unit in report.units[2:]] == ["not_attempted"] * 4
+    assert len(facade.queries) == 2
+
+
+def test_a_period_already_retained_is_not_requested_again(tmp_path: Path) -> None:
+    facade = _Facade()
+    provider, _ = _provider(tmp_path, facade)
+    sink = FilesystemSourceArtifactSink(client_paths(tmp_path / "datos", RFC).source)
+    query = query_for_month(year=2025, month=1, direction=Direction.RECIBIDOS, rfc=RFC)
+    content = b"paquete ya descargado"
+    sink.store(
+        build_manifest(
+            sha256=sha256_hex(content),
+            client_rfc=query.rfc_solicitante,
+            service=query.service,
+            direction=query.direction,
+            request_id=REQUEST_ID,
+            package_id=PackageId("antes"),
+            downloaded_at=datetime(2025, 1, 1),
+            satcfdi_version="desktop-test",
+            application_version="desktop-test",
+            query=query,
+            policy_version=1,
+        ),
+        content,
+    )
+    try:
+        _download(provider)
+    finally:
+        provider.close()
+
+    report = provider.progress.report
+    assert report is not None
+    assert report.accepted is True
+    assert query not in facade.queries, "nothing was sent for the retained period"
+    assert len(facade.queries) == 5
+    assert report.units[1].status == "already_downloaded"
+    assert [unit.status for unit in report.units].count("ok") == 5
+
+
+def test_a_completed_month_is_recorded_so_the_next_run_skips_it(tmp_path: Path) -> None:
+    raw = client_paths(tmp_path / "datos", RFC).source / "raw"
+
+    def behaviour(query: DownloadQuery, index: int) -> IngestRun:
+        # Retained evidence, as a split month leaves it: packages on disk, but no single
+        # manifest that records the whole month's query.
+        raw.mkdir(parents=True, exist_ok=True)
+        (raw / f"{0:064d}.zip").write_bytes(b"contenido")
+        return _run(query)
+
+    facade = _Facade(behaviour)
+    provider, _ = _provider(tmp_path, facade)
+    try:
+        _download(provider)
+        assert len(facade.queries) == 6
+        _download(provider)
+    finally:
+        provider.close()
+
+    report = provider.progress.report
+    assert report is not None
+    assert len(facade.queries) == 6, "the second run sent nothing to SAT"
+    assert [unit.status for unit in report.units] == ["already_downloaded"] * 6
+
+
+def test_an_empty_or_failed_month_is_not_recorded(tmp_path: Path) -> None:
+    def behaviour(query: DownloadQuery, index: int) -> IngestRun:
+        return _run(query, packages=0, xmls=0, classification=ErrorClassification.NOT_FOUND)
+
+    facade = _Facade(behaviour)
+    provider, _ = _provider(tmp_path, facade)
+    try:
+        _download(provider)
+        _download(provider)
+    finally:
+        provider.close()
+
+    assert len(facade.queries) == 12, "a month with nothing in it is asked again"

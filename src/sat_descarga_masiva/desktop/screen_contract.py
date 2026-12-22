@@ -231,6 +231,7 @@ def progress_to_wire(snapshot: ProgressSnapshot, report: OperationReport | None)
         "period": snapshot.period,
         "direction": snapshot.direction,
         "phase": snapshot.phase,
+        "waited_seconds": snapshot.waited_seconds,
         "report": None
         if report is None
         else {

@@ -360,7 +360,9 @@ def test_the_chosen_ambiente_reaches_the_screen_provider(
     asked: list[str] = []
     monkeypatch.setenv(root.INSTALL_DIR_ENV, str(tmp_path / "instalacion"))
     monkeypatch.setattr(
-        root, "live_client_factory", lambda ambiente: asked.append(ambiente) or (lambda **_: None)
+        root,
+        "live_client_factory",
+        lambda ambiente, stop=None: asked.append(ambiente) or (lambda **_: None),
     )
     monkeypatch.setattr(root.host, "run", lambda provider, **_kwargs: 0)
 

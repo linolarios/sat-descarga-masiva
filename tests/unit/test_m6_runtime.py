@@ -12,11 +12,13 @@ screen header and must never reach a retry, a quota wait or a persisted timestam
 
 from __future__ import annotations
 
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from sat_descarga_masiva.domain.errors import OperationCancelledError
 from sat_descarga_masiva.infrastructure.runtime import SystemClock, ThreadSleeper
 
 
@@ -56,3 +58,25 @@ def test_the_sleeper_does_not_wait_twice_for_one_duration(
     ThreadSleeper().sleep(timedelta(seconds=1))
 
     assert len(calls) == 1
+
+
+def test_a_closing_launch_cuts_a_wait_short_instead_of_holding_the_process() -> None:
+    # The download worker polls SAT for up to an hour. When the window closes the wait must
+    # end at once, or the process stays alive behind a window that is already gone.
+    stop = threading.Event()
+    stop.set()
+    started = time.monotonic()
+
+    with pytest.raises(OperationCancelledError):
+        ThreadSleeper(stop).sleep(timedelta(minutes=30))
+
+    assert time.monotonic() - started < 5
+
+
+def test_a_sleeper_whose_launch_is_still_open_waits_the_whole_duration() -> None:
+    stop = threading.Event()
+    started = time.monotonic()
+
+    ThreadSleeper(stop).sleep(timedelta(seconds=0.05))
+
+    assert time.monotonic() - started >= 0.04

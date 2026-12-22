@@ -33,6 +33,10 @@ class TransportError(SatClientError): ...
 class SatTimeoutError(SatClientError): ...
 
 
+class OperationCancelledError(SatClientError):
+    """The launch is closing: a wait was cut short so the worker can end."""
+
+
 class UnexpectedSatResponseError(SatClientError):
     """SAT returned an unexpected/technical response.
 

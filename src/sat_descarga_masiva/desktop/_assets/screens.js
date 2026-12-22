@@ -172,6 +172,10 @@
     sat_timeout: "EL SAT NO RESPONDIÓ A TIEMPO",
     sat_request_failed: "LA SOLICITUD AL SAT FALLÓ",
     unexpected_sat_response: "RESPUESTA DEL SAT INESPERADA",
+    // SAT limits identical requests. Both come back at submission and neither is a fault of
+    // this client; the XML of an earlier download stays in the client's folder.
+    sat_duplicate_request: "EL SAT YA TIENE ESTA SOLICITUD REGISTRADA",
+    sat_lifetime_limit: "EL SAT YA NO PERMITE REPETIR ESTA SOLICITUD (LÍMITE DE POR VIDA)",
     operation_failed: "ERROR AL PROCESAR",
     // An unexpected exception: a defect, recorded with its traceback rather than classified
     // as a SAT verdict (Q-E). It carries no detail because the detail is a traceback.
@@ -272,7 +276,8 @@
     ok: "OK",
     empty: "SIN CFDI EN EL PERIODO",
     failed: "FALLO",
-    not_attempted: "NO INTENTADO"
+    not_attempted: "NO INTENTADO",
+    already_downloaded: "YA DESCARGADO"
   };
 
   //: The two sides of the ledger, in the words SAT's own catalog uses.
@@ -702,6 +707,8 @@
         current.progressPeriod = snapshot.period || null;
         current.progressDirection = snapshot.direction || null;
         current.phase = snapshot.phase || null;
+        current.waitedSeconds =
+          typeof snapshot.waited_seconds === "number" ? snapshot.waited_seconds : null;
         current.completed = typeof snapshot.completed === "number" ? snapshot.completed : null;
         current.total = typeof snapshot.total === "number" ? snapshot.total : null;
         draw("running");
@@ -1017,6 +1024,11 @@
       }
       // The SAT can take a long time to prepare a package; the wait is bounded, and saying so
       // keeps a slow request from looking like a hang.
+      if (typeof current.waitedSeconds === "number") {
+        bodyNode.appendChild(
+          line("", "TIEMPO ESPERADO", Math.floor(current.waitedSeconds / 60) + " MIN DE 60")
+        );
+      }
       bodyNode.appendChild(line("", "LÍMITE DE ESPERA", "1 HORA POR SOLICITUD"));
       if (footNode) footNode.textContent = "ESPERANDO AL MOTOR";
       return;
@@ -1099,6 +1111,7 @@
   function unitSymbol(status) {
     if (status === "ok") return "\u2713";
     if (status === "empty") return "\u25CB";
+    if (status === "already_downloaded") return "\u2713";
     if (status === "failed") return "\u2717";
     return "\u2014";
   }
@@ -1966,6 +1979,7 @@
     current.progressPeriod = null;
     current.progressDirection = null;
     current.phase = null;
+    current.waitedSeconds = null;
     draw("running");
     poll();
   }
@@ -1986,6 +2000,8 @@
           current.progressPeriod = (snapshot && snapshot.period) || null;
           current.progressDirection = (snapshot && snapshot.direction) || null;
           current.phase = (snapshot && snapshot.phase) || null;
+          current.waitedSeconds =
+            snapshot && typeof snapshot.waited_seconds === "number" ? snapshot.waited_seconds : null;
           current.completed =
             snapshot && typeof snapshot.completed === "number" ? snapshot.completed : null;
           current.total = snapshot && typeof snapshot.total === "number" ? snapshot.total : null;

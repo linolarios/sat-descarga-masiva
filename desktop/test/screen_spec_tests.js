@@ -745,6 +745,130 @@
         );
         window.SatScreens.close();
       });
+    },
+    function () {
+      // A slow request says how long it has waited, and a finished run explains each unit:
+      // a period already on disk, and the two ways SAT refuses to repeat a request.
+      var polls = 0;
+      function unit(period, direction, status, extra) {
+        var base = {
+          period: period,
+          direction: direction,
+          status: status,
+          request_id: null,
+          request_state: null,
+          code: null,
+          message: null,
+          packages: 0,
+          xmls: 0,
+          error: null,
+          detail: null
+        };
+        Object.keys(extra || {}).forEach(function (key) {
+          base[key] = extra[key];
+        });
+        return base;
+      }
+      window.__script.query = function (id) {
+        return window.Envelope(id, { screen: "download", periods: periods(), available: true, detail: null });
+      };
+      window.__script.action = function (id) {
+        return window.Envelope(id, {
+          accepted: true,
+          detail: null,
+          stages: [],
+          result: null,
+          errors: [],
+          view: null
+        });
+      };
+      window.__script.progress = function (id) {
+        polls += 1;
+        if (polls < 3) {
+          return window.Envelope(id, {
+            operation: "download",
+            running: true,
+            activity: "polling",
+            completed: null,
+            total: null,
+            sequence: polls,
+            period: "2026-10",
+            direction: "recibidos",
+            phase: "polling",
+            waited_seconds: 750,
+            report: null
+          });
+        }
+        return window.Envelope(id, {
+          operation: "download",
+          running: false,
+          activity: null,
+          completed: null,
+          total: null,
+          sequence: polls,
+          period: null,
+          direction: null,
+          phase: null,
+          waited_seconds: null,
+          report: {
+            operation: "download",
+            accepted: true,
+            finished: true,
+            packages: 0,
+            documents: 0,
+            xmls: 0,
+            detail: "incomplete",
+            status: null,
+            failed_stage: null,
+            stages: [],
+            outputs: [],
+            units: [
+              unit("2026-10", "emitidos", "already_downloaded"),
+              unit("2026-10", "recibidos", "failed", {
+                code: "5005",
+                message: "Solicitud duplicada",
+                detail: "sat_duplicate_request"
+              }),
+              unit("2026-09", "emitidos", "failed", {
+                code: "5002",
+                message: "Se agotaron las solicitudes",
+                detail: "sat_lifetime_limit"
+              })
+            ]
+          }
+        });
+      };
+      return window.SatScreens.open("D").then(function () {
+        return wait(60);
+      }).then(function () {
+        window.SatScreens.key("2");
+        window.SatScreens.key("Enter");
+        return wait(400);
+      }).then(function () {
+        window.Spec.record("the run is drawn as running", state() === "running");
+        window.Spec.record(
+          "the time already waited is said against the limit",
+          body().textContent.indexOf("12 MIN DE 60") >= 0
+        );
+        return wait(900);
+      }).then(function () {
+        var text = body().textContent;
+        window.Spec.record("the run finishes", state() === "done");
+        window.Spec.record("a period on disk says it is already downloaded", text.indexOf("YA DESCARGADO") >= 0);
+        window.Spec.record(
+          "a registered request is explained",
+          text.indexOf("EL SAT YA TIENE ESTA SOLICITUD REGISTRADA") >= 0 && text.indexOf("SAT 5005") >= 0
+        );
+        window.Spec.record(
+          "the lifetime limit is explained",
+          text.indexOf("LÍMITE DE POR VIDA") >= 0 && text.indexOf("SAT 5002") >= 0
+        );
+        window.Spec.record(
+          "no raw reason code is drawn",
+          text.indexOf("sat_duplicate_request") < 0 && text.indexOf("sat_lifetime_limit") < 0
+        );
+        window.SatScreens.close();
+      });
     }
   ];
 })();

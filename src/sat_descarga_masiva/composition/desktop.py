@@ -35,6 +35,7 @@ import secrets
 import shutil
 import sys
 import tempfile
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
@@ -66,7 +67,7 @@ from sat_descarga_masiva.infrastructure.credentials.vault import (
     InMemoryCredentialVault,
     KeyringCredentialVault,
 )
-from sat_descarga_masiva.infrastructure.runtime import SystemClock
+from sat_descarga_masiva.infrastructure.runtime import SystemClock, ThreadSleeper
 from sat_descarga_masiva.version import application_version
 
 #: Where a startup that could not settle an interrupted installation says so. The line names the
@@ -215,7 +216,9 @@ def build_provider(
     )
 
 
-def live_client_factory(ambiente: str) -> DownloadClientFactory:
+def live_client_factory(
+    ambiente: str, stop: threading.Event | None = None
+) -> DownloadClientFactory:
     """The production SAT boundary: **one live session per run**, read from the client's FIEL.
 
     The ``satcfdi`` import is late, and deliberate: ``composition.downloader`` imports the
@@ -241,6 +244,7 @@ def live_client_factory(ambiente: str) -> DownloadClientFactory:
             clock=SystemClock(),
             progress=progress,
             application_version=application_version(),
+            sleeper=ThreadSleeper(stop),
         )
 
     return build
@@ -282,6 +286,7 @@ def build_screen_provider(
     dialog: DirectoryChooser | None = None,
     file_dialog: FileChooser | None = None,
     ambiente: str = DEFAULT_AMBIENTE,
+    stop: threading.Event | None = None,
 ) -> DesktopScreenProvider:
     """The menu's data source: the real provider, wired with the flows it dispatches to.
 
@@ -337,7 +342,7 @@ def build_screen_provider(
             # The live boundary, and the two facts about this installation that only
             # composition can answer: what it may claim in a manifest, and what it can prove
             # about the FIEL without spending a secret.
-            client_factory=live_client_factory(ambiente),
+            client_factory=live_client_factory(ambiente, stop),
             versions=_installed_versions(),
             credentials_probe=live_credentials_probe(),
         ),
@@ -443,11 +448,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     dialog = host.PywebviewDirectoryChooser(lambda: opened[0].window if opened else None)
     picker: DirectoryChooser = dialog
     files: FileChooser = dialog
+    closing = threading.Event()
     screens = build_screen_provider(
         demo=demo,
         dialog=None if demo else picker,
         file_dialog=None if demo else files,
         ambiente=ambiente,
+        stop=closing,
     )
     try:
         # Everything that can raise comes *after* the provider exists and inside this guard:
@@ -472,7 +479,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         # One owner, one lifecycle: the launch that created the workspace is the one that
         # removes it — after the window's loop returned, or after it raised. `close` waits for
-        # an operation still in flight, so nothing is deleted out from under a live run.
+        # an operation still in flight, so nothing is deleted out from under a live run. A run
+        # waiting on SAT is told to stop first: otherwise `close` waits out its timeout and the
+        # process stays alive behind a window that is already gone.
+        closing.set()
         screens.close()
 
 
