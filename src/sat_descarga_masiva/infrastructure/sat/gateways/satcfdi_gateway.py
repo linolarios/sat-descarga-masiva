@@ -97,7 +97,7 @@ class SatcfdiGateway:
         # missing/OPEN attribute never crashes the client (the XML parser does the same).
         code = response.get("CodigoEstadoSolicitud") or response.get("CodEstatus") or "5000"
         return VerificationResult(
-            state=RequestState(int(response.get("EstadoSolicitud") or 0)),
+            state=RequestState.from_sat(int(response.get("EstadoSolicitud") or 0)),
             cod_estatus=SatStatusCode(str(code)),
             numero_cfdis=int(response.get("NumeroCFDIs", 0)),
             mensaje=response.get("Mensaje", ""),

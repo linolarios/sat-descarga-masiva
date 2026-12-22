@@ -15,6 +15,13 @@ class RequestState(IntEnum):
     EXPIRED = 6  # state 6; not a fixed 72h business constant
 
     @classmethod
-    def _missing_(cls, value: object) -> RequestState:
-        """A state this client has never seen must not crash it: it reads as UNKNOWN."""
-        return cls.UNKNOWN
+    def from_sat(cls, value: int) -> RequestState:
+        """A state this client has never seen must not crash it: it reads as UNKNOWN.
+
+        Explicit rather than ``_missing_``: that hook makes ``anything in RequestState``
+        true on Python 3.12+, which breaks membership checks against the enum.
+        """
+        try:
+            return cls(value)
+        except ValueError:
+            return cls.UNKNOWN
