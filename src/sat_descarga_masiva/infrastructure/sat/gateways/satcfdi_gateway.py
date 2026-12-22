@@ -32,16 +32,6 @@ from sat_descarga_masiva.domain.model.results import Package, SubmitResult, Veri
 from sat_descarga_masiva.domain.model.token import AccessToken
 from sat_descarga_masiva.domain.model.value_objects import PackageId, RequestId, Rfc
 
-# satcfdi's EstadoSolicitud IntEnum (1..6) maps 1:1 onto our RequestState.
-_REQUEST_STATE = {
-    1: RequestState.ACCEPTED,
-    2: RequestState.PROCESSING,
-    3: RequestState.COMPLETED,
-    4: RequestState.ERROR,
-    5: RequestState.REJECTED,
-    6: RequestState.EXPIRED,
-}
-
 # Our RequestType / DocumentStatus → satcfdi enums. Kept here; satcfdi never
 # reaches the application.
 _TIPO_SOLICITUD = {
@@ -107,7 +97,7 @@ class SatcfdiGateway:
         # missing/OPEN attribute never crashes the client (the XML parser does the same).
         code = response.get("CodigoEstadoSolicitud") or response.get("CodEstatus") or "5000"
         return VerificationResult(
-            state=_REQUEST_STATE[int(response["EstadoSolicitud"])],
+            state=RequestState(int(response.get("EstadoSolicitud") or 0)),
             cod_estatus=SatStatusCode(str(code)),
             numero_cfdis=int(response.get("NumeroCFDIs", 0)),
             mensaje=response.get("Mensaje", ""),

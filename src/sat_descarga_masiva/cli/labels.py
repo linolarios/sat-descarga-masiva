@@ -63,6 +63,7 @@ ACTIVITY_LABELS: dict[Activity, str] = {
 """§7b's indeterminate waits: what the run is doing, never how long it will take."""
 
 REQUEST_STATE_LABELS: dict[RequestState, str] = {
+    RequestState.UNKNOWN: "sin estado",
     RequestState.ACCEPTED: "aceptada",
     RequestState.PROCESSING: "en proceso",
     RequestState.COMPLETED: "terminada",

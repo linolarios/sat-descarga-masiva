@@ -47,6 +47,7 @@ class SatStatusCode:
 
 
 _STATE_CLASSIFICATION: dict[RequestState, ErrorClassification] = {
+    RequestState.UNKNOWN: ErrorClassification.FATAL,
     RequestState.ACCEPTED: ErrorClassification.RETRY,
     RequestState.PROCESSING: ErrorClassification.RETRY,
     RequestState.COMPLETED: ErrorClassification.OK,

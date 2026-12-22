@@ -236,3 +236,23 @@ def test_verify_with_no_packages_is_completed_with_zero_packages(
     assert result.cod_estatus.value == "5000"
     assert result.ids_paquetes == ()
     assert result.numero_cfdis == 0
+
+
+class FakeSatNoState(FakeSat):
+    """SAT answered with EstadoSolicitud 0 and an error code (a request it does not know)."""
+
+    def recover_comprobante_status(self, id_solicitud: str) -> dict[str, object]:
+        return {
+            "EstadoSolicitud": 0,
+            "CodEstatus": "5004",
+            "NumeroCFDIs": 0,
+            "Mensaje": "No se encontró la solicitud",
+        }
+
+
+def test_state_zero_reads_as_unknown_with_its_event_code() -> None:
+    gateway = SatcfdiGateway(sat=FakeSatNoState(), signer=FakeIdentity(), clock=FakeClock())
+    result = gateway.verify(RequestId(RID), RFC, gateway.authenticate(FakeIdentity()))
+    assert result.state is RequestState.UNKNOWN
+    assert result.cod_estatus.value == "5004"
+    assert result.ids_paquetes == ()
