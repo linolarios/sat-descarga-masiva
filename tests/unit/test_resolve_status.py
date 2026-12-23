@@ -63,7 +63,9 @@ class _Policy:
         answer = self.answers.get(query.uuid.value)
         if answer is None:
             return None
-        return StatusObservation(status=answer, source_hash=f"{answer.value}-evidence".ljust(64, "0"))
+        return StatusObservation(
+            status=answer, source_hash=f"{answer.value}-evidence".ljust(64, "0")
+        )
 
 
 class _Progress:
@@ -103,6 +105,7 @@ def _document(n: int, *, tipo: str = "I", receptor: Rfc | None = CLIENT) -> Proc
 def _stage(
     policy: _Policy,
     store: InMemoryMetadataSnapshotStore,
+    *,
     clock: _Clock | None = None,
     sleeper: _Sleeper | None = None,
     progress: _Progress | None = None,
@@ -118,7 +121,9 @@ def _stage(
     )
 
 
-def _resolved(store: InMemoryMetadataSnapshotStore, processed: ProcessedDocument) -> FiscalDocumentStatus:
+def _resolved(
+    store: InMemoryMetadataSnapshotStore, processed: ProcessedDocument
+) -> FiscalDocumentStatus:
     assert processed.document is not None
     return _with_resolved_status(processed.document, CLIENT, store).document.status
 
@@ -159,10 +164,12 @@ def test_no_answer_appends_nothing_and_keeps_the_latest_known_observation() -> N
     store = InMemoryMetadataSnapshotStore()
     document = _document(1)
     clock = _Clock()
-    _stage(_Policy({_uuid(1).value: V}), store, clock).execute([document], contributor_rfc=CLIENT)
+    _stage(_Policy({_uuid(1).value: V}), store, clock=clock).execute(
+        [document], contributor_rfc=CLIENT
+    )
     clock.current = NOW + timedelta(days=8)  # stale, so it is asked again — and the SAT is down
 
-    result = _stage(_Policy({}), store, clock).execute([document], contributor_rfc=CLIENT)
+    result = _stage(_Policy({}), store, clock=clock).execute([document], contributor_rfc=CLIENT)
 
     assert result.unanswered == 1
     assert _resolved(store, document) is V  # the previous observation is never erased
@@ -173,12 +180,12 @@ def test_freshness_a_recent_vigente_is_not_asked_again_a_stale_one_is() -> None:
     clock = _Clock()
     document = _document(1)
     policy = _Policy({_uuid(1).value: V})
-    _stage(policy, store, clock).execute([document], contributor_rfc=CLIENT)
+    _stage(policy, store, clock=clock).execute([document], contributor_rfc=CLIENT)
 
     clock.current = NOW + timedelta(days=6, hours=23)
-    fresh = _stage(policy, store, clock).execute([document], contributor_rfc=CLIENT)
+    fresh = _stage(policy, store, clock=clock).execute([document], contributor_rfc=CLIENT)
     clock.current = NOW + timedelta(days=7, minutes=1)
-    stale = _stage(policy, store, clock).execute([document], contributor_rfc=CLIENT)
+    stale = _stage(policy, store, clock=clock).execute([document], contributor_rfc=CLIENT)
 
     assert (fresh.checked, fresh.fresh) == (0, 1)
     assert (stale.checked, stale.fresh) == (1, 0)
@@ -190,12 +197,12 @@ def test_the_recheck_window_is_a_parameter() -> None:
     clock = _Clock()
     document = _document(1)
     policy = _Policy({_uuid(1).value: V})
-    _stage(policy, store, clock, recheck_after=timedelta(hours=1)).execute(
+    _stage(policy, store, clock=clock, recheck_after=timedelta(hours=1)).execute(
         [document], contributor_rfc=CLIENT
     )
     clock.current = NOW + timedelta(hours=2)
 
-    again = _stage(policy, store, clock, recheck_after=timedelta(hours=1)).execute(
+    again = _stage(policy, store, clock=clock, recheck_after=timedelta(hours=1)).execute(
         [document], contributor_rfc=CLIENT
     )
 
@@ -216,9 +223,7 @@ def test_a_cancelled_document_is_terminal_and_an_unknown_one_is_always_asked_aga
     )
     policy = _Policy({_uuid(1).value: V, _uuid(2).value: V})
 
-    result = _stage(policy, store).execute(
-        [_document(1), _document(2)], contributor_rfc=CLIENT
-    )
+    result = _stage(policy, store).execute([_document(1), _document(2)], contributor_rfc=CLIENT)
 
     assert [query.uuid for query in policy.asked] == [_uuid(2)]
     assert (result.checked, result.fresh) == (1, 1)

@@ -517,7 +517,8 @@ def test_the_use_case_takes_only_its_own_collaborators() -> None:
 
     The optional capabilities are exactly the stages this orchestrator owns the sequence of —
     ingestion, accounting (§8) and, since M4/M5, the period's two reports
-    (§11 M4's workbook and §9's DIOT draft); nothing else may be handed in.
+    (§11 M4's workbook and §9's DIOT draft) and, since §6a, the status resolution that
+    sits between parse and accounting; nothing else may be handed in.
     """
     parameters = inspect.signature(ExecuteProcessUseCase.__init__).parameters
     collaborators = sorted(name for name in parameters if name != "self")
@@ -530,6 +531,7 @@ def test_the_use_case_takes_only_its_own_collaborators() -> None:
         "profiles",
         "runs",
         "stage",
+        "status",
         "transactions",
     ]
 

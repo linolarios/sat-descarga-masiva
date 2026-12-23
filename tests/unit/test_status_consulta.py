@@ -88,7 +88,10 @@ QUERY = StatusQuery(
         ({"CodigoEstatus": FOUND}, Status.UNKNOWN),
         ({"Estado": "Vigente"}, Status.UNKNOWN),
         ({}, Status.UNKNOWN),
-        ({"CodigoEstatus": FOUND, "Estado": "VIGENTE ", "EstatusCancelacion": None}, Status.VIGENTE),
+        (
+            {"CodigoEstatus": FOUND, "Estado": "VIGENTE ", "EstatusCancelacion": None},
+            Status.VIGENTE,
+        ),
         ({"CodigoEstatus": FOUND, "Estado": "Quién sabe"}, Status.UNKNOWN),
     ],
 )
@@ -122,7 +125,8 @@ def test_the_query_is_shaped_the_way_satcfdi_reads_it() -> None:
         "Emisor": {"Rfc": "AAA010101AAA"},
         "Receptor": {"Rfc": "LALL850711DU2"},
         "Total": "0000001160.000000",  # 10 integer digits, 6 decimals — by the SAT's layout
-        "Complemento": {"TimbreFiscalDigital": {"UUID": "4e80345d-917f-40bb-a98f-4a73939353c5"}},
+        # The UUID goes out exactly as the domain holds it: upper-case, as the SAT prints the TFD.
+        "Complemento": {"TimbreFiscalDigital": {"UUID": "4E80345D-917F-40BB-A98F-4A73939353C5"}},
     }
 
 

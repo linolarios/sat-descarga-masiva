@@ -514,8 +514,11 @@ def _observe_surface(devtools: DevTools, *, expect_selected: bool) -> dict[str, 
     read from the package.
     """
     observed: dict[str, Any] = {}
+    # "checking" is truthy but not an answer: wait until the bridge has settled on one.
     observed["bridge"] = devtools.wait_for(
-        "document.documentElement.dataset.satBridge", timeout=120
+        "(function(){var b=document.documentElement.dataset.satBridge;"
+        "return b && b !== 'checking' ? b : '';})()",
+        timeout=120,
     )
     if observed["bridge"] != "ready":
         raise SmokeFailure(f"the bridge never became ready: {observed['bridge']!r}")

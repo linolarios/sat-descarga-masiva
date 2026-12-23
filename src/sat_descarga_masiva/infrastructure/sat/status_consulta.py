@@ -113,7 +113,10 @@ def live_status_policy(ambiente: str) -> ConsultaStatusPolicy:
     """The production policy for ``ambiente`` (``produccion`` or ``pruebas``); no FIEL needed."""
 
     def build() -> _StatusClient:
-        from satcfdi.pacs.sat import SAT, Environment  # type: ignore[import-untyped]  # noqa: PLC0415
+        from satcfdi.pacs.sat import (  # type: ignore[import-untyped]  # noqa: PLC0415
+            SAT,
+            Environment,
+        )
 
         environment = Environment.TEST if ambiente == "pruebas" else Environment.PRODUCTION
         client: _StatusClient = SAT(signer=None, environment=environment)
