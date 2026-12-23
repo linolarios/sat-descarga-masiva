@@ -68,6 +68,7 @@ from sat_descarga_masiva.infrastructure.credentials.vault import (
     KeyringCredentialVault,
 )
 from sat_descarga_masiva.infrastructure.runtime import SystemClock, ThreadSleeper
+from sat_descarga_masiva.infrastructure.sat.status_consulta import live_status_policy
 from sat_descarga_masiva.version import application_version
 
 #: Where a startup that could not settle an interrupted installation says so. The line names the
@@ -345,6 +346,10 @@ def build_screen_provider(
             client_factory=live_client_factory(ambiente, stop),
             versions=_installed_versions(),
             credentials_probe=live_credentials_probe(),
+            # §6a: the public per-UUID consulta (no FIEL), throttled by a sleeper that the
+            # closing signal can cut short.
+            status_policy=live_status_policy(ambiente),
+            status_sleeper=ThreadSleeper(stop),
         ),
     )
 

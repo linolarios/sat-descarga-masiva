@@ -37,7 +37,7 @@ Decisions, each traceable:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
@@ -53,6 +53,7 @@ from sat_descarga_masiva.application.use_cases.process_documents import (
 from sat_descarga_masiva.application.use_cases.process_documents import (
     ProcessDocumentsUseCase,
 )
+from sat_descarga_masiva.application.use_cases.resolve_status import STATUS_STAGE, StatusResult
 from sat_descarga_masiva.contabilidad.journal import PostingState
 from sat_descarga_masiva.domain.errors import SatClientError, UnbalancedJournalCommit
 from sat_descarga_masiva.domain.model.ledger import JobStatus
@@ -122,6 +123,14 @@ class AccountingStage(Protocol):
     ) -> AccountingResult: ...
 
 
+class StatusStage(Protocol):
+    """§6a's status-observation capability: runs once over the period's projected documents."""
+
+    def execute(
+        self, documents: Sequence[ProcessedDocument], *, contributor_rfc: Rfc
+    ) -> StatusResult: ...
+
+
 class ExportStage(Protocol):
     """§11 M4's export capability, as the orchestrator uses it."""
 
@@ -157,12 +166,14 @@ class ExecuteProcessUseCase:
         export: ExportStage | None = None,
         diot: DiotStage | None = None,
         transactions: UnitOfWork | None = None,
+        status: StatusStage | None = None,
     ) -> None:
         self._profiles = profiles
         self._runs = runs
         self._stage = stage
         self._clock = clock
         self._ingestion = ingestion
+        self._status = status
         self._accounting = accounting
         self._export = export
         self._diot = diot
@@ -344,6 +355,19 @@ class ExecuteProcessUseCase:
             # stage that failed and do not touch the ledger, the workbook or the DIOT.
             return self._close(running, tuple(reports), failed_stage=failed)
 
+        status = self._status
+        if self._accounting is not None and status is not None:
+            # Outside the accounting unit of work on purpose: the SAT calls can take minutes and
+            # each answer is appended on its own, so a slow consulta never holds the ledger's
+            # transaction open. A run cancelled here keeps the snapshots already written.
+            observed = self._stage_call(
+                running,
+                STATUS_STAGE,
+                lambda: status.execute(collected, contributor_rfc=client_rfc),
+                prior=tuple(reports),
+            )
+            reports.append(_status_report(observed))
+
         if self._accounting is not None:
             results = self._stage_call(
                 running,
@@ -461,6 +485,21 @@ class ExecuteProcessUseCase:
         )
         self._runs.save(finished)
         return finished
+
+
+def _status_report(result: StatusResult) -> StageReport:
+    """The status stage's counters: how many were asked and what the SAT said."""
+    return StageReport(
+        stage=STATUS_STAGE,
+        counts=(
+            ("checked", result.checked),
+            ("vigente", result.vigente),
+            ("cancelled", result.cancelled),
+            ("unknown", result.unknown),
+            ("unanswered", result.unanswered),
+            ("fresh", result.fresh),
+        ),
+    )
 
 
 def _accounting_report(results: tuple[AccountingResult, ...]) -> StageReport:

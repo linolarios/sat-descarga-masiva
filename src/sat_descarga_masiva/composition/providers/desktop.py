@@ -120,6 +120,7 @@ from sat_descarga_masiva.application.ports.persistence import (
     CsfArtifactRepository,
     DocumentRepository,
     JournalEntryStore,
+    MetadataSnapshotStore,
     PipelineRunRepository,
     ReviewFlagStore,
 )
@@ -128,7 +129,8 @@ from sat_descarga_masiva.application.ports.progress import (
     ProgressReporter,
     UnitProgress,
 )
-from sat_descarga_masiva.application.ports.services import Clock, CredentialVault
+from sat_descarga_masiva.application.ports.services import Clock, CredentialVault, Sleeper
+from sat_descarga_masiva.application.ports.status import StatusVerificationPolicy
 from sat_descarga_masiva.application.ports.source import DownloadedQueries
 from sat_descarga_masiva.application.ports.transactions import UnitOfWork
 from sat_descarga_masiva.application.setup import SetupError, SetupProblem
@@ -155,6 +157,7 @@ from sat_descarga_masiva.application.use_cases.process_documents import (
     STAGE as FISCAL_STAGE,
 )
 from sat_descarga_masiva.application.use_cases.process_documents import ProcessDocumentsUseCase
+from sat_descarga_masiva.application.use_cases.resolve_status import ResolveStatusUseCase
 from sat_descarga_masiva.composition import demo_assets
 from sat_descarga_masiva.composition.demo_mapping import DemoMappingProvider
 from sat_descarga_masiva.composition.taxpayer_context import (
@@ -186,6 +189,7 @@ from sat_descarga_masiva.domain.errors import (
 from sat_descarga_masiva.domain.model.contributor import ObligacionFiscal
 from sat_descarga_masiva.domain.model.credentials import SigningIdentity
 from sat_descarga_masiva.domain.model.ledger import JobStatus
+from sat_descarga_masiva.domain.model.metadata_snapshot import MetadataSnapshot
 from sat_descarga_masiva.domain.model.pipeline_run import PipelineFlow, PipelineRun, process_run_id
 from sat_descarga_masiva.domain.model.query import DownloadQuery
 from sat_descarga_masiva.domain.model.results import (
@@ -195,7 +199,7 @@ from sat_descarga_masiva.domain.model.results import (
 )
 from sat_descarga_masiva.domain.model.source import ExtractedXml, sha256_hex
 from sat_descarga_masiva.domain.model.token import AccessToken
-from sat_descarga_masiva.domain.model.value_objects import PackageId, RequestId, Rfc
+from sat_descarga_masiva.domain.model.value_objects import PackageId, RequestId, Rfc, Uuid
 from sat_descarga_masiva.export.workbook import workbook_file_name
 from sat_descarga_masiva.facade.client import IngestRun, SatDownloadClient, VersionInfo
 from sat_descarga_masiva.fiscal.onboarding import resolve_contributor_profile
@@ -227,6 +231,7 @@ from sat_descarga_masiva.infrastructure.persistence.memory import (
     InMemoryDocumentRepository,
     InMemoryJournalEntryStore,
     InMemoryLedgerQuery,
+    InMemoryMetadataSnapshotStore,
     InMemoryPipelineRunRepository,
     InMemoryReviewFlagStore,
     InMemoryUnitOfWork,
@@ -237,6 +242,7 @@ from sat_descarga_masiva.infrastructure.persistence.sqlite import (
     SqliteDocumentRepository,
     SqliteJournalEntryStore,
     SqliteLedgerQuery,
+    SqliteMetadataSnapshotStore,
     SqlitePipelineRunRepository,
     SqliteReviewFlagStore,
     open_database,
@@ -1372,6 +1378,7 @@ class Storage:
     csf_artifacts: CsfArtifactRepository
     transactions: UnitOfWork
     ledger: LedgerQuery
+    snapshots: MetadataSnapshotStore
     profiles: ContributorProfileRepository
     mapping: MappingProvider
     output_dir: Path | None
@@ -1386,6 +1393,26 @@ class Storage:
         with self.lock if self.lock is not None else nullcontext():
             connection.close()
             self.connection = None
+
+
+class _LockedSnapshots:
+    """The snapshot store, serialised on the storage lock the connection is shared under.
+
+    The status stage appends outside the accounting unit of work, while ``[H]`` and the header
+    read the same connection; one lock is what keeps those from interleaving.
+    """
+
+    def __init__(self, inner: MetadataSnapshotStore, lock: threading.RLock) -> None:
+        self._inner = inner
+        self._lock = lock
+
+    def append(self, snapshot: MetadataSnapshot) -> None:
+        with self._lock:
+            self._inner.append(snapshot)
+
+    def latest_for(self, contributor_rfc: Rfc, uuid: Uuid) -> MetadataSnapshot | None:
+        with self._lock:
+            return self._inner.latest_for(contributor_rfc, uuid)
 
 
 #: The one database file name an installation's data root holds.
@@ -1445,6 +1472,7 @@ class _StorageBuilder:
                 csf_artifacts=InMemoryCsfArtifactRepository(),
                 transactions=InMemoryUnitOfWork(),
                 ledger=InMemoryLedgerQuery(memory_journal, memory_documents),
+                snapshots=InMemoryMetadataSnapshotStore(),
                 profiles=self._profiles or InMemoryContributorProfileRepository(),
                 mapping=mapping,
                 output_dir=reports or self._session_root / OUTPUT_DIR_NAME,
@@ -1460,6 +1488,7 @@ class _StorageBuilder:
             csf_artifacts=SqliteCsfArtifactRepository(connection),
             transactions=SqliteUnitOfWork(connection, lock=lock),
             ledger=SqliteLedgerQuery(connection),
+            snapshots=_LockedSnapshots(SqliteMetadataSnapshotStore(connection), lock),
             profiles=self._profiles or SqliteContributorProfileRepository(connection),
             mapping=mapping,
             output_dir=reports,
@@ -1518,8 +1547,14 @@ class DesktopScreenProvider:
         credentials_probe: CredentialsProbe | None = None,
         file_dialog: FileChooser | None = None,
         vault: CredentialVault | None = None,
+        status_policy: StatusVerificationPolicy | None = None,
+        status_sleeper: Sleeper | None = None,
     ) -> None:
         self._builder = builder
+        #: §6a's live status check. ``None`` (the demo and every scripted launch) wires no status
+        #: stage at all, so those never call the SAT and documents stay ``UNKNOWN`` as before.
+        self._status_policy = status_policy
+        self._status_sleeper: Sleeper = status_sleeper or NoopSleeper()
         self._current = storage
         #: The last automatic CSF attempt: ``valid`` or the coded reason it failed. Read by
         #: ``_taxpayer_fields`` so the screen shows the *actual* outcome, never a bare "pending".
@@ -3425,6 +3460,18 @@ class DesktopScreenProvider:
             transactions=storage.transactions,
             ledger=storage.ledger,
             output_dir=storage.output_dir,
+            snapshots=storage.snapshots,
+            status=(
+                None
+                if self._status_policy is None
+                else ResolveStatusUseCase(
+                    policy=self._status_policy,
+                    snapshots=storage.snapshots,
+                    clock=self._clock,
+                    sleeper=self._status_sleeper,
+                    progress=self._state,
+                )
+            ),
         )
 
 
@@ -3453,6 +3500,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
     credentials_probe: CredentialsProbe | None = None,
     clock: Clock | None = None,
     selected_client: str | None = None,
+    status_policy: StatusVerificationPolicy | None = None,
+    status_sleeper: Sleeper | None = None,
 ) -> ScreenProvider:
     """Wire the real provider. This function is the one place concretes are named.
 
@@ -3562,6 +3611,8 @@ def build_screen_provider(  # noqa: PLR0913 (each argument selects one boundary 
         client_factory=client_factory,
         versions=versions,
         credentials_probe=credentials_probe,
+        status_policy=status_policy,
+        status_sleeper=status_sleeper,
     )
 
 
@@ -3607,6 +3658,8 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
     transactions: UnitOfWork | None = None,
     ledger: LedgerQuery,
     output_dir: Path | None = None,
+    snapshots: MetadataSnapshotStore | None = None,
+    status: ResolveStatusUseCase | None = None,
 ) -> ExecuteProcessUseCase:
     """The Process flow's one owner, wired for **one taxpayer's own folders**.
 
@@ -3658,7 +3711,9 @@ def _process_use_case(  # noqa: PLR0913 (each argument is one store the provider
             validator=PostingEligibilityValidator(mapping, supported_rules=SUPPORTED_RULES),
             store=journal,
             clock=clock,
+            snapshots=snapshots,
         ),
+        status=status,
         export=ExecuteExportUseCase(
             ledger=ledger,
             mapping=mapping,

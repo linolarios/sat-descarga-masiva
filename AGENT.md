@@ -1,4 +1,4 @@
-# AGENT.md — SAT-CFDI Accounting Tool (single source of truth · v1.3.13)
+# AGENT.md — SAT-CFDI Accounting Tool (single source of truth · v1.3.14)
 
 > **This is the only guide.** Everything the agent needs is here — architecture, the SAT library decision, the accounting rules, the CLI flows, the build order, and per-milestone task notes. There are no separate `ARCHITECTURE.md`/`ACCOUNTING.md` files and no out-of-band prompts.
 >
@@ -122,6 +122,17 @@ DownloadCursor{ client_rfc, service, direction, query_start, query_end,
 4. **Safe extraction.** Treat downloaded ZIPs as untrusted: bound total decompressed size and entry count (reject zip-bombs), and reject entries with absolute paths or `..` traversal. Extract only expected `.xml` (+ metadata) members.
 5. **Secrets at rest:** the FIEL password lives only in `CredentialVault`; the private key stays inside the FIEL object; neither is ever written to `source/`, logs, `repr`, or manifests.
 6. [§6a/live-status-verification] **Optional live status verification (`StatusVerificationPolicy`).** Beyond the Metadata join, the tool may query the SAT for a CFDI's **current** vigente/cancelado status at validation time (`satcfdi` supports per-UUID validation). Rules: it is a **timestamped `MetadataSnapshot`** like any other observation (same immutability — a fresh "cancelado" on an already-`POSTED` entry yields a 4.15 compensating reversal as `NEEDS_REVIEW`, never a mutation, §8); it is **opt-in and bounded** by a freshness policy (e.g. only re-check when the newest snapshot is older than *N* days, or only for documents about to be `POSTED`) because it is a per-UUID SAT call subject to rate limits; and a **failed live check never blocks posting** — fall back to the latest `MetadataSnapshot` and record the staleness. Metadata remains the default source of truth for status.
+   **Implemented (v1.3.14) as Process's `status` stage**, between `fiscal` and `accounting`, outside the accounting unit of work. `ResolveStatusUseCase` asks the `StatusVerificationPolicy` port (adapter `infrastructure/sat/status_consulta.py` over `satcfdi` `SAT(signer=None).status`, the public QR `ConsultaCFDIService`: **no FIEL, no token**) once per eligible document and appends a `MetadataSnapshot`; `ExecuteAccountingUseCase(snapshots=…)` joins the latest one. Eligible = type `I`/`E`/`P` with UUID, receptor and total; a `CANCELLED` latest observation is terminal; a `VIGENTE` one is re-asked after `recheck_after` (a parameter, default 7 days — this recheck is also what surfaces a post-hoc cancellation for Rule 4.15b); `UNKNOWN`/missing is always asked. Calls are throttled (default 0.5 s, cancellable sleeper) and reported through `ProgressReporter`. No answer (transport error, timeout, malformed reply) ⇒ **no snapshot**; the latest known observation stays in force and `VIGENTE` is never presumed.
+   **Pinned composite → enum table (adapter boundary; SAT words never cross into the domain). ⚠ Needs human sign-off:**
+
+   | `CodigoEstatus` | `Estado` | `EstatusCancelacion` | → `FiscalDocumentStatus` |
+   |---|---|---|---|
+   | `S - …` | `Vigente` | empty / `Solicitud rechazada` / `Plazo vencido` | `VIGENTE` |
+   | `S - …` | `Vigente` | `En proceso` or any other word | `UNKNOWN` (cancellation pending ⇒ review) |
+   | `S - …` | `Cancelado` | any | `CANCELLED` |
+   | anything else (`N - 601`, `N - 602`, empty) | any | any | `UNKNOWN` |
+
+   The demo and scripted launches wire no policy, so they never call the SAT.
 
 ## 7. CLI — two flows (Download, then Process)
 The user pre-creates one `/data/<cliente>/` per client. Its **`identidad/`** subfolder holds the contributor's identity artifacts — `<RFC>.cer`, `<RFC>.key`, and `constancia_situacion_fiscal.pdf` (**CSF**). Downloaded CFDIs live under **`source/raw/`** (authoritative, immutable ZIPs + manifests) and **`source/extracted/<Tipo>/`** (derived, reproducible, classified XMLs — this *is* the "CFDIs" set; any UI label like `CFDIs/` refers to `source/extracted/`, never a separate authoritative copy). `.cer`/`.key` are **cryptographic identity** (SAT auth only); the **CSF is fiscal identity**; extracted CFDIs are **transactional data** — three distinct concerns (§7a). **Download** is separated because the SAT WS is the one unreliable external step. **Process requires an accounting period `YYYY-MM`** (don't let the agent invent period semantics) **and a resolved `ContributorProfile`** (§7a). Each flow is success/fail **per client**; the CLI only invokes use cases (all iteration/logic lives in `ExecuteDownloadUseCase`/`ExecuteProcessUseCase`).
