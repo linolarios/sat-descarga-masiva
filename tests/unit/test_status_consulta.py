@@ -101,6 +101,20 @@ def test_the_composite_table_maps_the_published_vocabulary(
     assert map_consulta_answer(answer) is expected
 
 
+def test_the_state_is_read_from_estadocfdi_when_estado_is_absent() -> None:
+    """The live test confirms which key SAT sends; either one must give the same table result."""
+    assert map_consulta_answer({"CodigoEstatus": FOUND, "EstadoCFDI": "Vigente"}) is Status.VIGENTE
+    assert (
+        map_consulta_answer(
+            {"CodigoEstatus": FOUND, "EstadoCFDI": "Vigente", "EstatusCancelacion": "En proceso"}
+        )
+        is Status.UNKNOWN
+    )
+    assert (
+        map_consulta_answer({"CodigoEstatus": FOUND, "EstadoCFDI": "Cancelado"}) is Status.CANCELLED
+    )
+
+
 class _Client:
     def __init__(self, answer: Any = None, error: Exception | None = None) -> None:
         self.answer = answer

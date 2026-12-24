@@ -46,8 +46,9 @@ import pytest
 from sat_descarga_masiva.application.use_cases import process_client as process_client_module
 from sat_descarga_masiva.application.use_cases.generate_diot import DiotOutcome
 from sat_descarga_masiva.application.use_cases.process_client import ExecuteProcessUseCase
+from sat_descarga_masiva.application.use_cases.resolve_status import StatusResult
 from sat_descarga_masiva.contabilidad.journal import PostingState
-from sat_descarga_masiva.domain.errors import ExtractionError
+from sat_descarga_masiva.domain.errors import ExtractionError, OperationCancelledError
 from sat_descarga_masiva.domain.model.contributor import (
     ContributorProfile,
     ContributorProfileRecord,
@@ -181,6 +182,22 @@ class _Accounting:
         return _AccountingResult()
 
 
+@dataclass
+class _Status:
+    """Stands in for §6a's status stage: it records what the fiscal stage handed it."""
+
+    events: list[str]
+    fault: Exception | None = None
+    received: list[object] = field(default_factory=list)
+
+    def execute(self, documents: object, *, contributor_rfc: Rfc) -> object:
+        self.events.append("status")
+        self.received.extend(documents)  # type: ignore[call-overload]
+        if self.fault is not None:
+            raise self.fault
+        return StatusResult(checked=1, vigente=1)
+
+
 @dataclass(frozen=True)
 class _AccountingResult:
     """The two facts the accounting report reads off a result."""
@@ -271,6 +288,7 @@ class _Harness:
     stage: _Stage
     clock: _Clock
     events: list[str]
+    status: _Status | None = None
 
     def run(self, artifacts: tuple[ExtractedXml, ...] = (XML_A,)) -> PipelineRun:
         return self.use_case.run(artifacts, client_rfc=RFC, period=PERIOD, run_id=RUN_ID)
@@ -284,6 +302,8 @@ def _harness(
     with_reports: bool = False,
     export_fault: Exception | None = None,
     diot_fault: Exception | None = None,
+    with_status: bool = False,
+    status_fault: Exception | None = None,
 ) -> _Harness:
     events: list[str] = []
     runs = _Runs()
@@ -295,6 +315,7 @@ def _harness(
     accounting = _Accounting(events=events) if with_reports else None
     export = _Export(events=events, fault=export_fault) if with_reports else None
     diot = _Diot(events=events, fault=diot_fault) if with_reports else None
+    status = _Status(events=events, fault=status_fault) if with_status else None
     return _Harness(
         use_case=ExecuteProcessUseCase(
             profiles=profiles,
@@ -304,12 +325,14 @@ def _harness(
             accounting=accounting,  # type: ignore[arg-type]
             export=export,  # type: ignore[arg-type]
             diot=diot,  # type: ignore[arg-type]
+            status=status,  # type: ignore[arg-type]
         ),
         runs=runs,
         profiles=profiles,
         stage=stage,
         clock=clock,
         events=events,
+        status=status,
     )
 
 
@@ -510,6 +533,69 @@ def test_the_run_is_closed_with_the_next_clock_reading() -> None:
     assert harness.clock.calls == 2
     assert [run.started_at for run in harness.runs.saved] == [T0, T0]
     assert harness.runs.saved[-1].finished_at == T1
+
+
+def test_the_status_stage_runs_between_parse_and_accounting_over_what_parse_projected() -> None:
+    """§6a: the seam is real only if status sees the fiscal stage's output and precedes accounting.
+
+    A status stage that ran after accounting (or never) would leave every document UNKNOWN when
+    accounting joins snapshots, so nothing could post. The order is asserted from one shared event
+    log, and the stage must have received the very documents the fiscal stage projected.
+    """
+    harness = _harness(with_reports=True, with_status=True)
+
+    run = harness.run()
+
+    assert harness.events == ["fiscal_stage", "status", "accounting", "export", "diot"]
+    assert harness.status is not None
+    assert len(harness.status.received) == 1  # the one document the fiscal stage projected
+    assert [report.stage for report in run.per_stage] == [
+        FISCAL,
+        "status",
+        "accounting",
+        "export",
+        "diot",
+    ]
+    status_report = dict(run.per_stage[1].counts)
+    assert status_report["checked"] == 1
+    assert status_report["vigente"] == 1
+    assert run.status is JobStatus.COMPLETED
+
+
+def test_the_status_stage_is_skipped_when_it_is_not_wired() -> None:
+    harness = _harness(with_reports=True)
+
+    run = harness.run()
+
+    assert "status" not in harness.events
+    assert "status" not in [report.stage for report in run.per_stage]
+
+
+def test_the_status_stage_does_not_run_when_nothing_parsed() -> None:
+    harness = _harness(report=_parsed(0), with_reports=True, with_status=True)
+
+    run = harness.run()
+
+    assert harness.events == ["fiscal_stage"]
+    assert run.failed_stage == FISCAL
+
+
+def test_closing_during_the_status_stage_ends_the_run_and_never_reaches_accounting() -> None:
+    """Cooperative cancellation: the stage's wait raised, so the run closes FAILED *at status*.
+
+    Accounting, the workbook and the DIOT must not run over documents whose status was only
+    partly observed; the snapshots already written stay (asserted in the stage's own test).
+    """
+    harness = _harness(
+        with_reports=True, with_status=True, status_fault=OperationCancelledError("closing")
+    )
+
+    run = harness.run()
+
+    assert harness.events == ["fiscal_stage", "status"]
+    assert run.status is JobStatus.FAILED
+    assert run.failed_stage == "status"
+    assert [report.stage for report in run.per_stage] == [FISCAL, "status"]
 
 
 def test_the_use_case_takes_only_its_own_collaborators() -> None:

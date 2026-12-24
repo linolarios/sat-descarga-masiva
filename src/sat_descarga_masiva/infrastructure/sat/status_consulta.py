@@ -53,7 +53,9 @@ class _StatusClient(Protocol):
 def map_consulta_answer(answer: Mapping[str, str | None]) -> FiscalDocumentStatus:
     """Apply the signed-off composite table to one SAT answer (see the module docstring)."""
     code = _word(answer.get("CodigoEstatus"))
-    estado = _word(answer.get("Estado"))
+    # The service names the state ``Estado``; ``EstadoCFDI`` is read as a fallback because the
+    # exact key is confirmed only by the opt-in live test. Neither present => UNKNOWN below.
+    estado = _word(answer.get("Estado") or answer.get("EstadoCFDI"))
     cancellation = _word(answer.get("EstatusCancelacion"))
     if not code.startswith(_FOUND_PREFIX):
         return FiscalDocumentStatus.UNKNOWN

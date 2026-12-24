@@ -12,9 +12,12 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
+
 from sat_descarga_masiva.application.ports.status import StatusObservation, StatusQuery
 from sat_descarga_masiva.application.use_cases.execute_accounting import _with_resolved_status
 from sat_descarga_masiva.application.use_cases.resolve_status import ResolveStatusUseCase
+from sat_descarga_masiva.domain.errors import OperationCancelledError
 from sat_descarga_masiva.domain.model.fiscal_document import (
     FiscalDocument,
     FiscalDocumentStatus,
@@ -300,3 +303,35 @@ def test_the_snapshot_round_trips_through_the_store_and_is_idempotent() -> None:
     assert latest is not None
     assert (latest.status, latest.retrieved_at, latest.contributor_rfc) == (V, NOW, CLIENT)
     assert latest.source_hash == "vigente-evidence".ljust(64, "0")
+
+
+class _CancellingSleeper:
+    """Stands in for ``ThreadSleeper`` after the app's close event is set."""
+
+    def __init__(self, cancel_on_call: int) -> None:
+        self.calls = 0
+        self.cancel_on_call = cancel_on_call
+
+    def sleep(self, duration: timedelta) -> None:
+        self.calls += 1
+        if self.calls == self.cancel_on_call:
+            raise OperationCancelledError("closing")
+
+
+def test_closing_during_the_stage_stops_it_and_keeps_the_snapshots_already_written() -> None:
+    """Cooperative cancellation: the throttle wait is the cut point.
+
+    Three documents, so two throttle waits. The first wait is cut short: document 1 was already
+    observed and appended, documents 2 and 3 are never asked, and the error reaches the caller.
+    """
+    store = InMemoryMetadataSnapshotStore()
+    policy = _Policy({_uuid(n).value: V for n in (1, 2, 3)})
+    stage = _stage(policy, store, sleeper=_CancellingSleeper(cancel_on_call=1))  # type: ignore[arg-type]
+
+    with pytest.raises(OperationCancelledError):
+        stage.execute([_document(1), _document(2), _document(3)], contributor_rfc=CLIENT)
+
+    assert [query.uuid for query in policy.asked] == [_uuid(1)]
+    assert store.latest_for(CLIENT, _uuid(1)) is not None
+    assert store.latest_for(CLIENT, _uuid(2)) is None
+    assert store.latest_for(CLIENT, _uuid(3)) is None
