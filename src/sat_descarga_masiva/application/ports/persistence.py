@@ -161,6 +161,14 @@ class JournalEntryStore(Protocol):
         self, contributor_rfc: Rfc, source_uuid: Uuid
     ) -> tuple[JournalEntryRecord, ...]: ...
 
+    def mapping_versions(self, contributor_rfc: Rfc) -> tuple[str, ...]:
+        """Every distinct ``mapping_version`` this client's entries were booked under (§10a).
+
+        Read so a new chart version can never reuse one a posting already carries
+        (§10a/versioning). Order is unspecified; an empty tuple means nothing is booked yet.
+        """
+        ...
+
 
 class ContributorProfileRepository(Protocol):
     """M2-owned `contributor_profiles`: versioned profiles + CSF provenance (§7a).

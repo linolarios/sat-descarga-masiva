@@ -44,6 +44,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
+from sat_descarga_masiva.application.chart_draft import ChartDraft
 from sat_descarga_masiva.contabilidad.classification import (
     AccountingCategory,
     Classification,
@@ -131,6 +132,31 @@ class MappingProvider(Protocol):
     """
 
     def mapping_for(self, client_rfc: Rfc) -> AccountMapping: ...
+
+
+class ChartDraftStore(Protocol):
+    """Where a client's chart *draft* is read and persisted (§10a).
+
+    The draft may be partial (blank accounts, unclassified claves); the `MappingProvider` is
+    what turns the persisted file into an `AccountMapping`. The store owns **version
+    progression**: the persisted file is authoritative, so a caller never supplies a version.
+    """
+
+    def load(self, client_rfc: Rfc) -> ChartDraft | None:
+        """The persisted draft, or ``None`` when the client has no chart file.
+
+        Raises `InvalidMapping` when a file exists but cannot be read as a draft.
+        """
+        ...
+
+    def save(self, client_rfc: Rfc, draft: ChartDraft, *, journal_highest: int) -> ChartDraft:
+        """Persist ``draft`` atomically and return what is now on disk.
+
+        The written version follows `next_version`: unchanged content keeps the saved version
+        (and rewrites nothing); a change writes ``max(saved, journal_highest) + 1``. A failed
+        write leaves the previous file and its version intact.
+        """
+        ...
 
 
 class FXSource(StrEnum):

@@ -25,7 +25,8 @@
     P: "process_period",
     H: "history_and_status",
     V: "verify_system",
-    C: "configure"
+    C: "configure",
+    A: "accounts"
   };
 
   //: The key that closes the window. Not a command: the adapter answers `exit`.

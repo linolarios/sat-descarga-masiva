@@ -26,6 +26,7 @@ from sat_descarga_masiva.application.ports.desktop_progress import (
     ProgressSnapshot,
 )
 from sat_descarga_masiva.application.ports.desktop_screens import (
+    AccountsView,
     ConfigurationField,
     ConfigurationView,
     DownloadView,
@@ -118,6 +119,21 @@ def screen_view_to_wire(view: ScreenView) -> dict[str, Any]:
             "available": view.available,
             "detail": view.detail,
             "blockers": list(view.blockers),
+            "unassigned_count": len(view.unassigned_roles),
+            "unassigned_roles": list(view.unassigned_roles),
+        }
+    if isinstance(view, AccountsView):
+        return {
+            "screen": "accounts",
+            "status": view.status,
+            "mapping_version": view.mapping_version,
+            "detail": view.detail,
+            "rows": [
+                {"role": row.role, "account": row.account, "assigned": row.assigned}
+                for row in view.rows
+            ],
+            "unassigned_count": view.unassigned_count,
+            "unassigned_roles": list(view.unassigned_roles),
         }
     if isinstance(view, HistoryView):
         return {

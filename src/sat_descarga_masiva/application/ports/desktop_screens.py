@@ -33,6 +33,8 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 __all__ = [
+    "AccountRow",
+    "AccountsView",
     "ConfigurationField",
     "ConfigurationView",
     "DownloadView",
@@ -72,6 +74,8 @@ class ScreenName(StrEnum):
     HISTORY = "history"
     VERIFY = "verify"
     CONFIGURE = "configure"
+    #: The chart-of-accounts authoring screen, ``[A]`` (§10a).
+    ACCOUNTS = "accounts"
 
 
 class ScreenAction(StrEnum):
@@ -94,6 +98,8 @@ class ScreenAction(StrEnum):
     #: chart of accounts. It validates before it writes, and the kind travels in ``values``
     #: exactly as ``PICK``'s does — one action, two artifacts, no new transport verb.
     IMPORT = "import"
+    #: Write the role-complete, number-free chart skeleton (§10a/generate).
+    GENERATE = "generate"
 
 
 class OperationStatus(StrEnum):
@@ -220,6 +226,45 @@ class ProcessView:
     available: bool
     detail: str | None = None
     blockers: tuple[str, ...] = ()
+    #: Roles the chart leaves unassigned (§10a/completeness): a partial chart does not block,
+    #: but the page says how many and which, and points to ``[A]``.
+    unassigned_roles: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AccountRow:
+    """One role of the chart and the account a person typed for it (``""`` = unassigned)."""
+
+    role: str
+    account: str
+
+    @property
+    def assigned(self) -> bool:
+        return bool(self.account.strip())
+
+
+@dataclass(frozen=True)
+class AccountsView:
+    """The chart-of-accounts screen (§10a): its state, version and one row per role.
+
+    ``status`` is a code — ``sin_catalogo`` (no file), ``borrador`` (some role unassigned) or
+    ``completo`` — and the words belong to the page. ``mapping_version`` is ``None`` while
+    there is no file. ``detail`` carries a code when the screen cannot be offered at all
+    (no taxpayer) or the saved file cannot be read (``mapping_unavailable``).
+    """
+
+    status: str
+    mapping_version: str | None
+    rows: tuple[AccountRow, ...]
+    detail: str | None = None
+
+    @property
+    def unassigned_roles(self) -> tuple[str, ...]:
+        return tuple(row.role for row in self.rows if not row.assigned)
+
+    @property
+    def unassigned_count(self) -> int:
+        return len(self.unassigned_roles)
 
 
 @dataclass(frozen=True)
@@ -397,7 +442,9 @@ class ScreenOutcome:
 
 
 #: The five payloads, closed: a screen's data always has exactly one shape.
-ScreenView = DownloadView | ProcessView | HistoryView | VerificationView | ConfigurationView
+ScreenView = (
+    DownloadView | ProcessView | HistoryView | VerificationView | ConfigurationView | AccountsView
+)
 
 
 @runtime_checkable

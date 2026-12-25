@@ -119,6 +119,7 @@ def test_the_command_vocabulary_is_semantic_and_closed() -> None:
         "history_and_status",
         "verify_system",
         "configure",
+        "accounts",
     ]
     # A keypress, a label or an exit would all be presentation leaking in.
     for value in values:

@@ -245,6 +245,7 @@ _FOCUS = """
   api.key("ArrowDown");
   api.key("ArrowDown");
   api.key("ArrowDown");
+  api.key("ArrowDown");
   api.key("Enter");
   until(function () { return panelScreen() === "history"; }, function () {
     api.mark("openedfrom", api.current());

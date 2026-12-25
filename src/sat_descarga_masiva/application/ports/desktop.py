@@ -75,6 +75,7 @@ class AppCommand(StrEnum):
     HISTORY = "history_and_status"
     VERIFY_SYSTEM = "verify_system"
     CONFIGURE = "configure"
+    ACCOUNTS = "accounts"
 
 
 class CredentialReadiness(StrEnum):

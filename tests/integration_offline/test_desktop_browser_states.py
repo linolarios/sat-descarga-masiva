@@ -229,8 +229,8 @@ def test_an_arrow_key_moves_the_selection_and_asks_nothing(tmp_path: Path) -> No
     with serving(provider, tmp_path) as handle:
         seen = recorded(handle, "arrows", body)
 
-    # The menu is C, D, P, H, V, S and opens on C: Down, Down, Up walks C -> D -> P -> D.
-    assert (seen["first"], seen["second"], seen["third"]) == ("D", "P", "D")
+    # The menu is C, A, D, P, H, V, S and opens on C: Down, Down, Up walks C -> A -> D -> A.
+    assert (seen["first"], seen["second"], seen["third"]) == ("A", "D", "A")
     assert provider.calls == [], "moving the selection is not asking for anything"
 
 

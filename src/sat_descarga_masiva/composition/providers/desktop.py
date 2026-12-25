@@ -71,6 +71,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Final, Protocol
 
+from sat_descarga_masiva.application.chart_draft import (
+    SEED_VERSION,
+    ChartDraft,
+    InvalidChartDraft,
+    build_draft,
+    generate_skeleton,
+    highest_integer_version,
+)
 from sat_descarga_masiva.application.policies.backoff import ExponentialBackoff, PollingPolicy
 from sat_descarga_masiva.application.policies.download import query_for_month
 from sat_descarga_masiva.application.policies.extraction import ExtractionPolicy
@@ -92,6 +100,8 @@ from sat_descarga_masiva.application.ports.desktop_progress import (
     UnitStatus,
 )
 from sat_descarga_masiva.application.ports.desktop_screens import (
+    AccountRow,
+    AccountsView,
     ConfigurationField,
     ConfigurationView,
     DownloadView,
@@ -179,6 +189,7 @@ from sat_descarga_masiva.domain.errors import (
     AuthenticationError,
     CsfParseError,
     ExtractionError,
+    InvalidMapping,
     OperationCancelledError,
     SatClientError,
     SatRequestFailedError,
@@ -223,6 +234,10 @@ from sat_descarga_masiva.infrastructure.fiscal.satcfdi_signature_verifier import
     SatcfdiSignatureVerifier,
 )
 from sat_descarga_masiva.infrastructure.fiscal.xml_header_month import XmlHeaderMonthReader
+from sat_descarga_masiva.infrastructure.mapping.yaml_chart_store import (
+    YamlChartDraftStore,
+    read_draft,
+)
 from sat_descarga_masiva.infrastructure.mapping.yaml_mapping import YamlMappingProvider
 from sat_descarga_masiva.infrastructure.output.filesystem_output import FilesystemOutputSink
 from sat_descarga_masiva.infrastructure.persistence.memory import (
@@ -376,7 +391,12 @@ _CREDENTIAL_KINDS: Final[Mapping[str, str]] = {
     "certificate": ".cer",
     "private_key": ".key",
     "csf": ".pdf",
+    "catalogo": ".yaml",
 }
+
+#: The kind that names the chart of accounts in ``IMPORT``/``PICK`` (§10a), as ``csf`` names the
+#: constancia: one action, several artifacts, no new transport verb.
+CHART_KIND: Final[str] = "catalogo"
 
 #: Which form field each pick fills, so a missing pick is reported on the row that is empty.
 _CREDENTIAL_FIELDS_BY_KIND: Final[tuple[tuple[str, str], ...]] = (
@@ -1774,6 +1794,8 @@ class DesktopScreenProvider:
             return self._history_view(record)
         if screen is ScreenName.VERIFY:
             return self._verify_view()
+        if screen is ScreenName.ACCOUNTS:
+            return self._accounts_view()
         return self._configuration_view()
 
     def perform(  # noqa: PLR0911, PLR0913 (one return per screen/action pair; each arg a boundary)
@@ -1798,6 +1820,8 @@ class DesktopScreenProvider:
             return self._install_credentials(values)
         if screen is ScreenName.CONFIGURE and action is ScreenAction.IMPORT:
             return self._import(values)
+        if screen is ScreenName.ACCOUNTS:
+            return self._accounts_perform(action, values)
         if screen is ScreenName.VERIFY and action is ScreenAction.RUN:
             return ScreenOutcome(accepted=True, view=self._verify_view())
         if screen is ScreenName.PROCESS and action is ScreenAction.RUN:
@@ -1843,6 +1867,9 @@ class DesktopScreenProvider:
         periods = self._process_periods(context)
         if self._state.running:
             return ProcessView(periods=periods, available=False, detail="operation_running")
+        # A partial chart does not block (§10a/completeness): the run goes on and the page says
+        # how many roles are still unassigned, with a pointer to ``[A]``.
+        unassigned = self._unassigned_roles(context.rfc.value) or ()
         blockers = self._process_blockers(context)
         if blockers:
             return ProcessView(
@@ -1850,8 +1877,206 @@ class DesktopScreenProvider:
                 available=False,
                 detail=blockers[0],
                 blockers=blockers,
+                unassigned_roles=unassigned,
             )
-        return ProcessView(periods=periods, available=True)
+        return ProcessView(periods=periods, available=True, unassigned_roles=unassigned)
+
+    # --- the chart of accounts, [A] (§10a) -----------------------------------
+
+    def _chart_store(self) -> YamlChartDraftStore | None:
+        """The chart store for the data root in force, or ``None`` while no folder is chosen."""
+        root = self._root_path()
+        return None if root is None else YamlChartDraftStore(root / MAPPINGS_DIR_NAME)
+
+    def _unassigned_roles(self, client: str) -> tuple[str, ...] | None:
+        """The roles this client's chart leaves unassigned; ``None`` if it cannot be loaded.
+
+        ``None`` and ``()`` are different answers on purpose: no readable chart is
+        ``mapping_unavailable`` (it blocks), a readable chart with gaps is a draft (it does not).
+        """
+        try:
+            mapping = self._store().mapping.mapping_for(Rfc(client))
+            return tuple(role.value for role in mapping.unresolved(AccountRole))
+        except Exception as error:  # a broken store is "no readable chart", never a refused screen
+            _LOGGER.warning(
+                "no se pudo leer el catálogo para contar cuentas sin asignar: %s",
+                type(error).__name__,
+            )
+            return None
+
+    def _journal_highest_version(self, client: Rfc) -> int:
+        """The highest integer ``mapping_version`` this client was ever booked under (§10a/D4)."""
+        storage = self._store()
+        with storage.lock if storage.lock is not None else nullcontext():
+            return highest_integer_version(storage.journal.mapping_versions(client))
+
+    def _accounts_view(self) -> AccountsView:
+        """The chart as saved: its state, its version, and one row per role."""
+        context = self._context()
+        if isinstance(context, Unavailable):
+            return AccountsView(
+                status="sin_catalogo", mapping_version=None, rows=(), detail=context.reason
+            )
+        store = self._chart_store()
+        if store is None:
+            return AccountsView(
+                status="sin_catalogo", mapping_version=None, rows=(), detail="no_root_chosen"
+            )
+        try:
+            draft = store.load(context.rfc)
+        except (InvalidMapping, OSError):
+            return AccountsView(
+                status="sin_catalogo",
+                mapping_version=None,
+                rows=(),
+                detail="mapping_unavailable",
+            )
+        if draft is None:
+            return AccountsView(status="sin_catalogo", mapping_version=None, rows=())
+        rows = tuple(
+            AccountRow(role=role.value, account=draft.accounts.get(role, ""))
+            for role in AccountRole
+        )
+        complete = all(row.assigned for row in rows)
+        return AccountsView(
+            status="completo" if complete else "borrador",
+            mapping_version=draft.mapping_version,
+            rows=rows,
+        )
+
+    def _accounts_outcome(
+        self, accepted: bool, detail: str, errors: tuple[FieldError, ...] = ()
+    ) -> ScreenOutcome:
+        """One answer from ``[A]``, always carrying the screen re-read after the action."""
+        return ScreenOutcome(
+            accepted=accepted, detail=detail, errors=errors, view=self._accounts_view()
+        )
+
+    def _accounts_perform(
+        self, action: ScreenAction, values: Mapping[str, str] | None
+    ) -> ScreenOutcome:
+        """``[A]``'s four actions: generate, save, pick a file, import it (§10a/placement)."""
+        if action is ScreenAction.GENERATE:
+            return self._generate_chart()
+        if action is ScreenAction.SAVE:
+            return self._save_chart(values)
+        if action is ScreenAction.PICK:
+            return self._pick_chart()
+        if action is ScreenAction.IMPORT:
+            return self._import_chart(self._accounts_view)
+        raise ScreenRequestError(f"accounts does not run {action.value}")
+
+    def _persist_chart(
+        self, store: YamlChartDraftStore, client: Rfc, draft: ChartDraft
+    ) -> tuple[FieldError, ...] | None:
+        """Save ``draft`` through the store; ``None`` on success, else the refusal's errors.
+
+        The store re-validates, versions (D4) and writes atomically; a failure leaves the
+        previous file and version as they were (§10a/validation, §10a/versioning).
+        """
+        try:
+            store.save(client, draft, journal_highest=self._journal_highest_version(client))
+        except InvalidChartDraft as error:
+            return tuple(FieldError(field=f.field, reason=f.reason) for f in error.faults)
+        except (InvalidMapping, OSError):
+            return (FieldError(field="catalogo", reason="chart_unwritable"),)
+        return None
+
+    def _generate_chart(self) -> ScreenOutcome:
+        """Write the role-complete skeleton — never over a chart that already exists."""
+        context = self._context()
+        store = self._chart_store()
+        if isinstance(context, Unavailable):
+            return self._accounts_outcome(False, context.reason)
+        if store is None:
+            return self._accounts_outcome(False, "no_root_chosen")
+        try:
+            existing = store.load(context.rfc)
+        except (InvalidMapping, OSError):
+            # A file is there but unreadable: replacing it would destroy the only evidence.
+            return self._accounts_outcome(False, "mapping_unavailable")
+        if existing is not None:
+            return self._accounts_outcome(False, "catalogo_exists")
+        errors = self._persist_chart(store, context.rfc, generate_skeleton())
+        if errors is not None:
+            return self._accounts_outcome(False, "chart_unwritable", errors)
+        return self._accounts_outcome(True, "chart_generated")
+
+    def _save_chart(self, values: Mapping[str, str] | None) -> ScreenOutcome:
+        """Validate the typed account numbers and write them; the saved file stays on refusal.
+
+        Only the account table comes from the form: the classification already saved is kept
+        as it is, so saving accounts never rewrites what a person classified.
+        """
+        context = self._context()
+        store = self._chart_store()
+        if isinstance(context, Unavailable):
+            return self._accounts_outcome(False, context.reason)
+        if store is None:
+            return self._accounts_outcome(False, "no_root_chosen")
+        try:
+            saved = store.load(context.rfc)
+        except (InvalidMapping, OSError):
+            return self._accounts_outcome(False, "mapping_unavailable")
+        try:
+            draft = build_draft(
+                mapping_version=saved.mapping_version if saved is not None else SEED_VERSION,
+                accounts=dict(values or {}),
+                classification={}
+                if saved is None
+                else {clave: category.value for clave, category in saved.classification.items()},
+            )
+        except InvalidChartDraft as error:
+            faults = tuple(FieldError(field=f.field, reason=f.reason) for f in error.faults)
+            return self._accounts_outcome(False, "invalid_chart", faults)
+        refusal = self._persist_chart(store, context.rfc, draft)
+        if refusal is not None:
+            return self._accounts_outcome(False, "invalid_chart", refusal)
+        return self._accounts_outcome(True, "saved")
+
+    def _pick_chart(self) -> ScreenOutcome:
+        """Ask the window for a ``.yaml`` chart; the path stays here, never on the wire (B5)."""
+        pick = self._file_dialog.choose_file(purpose="chart_import", extensions=(".yaml", ".yml"))
+        if pick.state is FileChoice.UNAVAILABLE:
+            return self._accounts_outcome(False, "file_unavailable")
+        if pick.state is FileChoice.CANCELLED or pick.path is None:
+            return self._accounts_outcome(False, "file_cancelled")
+        self._credential_picks[CHART_KIND] = Path(pick.path)
+        return self._accounts_outcome(True, "file_chosen")
+
+    def _import_chart(self, view_of: Callable[[], ScreenView]) -> ScreenOutcome:
+        """Validate the picked chart *before* anything is written, then save it as a change.
+
+        The file's own ``mapping_version`` is read but never kept: progression belongs to the
+        persisted chart (§10a/versioning). An invalid file is refused whole, with the saved chart
+        untouched. ``view_of`` is the screen the import was asked from (``[A]`` or ``[C]``).
+        """
+
+        def answer(
+            accepted: bool, detail: str, errors: tuple[FieldError, ...] = ()
+        ) -> ScreenOutcome:
+            return ScreenOutcome(accepted=accepted, detail=detail, errors=errors, view=view_of())
+
+        context = self._context()
+        store = self._chart_store()
+        picked = self._credential_picks.get(CHART_KIND)
+        if isinstance(context, Unavailable):
+            return answer(False, context.reason)
+        if store is None:
+            return answer(False, "no_root_chosen")
+        if picked is None:
+            return answer(False, "file_missing")
+        try:
+            draft = read_draft(picked)
+        except (InvalidMapping, OSError):
+            return answer(
+                False, "invalid_chart", (FieldError(field="catalogo", reason="invalid_chart"),)
+            )
+        errors = self._persist_chart(store, context.rfc, draft)
+        if errors is not None:
+            return answer(False, "invalid_chart", errors)
+        self._credential_picks.pop(CHART_KIND, None)
+        return answer(True, "chart_imported")
 
     # --- the periods a taxpayer actually has ---------------------------------
 
@@ -2875,6 +3100,8 @@ class DesktopScreenProvider:
         kind = (values or {}).get("kind", "").strip()
         if kind == CSF_KIND:
             return self._import_csf()
+        if kind == CHART_KIND:
+            return self._import_chart(self._configuration_view)
         return ScreenOutcome(
             accepted=False, detail="invalid_configuration", view=self._configuration_view()
         )
@@ -3080,6 +3307,9 @@ class DesktopScreenProvider:
             lambda: self._chart_resolves(context.rfc.value),
             "mapping_unavailable",
         )
+        if not catalogo and self._unassigned_roles(context.rfc.value):
+            # The file loads but leaves roles blank: a draft, not a missing chart (§10a).
+            catalogo_detail = "mapping_incomplete"
         return (
             ReadinessItem(item="contribuyente", ready=True),
             ReadinessItem(item="fiel", ready=fiel, detail=fiel_detail),

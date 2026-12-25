@@ -143,9 +143,27 @@ def test_a_role_outside_the_vocabulary_is_refused(tmp_path: Path) -> None:
         _provider(root).mapping_for(_CLIENT)
 
 
-def test_an_empty_account_is_refused(tmp_path: Path) -> None:
-    root = _write(tmp_path, "mapping_version: '2026.01'\naccounts:\n  ingresos: ''\n")
-    with pytest.raises(InvalidMapping, match="empty account"):
+def test_a_blank_account_is_an_unassigned_role_not_a_failure(tmp_path: Path) -> None:
+    """§10a/completeness: a partial chart loads; blanks resolve to None, filled roles resolve."""
+    root = _write(
+        tmp_path,
+        "mapping_version: '2026.01'\naccounts:\n  ingresos: ''\n  clientes: '   '\n"
+        "  clearing:\n  gasto: '601-001'\n",
+    )
+    mapping = _provider(root).mapping_for(_CLIENT)
+    assert mapping.resolve(AccountRole.INGRESOS) is None
+    assert mapping.resolve(AccountRole.CLIENTES) is None
+    assert mapping.resolve(AccountRole.CLEARING) is None
+    assert mapping.resolve(AccountRole.GASTO) == "601-001"
+    assert set(mapping.accounts) == {AccountRole.GASTO}
+
+
+def test_a_duplicated_key_is_refused_not_last_wins(tmp_path: Path) -> None:
+    root = _write(
+        tmp_path,
+        "mapping_version: '2026.01'\naccounts:\n  ingresos: '401-001'\n  ingresos: '999'\n",
+    )
+    with pytest.raises(InvalidMapping, match="duplicate key"):
         _provider(root).mapping_for(_CLIENT)
 
 

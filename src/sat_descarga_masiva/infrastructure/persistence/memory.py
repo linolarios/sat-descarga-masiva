@@ -467,6 +467,17 @@ class InMemoryJournalEntryStore:
         )
         return tuple(sorted(matching, key=lambda record: (record.recorded_at, record.entry_key)))
 
+    def mapping_versions(self, contributor_rfc: Rfc) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {
+                    record.mapping_version
+                    for record in self._records.values()
+                    if record.contributor_rfc.value == contributor_rfc.value
+                }
+            )
+        )
+
     def entries_for(self, contributor_rfc: Rfc, period: str) -> tuple[JournalEntryRecord, ...]:
         """This client's records whose own ``entry_date`` falls in ``period`` (§7).
 

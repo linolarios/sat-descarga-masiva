@@ -34,7 +34,7 @@ __all__ = [
 ]
 
 #: Every key the surface ships, in the order the surface presents them.
-MENU_KEYS: Final[tuple[str, ...]] = ("C", "D", "P", "H", "V", "S")
+MENU_KEYS: Final[tuple[str, ...]] = ("C", "A", "D", "P", "H", "V", "S")
 
 #: The key that closes the window: desktop lifecycle, never an application command.
 EXIT_KEY: Final[str] = "S"
@@ -46,6 +46,7 @@ MENU_COMMANDS: Final[Mapping[str, AppCommand]] = {
     "H": AppCommand.HISTORY,
     "V": AppCommand.VERIFY_SYSTEM,
     "C": AppCommand.CONFIGURE,
+    "A": AppCommand.ACCOUNTS,
 }
 
 

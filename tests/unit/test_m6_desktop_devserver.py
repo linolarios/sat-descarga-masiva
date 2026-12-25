@@ -363,6 +363,7 @@ def test_the_state_round_trips_as_plain_json(handle: DevServerHandle) -> None:
         "history_and_status",
         "verify_system",
         "configure",
+        "accounts",
     ]
 
 

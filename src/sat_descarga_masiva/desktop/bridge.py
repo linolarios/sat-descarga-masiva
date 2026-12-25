@@ -35,6 +35,7 @@ from typing import Any, Final
 from sat_descarga_masiva.application.ports.desktop import AppStateProvider
 from sat_descarga_masiva.application.ports.desktop_progress import ProgressChannel
 from sat_descarga_masiva.application.ports.desktop_screens import (
+    ScreenName,
     ScreenProvider,
     ScreenRequestError,
 )
@@ -66,6 +67,7 @@ from sat_descarga_masiva.desktop.screen_map import (
     UnknownScreenActionError,
     UnknownScreenError,
     action_of,
+    chart_values_of,
     period_of,
     record_of,
     screen_of,
@@ -250,7 +252,11 @@ class DesktopBridge:
             screen = screen_of(params.get("screen"))
             action = action_of(screen, params.get("action"))
             period = period_of(params.get("period"))
-            values = values_of(params.get("values"))
+            values = (
+                chart_values_of(params.get("values"))
+                if screen is ScreenName.ACCOUNTS
+                else values_of(params.get("values"))
+            )
             window = window_of(params.get("desde"), params.get("hasta"))
         except UnknownScreenError:
             return failure(request_id, UNKNOWN_METHOD)

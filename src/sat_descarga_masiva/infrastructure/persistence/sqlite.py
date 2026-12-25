@@ -1908,6 +1908,13 @@ class SqliteJournalEntryStore:
         ).fetchall()
         return tuple(self._record(row) for row in rows)
 
+    def mapping_versions(self, contributor_rfc: Rfc) -> tuple[str, ...]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT mapping_version FROM journal_entries WHERE contributor_rfc = ?",
+            (contributor_rfc.value,),
+        ).fetchall()
+        return tuple(str(row["mapping_version"]) for row in rows)
+
     def _insert(self, record: JournalEntryRecord) -> None:
         self._conn.execute(
             _INSERT_JOURNAL_ENTRY,

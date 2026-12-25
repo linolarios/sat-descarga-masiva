@@ -41,6 +41,8 @@ from sat_descarga_masiva.application.ports.desktop_screens import (
 )
 
 __all__ = [
+    "MAX_CHART_FIELDS",
+    "MAX_CHART_FIELD_NAME_LENGTH",
     "MAX_FIELDS",
     "MAX_FIELD_LENGTH",
     "MAX_RECORD_LENGTH",
@@ -50,6 +52,7 @@ __all__ = [
     "UnknownScreenActionError",
     "UnknownScreenError",
     "action_of",
+    "chart_values_of",
     "period_of",
     "record_of",
     "screen_of",
@@ -79,6 +82,13 @@ SCREEN_ACTIONS: Final[Mapping[str, tuple[str, ...]]] = {
         ScreenAction.INSTALL.value,
         ScreenAction.IMPORT.value,
     ),
+    # The chart-of-accounts screen (§10a/placement): exactly these four, in this order.
+    ScreenName.ACCOUNTS.value: (
+        ScreenAction.GENERATE.value,
+        ScreenAction.SAVE.value,
+        ScreenAction.IMPORT.value,
+        ScreenAction.PICK.value,
+    ),
 }
 
 #: A submitted configuration is bounded: the transport already caps the body, and a
@@ -86,6 +96,14 @@ SCREEN_ACTIONS: Final[Mapping[str, tuple[str, ...]]] = {
 MAX_FIELDS: Final[int] = 16
 MAX_FIELD_LENGTH: Final[int] = 200
 MAX_RECORD_LENGTH: Final[int] = 64
+
+#: The chart form carries one entry per role, so it has its own, larger cap (§10a): a role
+#: name is at most this long, and an account number at most ``MAX_FIELD_LENGTH``.
+MAX_CHART_FIELD_NAME_LENGTH: Final[int] = 64
+#: A chart form's entry bound. The adapter may not import the domain, so it cannot count
+#: ``AccountRole``; the bound is a generous constant and the draft validator (``build_draft``)
+#: reports unknown roles per row.
+MAX_CHART_FIELDS: Final[int] = 256
 
 
 class UnknownScreenError(ValueError):
@@ -191,6 +209,36 @@ def record_of(value: object) -> str | None:
     if len(value) > MAX_RECORD_LENGTH:
         raise InvalidScreenParamsError("record is longer than a record id can be")
     return value.strip()
+
+
+def chart_values_of(value: object) -> Mapping[str, str] | None:
+    """A submitted chart as ``{role: account}``; absent stays absent (§10a).
+
+    Unlike :func:`values_of` the entry count is bounded by the enum — **one per
+    ``AccountRole``** — not by ``MAX_FIELDS``, because a chart form legitimately carries more
+    than sixteen entries. Which names are *valid roles* is the draft validator's job
+    (``build_draft`` reports unknown ones per row); this function only bounds shape and size so
+    the transport never hands the provider an unbounded object. A blank text is allowed: a
+    blank account is an unassigned role, not an error.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise InvalidScreenParamsError("values must be an object")
+    if len(value) > MAX_CHART_FIELDS:
+        raise InvalidScreenParamsError("values carries more entries than a chart can")
+    parsed: dict[str, str] = {}
+    for field, text in value.items():
+        if not isinstance(field, str) or not field.strip():
+            raise InvalidScreenParamsError("every field name must be a string")
+        if len(field) > MAX_CHART_FIELD_NAME_LENGTH:
+            raise InvalidScreenParamsError("a field name is longer than a role can be")
+        if not isinstance(text, str):
+            raise InvalidScreenParamsError(f"field {field!r} must be submitted as text")
+        if len(text) > MAX_FIELD_LENGTH:
+            raise InvalidScreenParamsError(f"field {field!r} is longer than a value can be")
+        parsed[field] = text
+    return parsed
 
 
 def values_of(value: object) -> Mapping[str, str] | None:

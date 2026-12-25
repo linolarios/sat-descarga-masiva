@@ -67,6 +67,7 @@ def test_every_menu_command_is_available_in_the_mocks_order() -> None:
         AppCommand.HISTORY,
         AppCommand.VERIFY_SYSTEM,
         AppCommand.CONFIGURE,
+        AppCommand.ACCOUNTS,
     )
 
 

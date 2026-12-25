@@ -34,12 +34,27 @@
   var MESES = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"];
 
   //: Menu key → screen name (the wire vocabulary of `application/ports/desktop_screens.py`).
-  var SCREENS = { D: "download", P: "process", H: "history", V: "verify", C: "configure" };
+  var SCREENS = {
+    D: "download",
+    P: "process",
+    H: "history",
+    V: "verify",
+    C: "configure",
+    A: "accounts"
+  };
 
   //: The one action each screen ships; history ships none (opening a record is a query).
-  var ACTIONS = { download: "run", process: "run", verify: "run", configure: "save" };
+  //: `accounts` lists `generate` first (the screen offers four, driven by buttons: §10a).
+  var ACTIONS = {
+    download: "run",
+    process: "run",
+    verify: "run",
+    configure: "save",
+    accounts: "generate"
+  };
 
   var TITLES = {
+    accounts: "CATÁLOGO DE CUENTAS",
     download: "DESCARGAR DEL SAT",
     process: "PROCESAR PERIODO",
     history: "HISTORIAL DE PROCESOS",
@@ -69,6 +84,12 @@
     traversal: "LA CARPETA NO PUEDE SALIR DE AQUI",
     separator: "SIN BARRAS: SOLO UN NOMBRE",
     no_values: "NO HAY NADA QUE GUARDAR",
+    // A chart row's refusals (`cuenta.<rol>`), per row so the fix is where the fault is.
+    unknown_role: "ROL DESCONOCIDO",
+    not_text: "DEBE SER TEXTO",
+    malformed_clave: "LA CLAVE NO TIENE 8 DÍGITOS",
+    unknown_category: "CATEGORÍA DESCONOCIDA",
+    version_missing: "FALTA LA VERSIÓN",
     storage_unavailable: "NO SE PUDO ESCRIBIR",
     // `cliente` is a choice among this installation's client folders, so a value no
     // folder answers to is refused by name instead of being stored as a hope.
@@ -200,6 +221,14 @@
     no_csf_chosen: "ELIJA LA CONSTANCIA (CSF)",
     csf_estado_missing: "FALTA CARGARLA",
     no_values: "NO HAY NADA QUE GUARDAR",
+    // The chart of accounts, `[A]` (§10a): what each answer means for the saved file.
+    chart_generated: "CATÁLOGO GENERADO: CAPTURE LOS NÚMEROS DE CUENTA",
+    chart_imported: "CATÁLOGO IMPORTADO",
+    catalogo_exists: "YA HAY UN CATÁLOGO: NO SE SOBRESCRIBE",
+    invalid_chart: "CATÁLOGO INVÁLIDO: NO SE CAMBIÓ EL ARCHIVO GUARDADO",
+    chart_unwritable: "NO SE PUDO ESCRIBIR EL CATÁLOGO: NO SE CAMBIÓ NADA",
+    file_missing: "ELIJA PRIMERO EL ARCHIVO .YAML",
+    mapping_incomplete: "CATÁLOGO INCOMPLETO: HAY CUENTAS SIN ASIGNAR",
     // §7's error classifications, which a download report carries as its outcome.
     ok: "COMPLETADA",
     retry: "REINTENTO",
@@ -358,7 +387,17 @@
     generatedNow: "GENERADO EN ESTA EJECUCIÓN",
     generatedBefore: "DE UNA EJECUCIÓN ANTERIOR",
     missingFile: "ARCHIVO YA NO ESTÁ",
-    nothing: "\u2014"
+    nothing: "\u2014",
+    accountsNone: "SIN CAT\u00c1LOGO",
+    accountsDraft: "BORRADOR",
+    accountsComplete: "COMPLETO",
+    accountsUnassigned: "SIN ASIGNAR",
+    accountsOf: "CUENTAS SIN ASIGNAR:",
+    generate: "GENERAR",
+    saveChart: "GUARDAR",
+    importChart: "IMPORTAR\u2026",
+    back: "VOLVER",
+    chartFooter: "TAB \u00b7 SIGUIENTE CAMPO    ESC \u00b7 MEN\u00da"
   };
 
   //: The configuration screen's confirmation, by what the store actually did — `saved`
@@ -752,6 +791,7 @@
     if (current.screen === "download" || current.screen === "process") drawPeriods(view);
     else if (current.screen === "history") drawHistory(view);
     else if (current.screen === "verify") drawVerify(view);
+    else if (current.screen === "accounts") drawAccounts(view);
     else drawConfiguration(view);
     publish(state);
   }
@@ -1236,6 +1276,161 @@
       return said !== null ? said : checkText(check.detail);
     }
     return STATUS.failed;
+  }
+
+  // --- the chart of accounts, [A] (§10a) ------------------------------------
+
+  //: The account a row shows: what the person typed if they typed, else what is saved.
+  function chartValue(row) {
+    var typed = current.chart && current.chart[row.role];
+    return typeof typed === "string" ? typed : row.account || "";
+  }
+
+  //: Roles still blank, counting what is typed *now*: the count is live, the file is not.
+  function unassignedNow(rows) {
+    return rows.filter(function (row) { return !chartValue(row).trim(); }).length;
+  }
+
+  function chartRowError(role) {
+    var errors = current.errors || [];
+    for (var i = 0; i < errors.length; i += 1) {
+      if (errors[i].field === "cuenta." + role) return reasonText(errors[i].reason);
+    }
+    return null;
+  }
+
+  function chartStatusText(view) {
+    var version = view.mapping_version ? " v" + view.mapping_version : "";
+    if (view.status === "completo") return COPY.accountsComplete + version;
+    if (view.status === "borrador") return COPY.accountsDraft + version;
+    return COPY.accountsNone;
+  }
+
+  //: A button drives the screen (no bare letter is reserved): a click, or Enter/Space on
+  //: the focused button, both of which the browser maps to `click`.
+  function chartButton(label, name) {
+    var button = el("button", "screen-button", label);
+    button.type = "button";
+    button.setAttribute("data-chart-action", name);
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      chartAct(name);
+    });
+    return button;
+  }
+
+  function drawAccounts(view) {
+    if (!current.chart) current.chart = {};
+    var rows = Array.isArray(view.rows) ? view.rows : [];
+    bodyNode.appendChild(line("", "ESTADO", chartStatusText(view)));
+    var count = line("", COPY.accountsOf, String(unassignedNow(rows)));
+    count.setAttribute("data-unassigned", "true");
+    if (view.status !== "sin_catalogo") bodyNode.appendChild(count);
+    bodyNode.appendChild(rule());
+    var said = current.chartDetail !== undefined && current.chartDetail !== null;
+    var why = detailText(said ? current.chartDetail : view.detail);
+    if (why !== null) bodyNode.appendChild(note(why));
+    (current.errors || []).forEach(function (error) {
+      if (error.field === "catalogo" || error.field === "mapping_version") {
+        bodyNode.appendChild(note(reasonText(error.reason)));
+      }
+    });
+    var buttons = el("div", "screen-actions");
+    if (view.status === "sin_catalogo") {
+      buttons.appendChild(chartButton(COPY.generate, "generate"));
+    } else {
+      rows.forEach(function (row) {
+        var wrap = el("div", "screen-field");
+        wrap.setAttribute("data-role", row.role);
+        wrap.appendChild(el("label", "screen-label", row.role));
+        var input = el("input", "screen-input");
+        input.type = "text";
+        input.value = chartValue(row);
+        input.setAttribute("data-role-input", row.role);
+        input.setAttribute("autocomplete", "off");
+        input.addEventListener("input", function () {
+          current.chart[row.role] = input.value;
+          var live = bodyNode.querySelector('[data-unassigned="true"] .value');
+          if (live) live.textContent = String(unassignedNow(rows));
+        });
+        wrap.appendChild(input);
+        var fault = chartRowError(row.role);
+        if (fault !== null) {
+          wrap.appendChild(el("span", "screen-error", fault));
+        } else if (!chartValue(row).trim()) {
+          wrap.appendChild(el("span", "screen-hint", COPY.accountsUnassigned));
+        }
+        bodyNode.appendChild(wrap);
+      });
+      buttons.appendChild(chartButton(COPY.saveChart, "save"));
+    }
+    buttons.appendChild(chartButton(COPY.importChart, "import"));
+    buttons.appendChild(chartButton(COPY.back, "back"));
+    bodyNode.appendChild(buttons);
+    if (footNode) footNode.textContent = COPY.chartFooter;
+  }
+
+  //: The typed accounts, every row: a blank is *unassigned*, never an error on its own.
+  function chartValues() {
+    var values = {};
+    var rows = (current.view && current.view.rows) || [];
+    rows.forEach(function (row) { values[row.role] = chartValue(row); });
+    return values;
+  }
+
+  function chartSettle(outcome) {
+    if (!current || current.screen !== "accounts") return;
+    if (!outcome || typeof outcome !== "object") {
+      failed({ code: "OPERATION_FAILED" }, "action");
+      return;
+    }
+    current.errors = Array.isArray(outcome.errors) ? outcome.errors : [];
+    //: Not `current.detail`: that one names the open history record, and `Esc` reads it.
+    current.chartDetail = typeof outcome.detail === "string" ? outcome.detail : null;
+    // An accepted save or import is now the file; a refusal keeps what was typed.
+    if (outcome.accepted === true && current.chartDetail !== "file_chosen") current.chart = {};
+    if (outcome.view) current.view = outcome.view;
+    draw("ready");
+    if (outcome.accepted === true) document.dispatchEvent(new CustomEvent("sat:state-changed"));
+  }
+
+  function chartInvoke(action, values) {
+    var params = { screen: "accounts", action: action };
+    if (values) params.values = values;
+    return bridge.invoke("screen_action", params);
+  }
+
+  function chartAct(name) {
+    if (!current || current.screen !== "accounts") return Promise.resolve(null);
+    if (name === "back") {
+      back();
+      return Promise.resolve(null);
+    }
+    var screen = current.screen;
+    var step;
+    if (name === "generate") {
+      step = chartInvoke("generate");
+    } else if (name === "save") {
+      step = chartInvoke("save", chartValues());
+    } else {
+      // Importing is two asks: the window's picker names the file (its path stays on the
+      // provider), then the import validates it before anything is written.
+      step = chartInvoke("pick").then(function (picked) {
+        if (!picked || picked.accepted !== true) return picked;
+        return chartInvoke("import", {});
+      });
+    }
+    return step.then(
+      function (outcome) {
+        if (!current || current.screen !== screen) return null;
+        chartSettle(outcome);
+        return outcome;
+      },
+      function (error) {
+        failed(error, "action");
+        return null;
+      }
+    );
   }
 
   // --- configuration --------------------------------------------------------
@@ -1956,6 +2151,10 @@
       draw("ready");
       return;
     }
+    if (current.screen === "accounts") {
+      chartSettle(outcome);
+      return;
+    }
     if (outcome.accepted !== true) {
       // Refused, and the reason is the provider's own: a refused run never starts. A code
       // this build names is written as its sentence; an unknown one is shown uppercased
@@ -2087,6 +2286,14 @@
     if (current.screen === "configure") {
       // Typing belongs to the focused input; a form is not a menu.
       return formKey(name) || name.length === 1;
+    }
+    if (current.screen === "accounts") {
+      // Typing belongs to the focused account field and no bare key runs an action: the
+      // buttons do. Tab and the arrows only move focus; Enter on a field does nothing.
+      if (name === "Tab" || name === "ArrowDown" || name === "ArrowUp") {
+        return formKey(name);
+      }
+      return name.length === 1;
     }
     if (window.SatScreens && Object.prototype.hasOwnProperty.call(SCREENS, name)) {
       // A menu key is a jump: the surface has one keyboard, not two.

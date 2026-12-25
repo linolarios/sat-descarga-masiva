@@ -177,7 +177,7 @@ def test_a_command_never_closes_the_transport(tmp_path: Path) -> None:
     )
     handle = serve(DemoAppStateProvider(), staged_dir=staged, token="tok-cmd")
     try:
-        for key in ("D", "P", "H", "V", "C"):
+        for key in ("D", "P", "H", "V", "C", "A"):
             status, body = _post(handle, "activate_menu", {"key": key}, f"r-{key}")
             assert status == 200
             assert json.loads(body)["result"] == {"action": "deferred", "message": None}
@@ -216,5 +216,6 @@ def test_the_browser_and_the_bridge_agree_on_the_state(server: Any) -> None:
         "history_and_status",
         "verify_system",
         "configure",
+        "accounts",
     ]
     assert f'data-sat-commands="{",".join(state["commands"])}"' in dom

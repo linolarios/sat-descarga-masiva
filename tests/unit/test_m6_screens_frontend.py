@@ -40,7 +40,7 @@ def test_the_key_to_screen_table_is_the_port_s_screens() -> None:
     parsed = _table(_source("screens.js"), "SCREENS")
 
     assert set(parsed.values()) == {screen.value for screen in ScreenName}
-    assert set(parsed) == {"D", "P", "H", "V", "C"}, "every screen has one menu key"
+    assert set(parsed) == {"D", "P", "H", "V", "C", "A"}, "every screen has one menu key"
 
 
 def test_the_action_table_is_the_one_screen_map_allows() -> None:

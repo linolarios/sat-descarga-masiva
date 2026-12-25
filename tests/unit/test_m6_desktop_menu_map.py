@@ -47,6 +47,7 @@ def test_every_key_except_exit_names_a_command() -> None:
         ("H", AppCommand.HISTORY),
         ("V", AppCommand.VERIFY_SYSTEM),
         ("C", AppCommand.CONFIGURE),
+        ("A", AppCommand.ACCOUNTS),
     ],
 )
 def test_a_key_resolves_to_its_application_command(key: str, command: AppCommand) -> None:
@@ -63,7 +64,7 @@ def test_the_exit_key_requests_exit_and_asks_the_application_nothing() -> None:
     assert not hasattr(decision, "command")
 
 
-@pytest.mark.parametrize("key", ["d", "p", "h", "v", "c", "s", " d ", "s\n"])
+@pytest.mark.parametrize("key", ["d", "p", "h", "v", "c", "a", "s", " d ", "s\n"])
 def test_a_key_is_normalized_rather_than_rejected_for_its_case(key: str) -> None:
     assert menu_map.decide(key) == menu_map.decide(key.strip().upper())
 
@@ -95,5 +96,7 @@ def test_the_command_vocabulary_has_no_exit_member() -> None:
     assert menu_map.EXIT_KEY not in menu_map.MENU_COMMANDS
 
 
-def test_the_shipped_keys_are_a_closed_set_of_six() -> None:
-    assert menu_map.MENU_KEYS == ("C", "D", "P", "H", "V", "S")
+def test_the_shipped_keys_are_a_closed_set_of_seven() -> None:
+    # §10a: [A] (cuentas) sits right after [C]; the exit row stays last.
+    assert menu_map.MENU_KEYS == ("C", "A", "D", "P", "H", "V", "S")
+    assert menu_map.MENU_KEYS[-1] == menu_map.EXIT_KEY
