@@ -412,7 +412,9 @@ def test_the_download_screen_does_not_depend_on_the_chart(tmp_path: Path) -> Non
     try:
         without = provider.query(ScreenName.DOWNLOAD)
         _chart_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
-        _chart_path(tmp_path).write_text("mapping_version: '1'\naccounts:\n  ingresos: '40", "utf-8")
+        _chart_path(tmp_path).write_text(
+            "mapping_version: '1'\naccounts:\n  ingresos: '40", "utf-8"
+        )
         broken = provider.query(ScreenName.DOWNLOAD)
     finally:
         provider.close()
