@@ -71,6 +71,20 @@
     };
   }
 
+  //: One `[A]` payload, shaped like `screen_contract.screen_view_to_wire`'s `AccountsView`.
+  function accountsView(status, version, accountRows) {
+    var blank = accountRows.filter(function (r) { return !r.assigned; });
+    return {
+      screen: "accounts",
+      status: status,
+      mapping_version: version,
+      detail: null,
+      rows: accountRows,
+      unassigned_count: blank.length,
+      unassigned_roles: blank.map(function (r) { return r.role; })
+    };
+  }
+
   window.SpecTests = [
     function () {
       window.__script.query = function (id) {
@@ -867,6 +881,242 @@
           "no raw reason code is drawn",
           text.indexOf("sat_duplicate_request") < 0 && text.indexOf("sat_lifetime_limit") < 0
         );
+        window.SatScreens.close();
+      });
+    },
+    // `[A]` with no chart: the one offer is GENERAR (plus IMPORTAR… and VOLVER); no row, no
+    // count and no save button are drawn for a file that does not exist.
+    function () {
+      window.__script.query = function (id) {
+        return window.Envelope(id, accountsView("sin_catalogo", null, []));
+      };
+      return window.SatScreens.open("A").then(function () {
+        var text = body().textContent;
+        window.Spec.record("the title names the screen", row("#screen-title") === "CATÁLOGO DE CUENTAS");
+        window.Spec.record("the status says there is no chart", text.indexOf("SIN CATÁLOGO") >= 0);
+        window.Spec.record("GENERAR is offered", rows('[data-chart-action="generate"]').length === 1);
+        window.Spec.record("no save button without a chart", rows('[data-chart-action="save"]').length === 0);
+        window.Spec.record("no account row without a chart", rows("[data-role-input]").length === 0);
+        window.Spec.record("no unassigned count without a chart", rows('[data-unassigned="true"]').length === 0);
+        window.Spec.record(
+          "IMPORTAR… and VOLVER are always offered",
+          rows('[data-chart-action="import"]').length === 1 && rows('[data-chart-action="back"]').length === 1
+        );
+        window.SatScreens.close();
+      });
+    },
+    // `[A]` with a draft: one input per role, a blank is SIN ASIGNAR (not an error), and the
+    // count follows what is typed *now* while nothing is sent until GUARDAR.
+    function () {
+      var sent = [];
+      window.__script.query = function (id) {
+        return window.Envelope(
+          id,
+          accountsView("borrador", "1", [
+            { role: "ingreso", account: "", assigned: false },
+            { role: "iva_trasladado", account: "208-01", assigned: true },
+            { role: "bancos", account: "", assigned: false }
+          ])
+        );
+      };
+      window.__script.action = function (id, params) {
+        sent.push(params);
+        return window.Envelope(id, { accepted: true, detail: "saved", stages: [], result: null, errors: [], view: null });
+      };
+      return window.SatScreens.open("A").then(function () {
+        var inputs = rows("[data-role-input]");
+        window.Spec.record("one input per role", inputs.length === 3);
+        window.Spec.record("the saved account is the input's value", inputs[1].value === "208-01");
+        window.Spec.record("the status says draft with its version", body().textContent.indexOf("BORRADOR v1") >= 0);
+        window.Spec.record(
+          "the count starts at the blanks",
+          document.querySelector('[data-unassigned="true"] .value').textContent === "2"
+        );
+        window.Spec.record(
+          "a blank row says SIN ASIGNAR and not an error",
+          rows(".screen-hint").filter(function (n) { return n.textContent === "SIN ASIGNAR"; }).length === 2 &&
+            rows(".screen-error").length === 0
+        );
+        inputs[0].value = "401-01";
+        inputs[0].dispatchEvent(new Event("input", { bubbles: true }));
+        window.Spec.record(
+          "typing updates the count live",
+          document.querySelector('[data-unassigned="true"] .value').textContent === "1"
+        );
+        window.Spec.record("nothing is sent while typing", sent.length === 0);
+        rows('[data-chart-action="save"]')[0].click();
+        return wait(60);
+      }).then(function () {
+        var save = sent.filter(function (p) { return p.action === "save"; })[0];
+        window.Spec.record("GUARDAR sends one save", sent.length === 1 && !!save && save.screen === "accounts");
+        window.Spec.record(
+          "the save carries every row, typed or saved",
+          !!save &&
+            save.values.ingreso === "401-01" &&
+            save.values.iva_trasladado === "208-01" &&
+            save.values.bancos === ""
+        );
+        window.SatScreens.close();
+      });
+    },
+    // A refused save names the row at fault, keeps what was typed and says the file is
+    // unchanged. Nothing typed is lost to a refusal.
+    function () {
+      window.__script.query = function (id) {
+        return window.Envelope(
+          id,
+          accountsView("borrador", "1", [
+            { role: "ingreso", account: "", assigned: false },
+            { role: "bancos", account: "", assigned: false }
+          ])
+        );
+      };
+      window.__script.action = function (id) {
+        return window.Envelope(id, {
+          accepted: false,
+          detail: "invalid_chart",
+          stages: [],
+          result: null,
+          errors: [{ field: "cuenta.ingreso", reason: "malformed_clave" }],
+          view: null
+        });
+      };
+      return window.SatScreens.open("A").then(function () {
+        var input = rows('[data-role-input="ingreso"]')[0];
+        input.value = "4";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        rows('[data-chart-action="save"]')[0].click();
+        return wait(60);
+      }).then(function () {
+        var fault = rows('[data-role="ingreso"] .screen-error');
+        window.Spec.record(
+          "the refusal is drawn on the row at fault",
+          fault.length === 1 && fault[0].textContent === "LA CLAVE NO TIENE 8 DÍGITOS"
+        );
+        window.Spec.record(
+          "the other row carries no error",
+          rows('[data-role="bancos"] .screen-error').length === 0
+        );
+        window.Spec.record("what was typed is kept", rows('[data-role-input="ingreso"]')[0].value === "4");
+        window.Spec.record(
+          "the file is said to be unchanged",
+          body().textContent.indexOf("NO SE CAMBIÓ EL ARCHIVO GUARDADO") >= 0
+        );
+        window.SatScreens.close();
+      });
+    },
+    // GENERAR on an empty installation draws the new draft the application answered with.
+    function () {
+      var asked = [];
+      window.__script.query = function (id) {
+        return window.Envelope(id, accountsView("sin_catalogo", null, []));
+      };
+      window.__script.action = function (id, params) {
+        asked.push(params.action);
+        return window.Envelope(id, {
+          accepted: true,
+          detail: "chart_generated",
+          stages: [],
+          result: null,
+          errors: [],
+          view: accountsView("borrador", "1", [{ role: "ingreso", account: "", assigned: false }])
+        });
+      };
+      return window.SatScreens.open("A").then(function () {
+        rows('[data-chart-action="generate"]')[0].click();
+        return wait(60);
+      }).then(function () {
+        window.Spec.record("GENERAR asks the application once", asked.length === 1 && asked[0] === "generate");
+        window.Spec.record("the draft's rows are drawn", rows("[data-role-input]").length === 1);
+        window.Spec.record("GUARDAR replaces GENERAR", rows('[data-chart-action="save"]').length === 1 && rows('[data-chart-action="generate"]').length === 0);
+        window.Spec.record(
+          "the generated sentence is said",
+          body().textContent.indexOf("CATÁLOGO GENERADO") >= 0
+        );
+        window.SatScreens.close();
+      });
+    },
+    // IMPORTAR… is two asks, the picker then the import; a cancelled picker stops there.
+    function () {
+      var asked = [];
+      var cancel = true;
+      window.__script.query = function (id) {
+        return window.Envelope(id, accountsView("sin_catalogo", null, []));
+      };
+      window.__script.action = function (id, params) {
+        asked.push(params.action);
+        if (params.action === "pick") {
+          return window.Envelope(id, {
+            accepted: !cancel,
+            detail: cancel ? "file_cancelled" : "file_chosen",
+            stages: [],
+            result: null,
+            errors: [],
+            view: null
+          });
+        }
+        return window.Envelope(id, {
+          accepted: true,
+          detail: "chart_imported",
+          stages: [],
+          result: null,
+          errors: [],
+          view: accountsView("completo", "1", [{ role: "ingreso", account: "401-01", assigned: true }])
+        });
+      };
+      return window.SatScreens.open("A").then(function () {
+        rows('[data-chart-action="import"]')[0].click();
+        return wait(60);
+      }).then(function () {
+        window.Spec.record("a cancelled picker never imports", asked.length === 1 && asked[0] === "pick");
+        window.Spec.record(
+          "the cancellation is said",
+          body().textContent.indexOf("NO SE ELIGIÓ ARCHIVO") >= 0
+        );
+        cancel = false;
+        rows('[data-chart-action="import"]')[0].click();
+        return wait(60);
+      }).then(function () {
+        window.Spec.record(
+          "a chosen file is then imported",
+          asked.join(",") === "pick,pick,import"
+        );
+        window.Spec.record("the imported chart is drawn complete", body().textContent.indexOf("COMPLETO v1") >= 0);
+        window.SatScreens.close();
+      });
+    },
+    // VOLVER and Escape both leave `[A]`; a bare letter typed in a field is the field's, not
+    // a menu jump.
+    function () {
+      window.__script.query = function (id) {
+        return window.Envelope(id, accountsView("borrador", "1", [{ role: "ingreso", account: "", assigned: false }]));
+      };
+      return window.SatScreens.open("A").then(function () {
+        window.Spec.record("a letter typed in a field is handled by the screen", window.SatScreens.key("D") === true);
+        window.Spec.record("the screen stays on [A]", row("#screen-title") === "CATÁLOGO DE CUENTAS");
+        rows('[data-chart-action="back"]')[0].click();
+        window.Spec.record("VOLVER closes the screen", !panel().classList.contains("is-open"));
+      });
+    },
+    // `[C]` points at `[A]` when the chart is the next thing to do, and only then.
+    function () {
+      var view = configureView({ documento: "constancia.pdf", estado: "valid" });
+      view.readiness[4] = { item: "catalogo", ready: false, detail: "mapping_unavailable" };
+      window.__script.query = function (id) {
+        return window.Envelope(id, view);
+      };
+      return window.SatScreens.open("C").then(function () {
+        var text = body().textContent;
+        window.Spec.record("the processing note points at [A]", text.indexOf("(SOLO PARA PROCESAR) → [A]") >= 0);
+        window.SatScreens.close();
+      });
+    },
+    function () {
+      window.__script.query = function (id) {
+        return window.Envelope(id, configureView({ documento: "constancia.pdf", estado: "valid" }));
+      };
+      return window.SatScreens.open("C").then(function () {
+        window.Spec.record("a ready chart points nowhere", body().textContent.indexOf("→ [A]") < 0);
         window.SatScreens.close();
       });
     }

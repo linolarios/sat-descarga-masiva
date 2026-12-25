@@ -287,6 +287,52 @@ def test_for_source_reports_one_document_in_a_stable_order(stores: Stores) -> No
     assert stores.journal.for_source(RFC, UUID) == (earlier, later)
 
 
+def _under_version(version: str, *, contributor_rfc: Rfc = RFC) -> JournalEntryRecord:
+    """A posting of ``contributor_rfc`` booked under ``version``, on its own row."""
+    return replace(
+        _record(contributor_rfc=contributor_rfc),
+        entry_key=f"{contributor_rfc.value}-{version}",
+        mapping_version=version,
+    )
+
+
+def test_mapping_versions_lists_each_version_a_client_was_booked_under_once(
+    stores: Stores,
+) -> None:
+    """§10a/versioning: the chart's next version must clear every one of these, so the list is
+    distinct — three postings under two versions are two versions."""
+    for key, version in (("a", "1"), ("b", "1"), ("c", "3")):
+        stores.journal.append(replace(_under_version(version), entry_key=key))
+
+    assert sorted(stores.journal.mapping_versions(RFC)) == ["1", "3"]
+
+
+def test_mapping_versions_is_empty_when_nothing_is_booked(stores: Stores) -> None:
+    assert stores.journal.mapping_versions(RFC) == ()
+
+
+def test_mapping_versions_never_reads_another_clients_book(stores: Stores) -> None:
+    """One client's postings must not push another client's chart version forward."""
+    stores.journal.append(_under_version("9", contributor_rfc=OTHER_RFC))
+    stores.journal.append(_under_version("2"))
+
+    assert stores.journal.mapping_versions(RFC) == ("2",)
+    assert stores.journal.mapping_versions(OTHER_RFC) == ("9",)
+
+
+def test_mapping_versions_counts_every_posting_state(stores: Stores) -> None:
+    """A PROPOSED entry carries its version too; a version it was drafted under is not reusable."""
+    stores.journal.append(
+        replace(
+            _under_version("4"),
+            posting_state=PostingState.PROPOSED,
+            lines=(_line(account=None),),
+        )
+    )
+
+    assert stores.journal.mapping_versions(RFC) == ("4",)
+
+
 def test_a_posted_entry_with_an_unresolved_leg_is_never_handed_to_a_store(
     stores: Stores,
 ) -> None:

@@ -168,7 +168,7 @@
     root_unavailable: "LA CARPETA ELEGIDA YA NO EXISTE",
     storage_unavailable: "NO SE PUDO ABRIR EL ALMACENAMIENTO",
     // Processing is offered only for a taxpayer with a chart, a constancia and evidence.
-    mapping_unavailable: "FALTA EL CATÁLOGO DE CUENTAS: SOLO SE NECESITA PARA PROCESAR. CONFIGÚRELO EN LA CARPETA DEL CONTRIBUYENTE",
+    mapping_unavailable: "FALTA EL CATÁLOGO DE CUENTAS: SOLO SE NECESITA PARA PROCESAR. CRÉELO EN [A] CATÁLOGO DE CUENTAS",
     csf_unavailable: "FALTA LA CONSTANCIA DE SITUACIÓN FISCAL",
     no_evidence: "NO HAY EVIDENCIA DESCARGADA PARA ESTE CONTRIBUYENTE",
     // The folder picker's own three answers, plus the two ways a choice can land.
@@ -344,7 +344,7 @@
     allReady: "CONFIGURACIÓN COMPLETA",
     downloadReady: "LISTO PARA DESCARGAR",
     processReady: "LISTO PARA PROCESAR",
-    pendingChart: "PENDIENTE: CATÁLOGO DE CUENTAS (SOLO PARA PROCESAR)",
+    pendingChart: "PENDIENTE: CATÁLOGO DE CUENTAS (SOLO PARA PROCESAR) → [A]",
     pendingProcess: "PENDIENTE PARA PROCESAR:",
     readiness: "ESTADO DE LA CONFIGURACIÓN",
     install: "GUARDAR CONFIGURACIÓN",
