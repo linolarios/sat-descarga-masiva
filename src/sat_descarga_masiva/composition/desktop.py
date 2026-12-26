@@ -521,4 +521,12 @@ def _ambientes() -> tuple[str, ...]:
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point
-    raise SystemExit(main())
+    _code = main()
+    # `main` has already closed the window, the workspace and the screens by now. What can
+    # still be alive is a pywebview thread that is not a daemon: the bridge call that asked
+    # to close ends the GUI loop from inside itself, and the toolkit then waits forever in
+    # `evaluate_js` for a loop that no longer exists — so `threading._shutdown` never
+    # returns and the terminal stays held behind a window that is gone. Flush and leave.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(_code)
