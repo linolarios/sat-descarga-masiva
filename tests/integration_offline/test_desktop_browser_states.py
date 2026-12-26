@@ -63,7 +63,14 @@ from sat_descarga_masiva.application.ports.desktop import (
     CredentialSummary,
     SatAuthentication,
 )
+from sat_descarga_masiva.application.ports.desktop_screens import ScreenAction, ScreenName
+from sat_descarga_masiva.composition.providers.desktop import (
+    DEMO_RFC,
+    DesktopScreenProvider,
+    build_screen_provider,
+)
 from sat_descarga_masiva.desktop.demo import DemoAppStateProvider
+from support.installation import build_installation, seed_launch
 
 pytestmark = pytest.mark.skipif(CHROME is None, reason="no headless Chrome available")
 
@@ -412,3 +419,52 @@ def test_the_deferred_notice_is_pinned(tmp_path: Path) -> None:
         photographed(handle, "deferred-frame", body, frame, revert_ms=10_000_000)
 
     gate("candidate_deferred.png", frame)
+
+
+def test_the_accounts_editor_is_pinned(tmp_path: Path) -> None:
+    """``[A]`` with a saved draft: two accounts typed, every other role still blank.
+
+    The provider is the real one over a real installation, so the frame is what a person
+    sees after GENERAR and one GUARDAR. The page is photographed only once the editor has
+    drawn its rows, so the frame is never a half-painted panel.
+    """
+    provider = build_screen_provider(
+        workdir=tmp_path / "source",
+        data_root=build_installation(tmp_path / "datos", chart=False),
+        selected_client=DEMO_RFC,
+    )
+    assert isinstance(provider, DesktopScreenProvider)
+    seed_launch(provider)
+    try:
+        generated = provider.perform(ScreenName.ACCOUNTS, ScreenAction.GENERATE)
+        assert generated.accepted
+        saved = provider.perform(
+            ScreenName.ACCOUNTS,
+            ScreenAction.SAVE,
+            values={"ingresos": "401-001", "gasto": "601-001"},
+        )
+        assert saved.accepted
+
+        body = """
+  api.click("A");
+  (function wait(n) {
+    var rows = document.querySelectorAll("[data-role-input]").length;
+    if (rows > 0 || n > 400) {
+      api.mark("rows", rows);
+      api.mark("screen", document.getElementById("screen").getAttribute("data-screen") || "");
+      return;
+    }
+    setTimeout(function () { wait(n + 1); }, 10);
+  })(0);
+"""
+        frame = tmp_path / "accounts.png"
+        with serving(
+            DemoAppStateProvider(), tmp_path, screens=provider, progress=provider.progress
+        ) as handle:
+            seen = recorded(handle, "accounts", body)
+            photographed(handle, "accounts-frame", body, frame)
+    finally:
+        provider.close()
+
+    assert int(seen["rows"]) > 2, "the editor drew no role rows"
+    gate("candidate_accounts.png", frame)

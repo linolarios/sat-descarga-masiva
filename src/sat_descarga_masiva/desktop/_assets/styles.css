@@ -364,6 +364,21 @@ html, body {
 /* A reported value: the folder the picker returned, the régimen the constancia states. Read
    as text rather than as an empty box waiting for input. */
 .screen-input.is-readonly { opacity: 0.7; border-style: dashed; }
+/* `[A]` chart editor: one row per role, the label and the input on fixed columns so the
+   inputs line up whatever the role name's length, and the notice (unassigned / refused)
+   sits in the same column on every row. */
+.screen-field {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  white-space: nowrap;
+}
+.screen-field .screen-label { flex: 0 0 370px; font-size: 20px; }
+.screen-field .screen-input { flex: 0 0 240px; height: 28px; font-size: 20px; }
+.screen-field .screen-hint,
+.screen-field .screen-error { margin-left: 12px; font-size: 18px; }
+.screen-error { color: var(--fg); font-weight: 700; }
+.screen-actions { display: flex; gap: 16px; margin-top: 14px; }
 .screen-button.is-disabled { opacity: 0.5; cursor: not-allowed; }
 
 .screen-button {
