@@ -37,7 +37,7 @@ import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 #: This application's directory inside the platform's configuration directory. Repeated from
 #: ``composition.desktop`` on purpose: importing that module is the thing this file has to be
@@ -175,8 +175,48 @@ def _append_traceback(log_path: Path) -> None:
         pass
 
 
+#: The names ``AppMutex`` in ``installer.iss`` watches. Both are claimed: ``Global\`` is what the
+#: elevated installer sees when the application runs as a normal user, and the plain name is the
+#: one a machine that denies ``SeCreateGlobalPrivilege`` still lets this process create.
+INSTANCE_MUTEX_NAMES: Final[tuple[str, ...]] = (
+    "Global\\SatCfdiContabilidad-7B0E4C1D",
+    "SatCfdiContabilidad-7B0E4C1D",
+)
+
+#: The handles stay referenced for the life of the process: Windows frees a mutex when its
+#: owner exits, and a handle that was garbage-collected would release it while the app runs.
+_INSTANCE_MUTEXES: list[object] = []
+
+
+def _claim_instance_mutex(kernel32: Any = None, platform: str = sys.platform) -> int:
+    """Claim the names the installer watches, so it can tell the application is running.
+
+    Returns how many were created. Never raises and never blocks the launch: a name the system
+    refuses is skipped, because ``CloseApplications`` still covers files in use and the mutex is
+    the reliable signal, not the only one. ``kernel32`` and ``platform`` are parameters so the
+    behaviour can be tested off Windows.
+    """
+    if platform != "win32":
+        return 0
+    try:
+        if kernel32 is None:
+            import ctypes  # noqa: PLC0415 - Windows only
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+        claimed = 0
+        for name in INSTANCE_MUTEX_NAMES:
+            handle = kernel32.CreateMutexW(None, False, name)
+            if handle:
+                _INSTANCE_MUTEXES.append(handle)
+                claimed += 1
+        return claimed
+    except Exception:  # a launch must never die because of the installer's courtesy
+        return 0
+
+
 def _run() -> None:
     """Start the launcher, recording why the launch died — then let it die."""
+    _claim_instance_mutex()
     log_path = _log_path()
     _write_facts(log_path, _facts())
     try:

@@ -93,6 +93,26 @@ Una actualización reemplaza los archivos del programa y conserva todo lo demás
 borra `{app}` y avisa, al terminar, que los libros y la configuración siguen ahí. No hay ninguna
 opción que borre datos del usuario, ni siquiera escondida.
 
+La aplicación congelada se niega (`inside_installation`) a que la carpeta de datos esté dentro de
+la carpeta del programa, porque el reemplazo limpio la borraría.
+
+## Reemplazo limpio de una versión anterior
+
+- **Detecta** la instalación previa por la clave `_is1` del `AppId` (que no debe cambiar nunca:
+  es lo que hace que Windows actualice en vez de instalar otro programa al lado).
+- **Cierra la aplicación** si está abierta: la aplicación toma el mutex `AppMutex` (ver
+  `entry.py`) y Inno pide cerrarla; con el asistente oculto, la instalación se cancela en vez de
+  cerrarla a la fuerza. `CloseApplications` cubre los archivos en uso.
+- **Desinstala la versión anterior en silencio** en `ssInstall`, antes de copiar nada, y espera a
+  que termine (el desinstalador se relanza desde una copia temporal y regresa de inmediato). Si no
+  puede lanzarlo, lo registra y sigue: `ignoreversion` sobrescribe igual.
+- **Avisa** antes de poner una versión anterior sobre una más reciente, nombrando el riesgo (puede
+  no leer datos de una versión más nueva). Con `/SUPPRESSMSGBOXES` contesta Sí.
+- **Nunca toca** la carpeta de datos, la configuración ni las credenciales.
+- Limitación: el desinstalador que corre es el de la versión *instalada*. Al subir desde la 0.2.1
+  se verá una vez el aviso «Se quitaron los archivos del programa»; desde la versión siguiente ya
+  es silencioso.
+
 ## Firma de código: pendiente, y se dice
 
 **El instalador no está firmado.** Windows SmartScreen mostrará "Windows protegió su PC" la

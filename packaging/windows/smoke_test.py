@@ -32,7 +32,9 @@ Qué prueba, en orden, y por qué cada paso importa:
    escondió (el host la esconde antes de salir) y si el proceso siguió vivo sin ventanas.
 5. **Actualización**: se vuelve a ejecutar el instalador encima y se comprueba que la
    configuración y la base de datos del contribuyente siguen intactas, y que la aplicación
-   vuelve a abrir con los mismos datos.
+   vuelve a abrir con los mismos datos. Antes se deja un archivo suelto en la carpeta del
+   programa: después de actualizar tiene que haber desaparecido (el reemplazo es limpio) y el
+   registro del instalador tiene que mostrar que se desinstaló la versión anterior.
 
 Lo que **no** prueba, y se dice en el reporte: el selector nativo de carpetas (necesita un
 clic en un diálogo del sistema) y la descarga real contra el SAT (necesita una FIEL y red).
@@ -718,6 +720,36 @@ def run_app(
     return observed
 
 
+def _check_upgrade(
+    *,
+    app: Path,
+    stale: Path,
+    upgrade_log: Path,
+    user_data: tuple[Path, str, Path],
+) -> None:
+    """The upgrade replaced the program cleanly and left the user's data exactly as it was.
+
+    ``user_data`` is ``(configuration file, its digest before the upgrade, client database)``.
+    """
+    config, before, database = user_data
+    log_tail = _read_install_log(upgrade_log)[-3000:]
+    if stale.exists():
+        raise SmokeFailure(
+            f"the upgrade left a file of the previous version behind: {stale}\n"
+            f"log tail:\n{log_tail}"
+        )
+    if "Previous version: removed" not in _read_install_log(upgrade_log):
+        raise SmokeFailure(
+            f"the upgrade did not run the previous version's uninstaller; log tail:\n{log_tail}"
+        )
+    if not app.exists():
+        raise SmokeFailure(missing_app_report(app, upgrade_log))
+    if digest(config) != before:
+        raise SmokeFailure("the upgrade changed the user's configuration file")
+    if not database.is_file():
+        raise SmokeFailure("the upgrade removed the client database")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup", type=Path, required=True)
@@ -757,12 +789,18 @@ def main() -> int:
     if not database.is_file():
         raise SmokeFailure("the application never created its database in the data folder")
 
+    # A file the old build had and the new one does not: the clean replacement must remove it.
+    stale = app.parent / "archivo-de-una-version-anterior.txt"
+    stale.write_text("stale", encoding="utf-8")
+
     print("actualizando encima ...")
-    install(setup, label="upgrade")
-    if digest(config) != before:
-        raise SmokeFailure("the upgrade changed the user's configuration file")
-    if not database.is_file():
-        raise SmokeFailure("the upgrade removed the client database")
+    upgrade_log = install(setup, label="upgrade")
+    _check_upgrade(
+        app=app,
+        stale=stale,
+        upgrade_log=upgrade_log,
+        user_data=(config, before, database),
+    )
 
     print("arranque después de la actualización, cerrando con la X del título ...")
     second = run_app(

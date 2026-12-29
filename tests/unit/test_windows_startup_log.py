@@ -114,3 +114,61 @@ def test_the_facts_check_the_asset_dir_and_not_the_working_directory(
         assert f"{name}=present" in text
     assert "default source:" in text
     assert "MISSING" not in text
+
+
+class _FakeKernel32:
+    """Records the names a launch claims; ``refuse`` makes those names return a null handle."""
+
+    def __init__(self, refuse: frozenset[str] = frozenset()) -> None:
+        self.names: list[str] = []
+        self._refuse = refuse
+
+    def CreateMutexW(self, attributes: object, owner: bool, name: str) -> int:  # noqa: N802
+        self.names.append(name)
+        return 0 if name in self._refuse else len(self.names)
+
+
+def test_the_launch_claims_both_names_the_installer_watches() -> None:
+    entry = _entry()
+    kernel32 = _FakeKernel32()
+
+    claimed = entry._claim_instance_mutex(kernel32, "win32")
+
+    assert claimed == 2
+    assert kernel32.names == [
+        "Global\\SatCfdiContabilidad-7B0E4C1D",
+        "SatCfdiContabilidad-7B0E4C1D",
+    ]
+    assert len(entry._INSTANCE_MUTEXES) == 2  # held, so they are not garbage-collected
+
+
+def test_the_installer_names_are_the_ones_the_app_claims() -> None:
+    entry = _entry()
+    installer = (ENTRY_SCRIPT.parent / "installer.iss").read_text(encoding="utf-8")
+
+    assert "AppMutex=" + ",".join(reversed(entry.INSTANCE_MUTEX_NAMES)) in installer
+
+
+def test_off_windows_nothing_is_claimed() -> None:
+    entry = _entry()
+    kernel32 = _FakeKernel32()
+
+    assert entry._claim_instance_mutex(kernel32, "linux") == 0
+    assert kernel32.names == []
+
+
+def test_a_refused_global_name_still_claims_the_other_and_never_raises() -> None:
+    entry = _entry()
+    kernel32 = _FakeKernel32(refuse=frozenset({"Global\\SatCfdiContabilidad-7B0E4C1D"}))
+
+    assert entry._claim_instance_mutex(kernel32, "win32") == 1
+
+
+def test_a_kernel_that_raises_never_stops_the_launch() -> None:
+    entry = _entry()
+
+    class Broken:
+        def CreateMutexW(self, *_: object) -> int:  # noqa: N802
+            raise OSError("denied")
+
+    assert entry._claim_instance_mutex(Broken(), "win32") == 0

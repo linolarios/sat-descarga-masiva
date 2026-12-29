@@ -6,7 +6,12 @@
 ; QUÉ NO TOCA: la configuración de la aplicación (%APPDATA%\sat-descarga) ni la carpeta de
 ; datos que el contador elige dentro de la propia aplicación. El desinstalador borra los
 ; archivos del programa y nada más: los libros, las credenciales y la configuración son del
-; usuario, y una actualización los conserva porque nunca estuvieron en {app}.
+; usuario, y una actualización los conserva porque nunca estuvieron en {app} (la aplicación
+; congelada rechaza elegir una carpeta de datos dentro de {app}: inside_installation).
+;
+; REEMPLAZO LIMPIO: si ya hay una versión instalada, el instalador la desinstala en silencio
+; antes de copiar los archivos nuevos (ningún archivo viejo sobrevive a la actualización), y
+; avisa antes de poner una versión anterior encima de una más reciente.
 ;
 ; QUÉ NO PROMETE: este instalador NO está firmado con un certificado de código. Windows
 ; SmartScreen mostrará "Windows protegió su PC" la primera vez que se ejecute; el manual
@@ -43,6 +48,13 @@ UninstallDisplayIcon={app}\{#AppExe}
 SetupLogging=yes
 CloseApplications=yes
 RestartApplications=no
+; The running application holds both names (see packaging/windows/entry.py). Inno asks the
+; user to close it while either exists; the Global\ name is seen by this elevated installer
+; even when the application runs as a normal user, the plain one covers a machine that denies
+; the application the Global\ namespace. CloseApplications (Restart Manager) still handles
+; files in use, so the mutex is the reliable signal and not the only one.
+AppMutex=SatCfdiContabilidad-7B0E4C1D,Global\SatCfdiContabilidad-7B0E4C1D
+VersionInfoVersion={#AppVersion}
 MinVersion=10.0
 
 [Languages]
@@ -213,11 +225,159 @@ begin
     + 'Si el problema continúa, pida apoyo a quien administra el equipo.';
 end;
 
+{ Dotted numeric comparison: 1 when A > B, -1 when A < B, 0 when equal. A suffix such as "rc1"
+  is read as 0 for its part ("0.3.0rc1" compares as "0.3.0"); versions here are plain numbers. }
+function VersionCompare(const A, B: String): Integer;
+var
+  Sa, Sb: String;
+  Pa, Pb, Na, Nb: Integer;
+begin
+  Sa := A;
+  Sb := B;
+  Result := 0;
+  repeat
+    Pa := Pos('.', Sa);
+    if Pa > 0 then
+    begin
+      Na := StrToIntDef(Copy(Sa, 1, Pa - 1), 0);
+      Sa := Copy(Sa, Pa + 1, Length(Sa));
+    end
+    else
+    begin
+      Na := StrToIntDef(Sa, 0);
+      Sa := '';
+    end;
+    Pb := Pos('.', Sb);
+    if Pb > 0 then
+    begin
+      Nb := StrToIntDef(Copy(Sb, 1, Pb - 1), 0);
+      Sb := Copy(Sb, Pb + 1, Length(Sb));
+    end
+    else
+    begin
+      Nb := StrToIntDef(Sb, 0);
+      Sb := '';
+    end;
+    if Na > Nb then
+    begin
+      Result := 1;
+      exit;
+    end;
+    if Na < Nb then
+    begin
+      Result := -1;
+      exit;
+    end;
+  until (Sa = '') and (Sb = '');
+end;
+
+{ A value of the _is1 uninstall key Inno writes under the AppId: HKLM 64-bit view first, then
+  the WOW6432Node view. AppId is constant on purpose: it is what makes a new build an upgrade
+  of the old one and not a second, side-by-side product. }
+function UninstallRegValue(const ValueName: String): String;
+var
+  Value: String;
+begin
+  Result := '';
+  if RegQueryStringValue(HKLM,
+      'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{7B0E4C1D-5A2F-4B77-9C3E-D6A18F2C09B4}_is1',
+      ValueName, Value) then
+    Result := Value
+  else if RegQueryStringValue(HKLM,
+      'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{7B0E4C1D-5A2F-4B77-9C3E-D6A18F2C09B4}_is1',
+      ValueName, Value) then
+    Result := Value;
+end;
+
+function GetInstalledVersion(): String;
+begin
+  Result := UninstallRegValue('DisplayVersion');
+end;
+
+{ A fresh install asks nothing. An older build over a newer one asks once, and says the real
+  risk: the installer cannot know what schema the newer version wrote into the user's data.
+  A silent run (/SUPPRESSMSGBOXES) answers Yes: a scripted rollback is deliberate, and
+  refusing it without a word is the worse failure. }
+function InitializeSetup(): Boolean;
+var
+  Installed: String;
+begin
+  Result := True;
+  Installed := GetInstalledVersion();
+  if Installed = '' then
+    exit;
+  if VersionCompare(Installed, '{#AppVersion}') > 0 then
+    if SuppressibleMsgBox(
+        'Este equipo ya tiene una versión más reciente de {#AppName} (' + Installed + ').'
+        + #13#10 + 'La que intenta instalar es la {#AppVersion}, anterior.' + #13#10 + #13#10
+        + 'Una versión anterior podría no leer los datos creados por una versión más reciente.'
+        + #13#10 + #13#10
+        + '¿Desea instalar la versión anterior de todos modos?',
+        mbConfirmation, MB_YESNO, IDYES) = IDNO then
+      Result := False;
+end;
+
+{ Removes the previous version's program files (never the data folder, the configuration or the
+  credentials: the uninstaller only knows {app}). Runs silently and WAITS: the uninstaller
+  relaunches itself from a temporary copy and returns at once, so Exec does not really wait.
+  Polling until the _is1 key disappears is what keeps the old uninstaller from deleting files
+  the new setup has just copied. A launch failure never aborts the install: ignoreversion
+  already makes Inno overwrite the files. }
+procedure UninstallPreviousVersion();
+var
+  Cmd, Exe, Params: String;
+  P, ResultCode, Waited: Integer;
+begin
+  Cmd := UninstallRegValue('QuietUninstallString');
+  if Cmd = '' then
+    Cmd := UninstallRegValue('UninstallString');
+  if Cmd = '' then
+    exit;
+  if Copy(Cmd, 1, 1) = '"' then
+  begin
+    P := Pos('"', Copy(Cmd, 2, Length(Cmd)));
+    Exe := Copy(Cmd, 2, P - 1);
+    Params := Trim(Copy(Cmd, P + 2, Length(Cmd)));
+  end
+  else
+  begin
+    Exe := Cmd;
+    Params := '';
+  end;
+  Params := Params + ' /VERYSILENT /SUPPRESSMSGBOXES /NORESTART';
+  Log('Previous version: uninstalling with ' + Exe + ' ' + Params);
+  if not Exec(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    Log('Previous version: could not launch the uninstaller; continuing (new files overwrite).');
+    exit;
+  end;
+  Waited := 0;
+  while (GetInstalledVersion() <> '') and (Waited < 120) do
+  begin
+    Sleep(500);
+    Waited := Waited + 1;
+  end;
+  if GetInstalledVersion() <> '' then
+    Log('Previous version: timed out after ' + IntToStr(Waited * 500) + ' ms (exit='
+      + IntToStr(ResultCode) + '); continuing.')
+  else
+    Log('Previous version: removed after ' + IntToStr(Waited * 500) + ' ms (exit='
+      + IntToStr(ResultCode) + ')');
+end;
+
+{ ssInstall comes after PrepareToInstall (WebView2) and before any file is copied. }
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    UninstallPreviousVersion();
+end;
+
 { The program is gone; the books are not. Said out loud so nobody goes looking for a backup
-  they do not need — and so nobody assumes the uninstaller deleted their data. }
+  they do not need — and so nobody assumes the uninstaller deleted their data. Not said during
+  the silent pre-uninstall of an upgrade: nobody is there to read it. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then
+  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent()) then
     MsgBox('Se quitaron los archivos del programa.' + #13#10 + #13#10
       + 'Sus libros, su configuración y sus credenciales NO se borraron: siguen en su carpeta '
       + 'de datos y en su configuración de Windows. Si vuelve a instalar la aplicación, los '
