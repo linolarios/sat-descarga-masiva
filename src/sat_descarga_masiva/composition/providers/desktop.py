@@ -61,6 +61,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -1171,15 +1172,34 @@ class SettingsStore:
         return None
 
 
+def _installed_program_directory() -> Path | None:
+    """The directory the installer owns, or ``None`` when this is not the frozen build.
+
+    The Windows installer removes the previous version's program directory (``{app}``) before it
+    copies the new one, so anything the user keeps inside it is deleted by an upgrade. The
+    frozen executable lives directly in that directory, so its parent is the one answer that
+    holds wherever the user told the installer to put the program. ``os.access`` cannot guard
+    this: on Windows it only reads the read-only attribute, which an administrator's launch
+    passes for a folder under Program Files.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        return Path(sys.executable).resolve().parent
+    except OSError:
+        return None
+
+
 def root_refusal(path: Path) -> str | None:
     """Why ``path`` cannot be this installation's data root, or ``None`` when it can.
 
-    The four refusals are the four ways a picked folder makes the application dishonest:
+    The five refusals are the five ways a picked folder makes the application dishonest:
     the filesystem root would make every path relative to everything, the application's own
-    directory would mix a checkout with a client's books, a file is not a folder, and a
-    folder nothing can be written into cannot hold a database or a report. An ancestor of
-    the *home* directory is refused for the same reason as the filesystem root: it would
-    make ``<root>/<RFC>`` collide with whatever else lives there.
+    directory would mix a checkout with a client's books, a file is not a folder, a folder
+    nothing can be written into cannot hold a database or a report, and a folder inside the
+    installed program (frozen build) would lose the books on the next upgrade or uninstall.
+    An ancestor of the *home* directory is refused for the same reason as the filesystem
+    root: it would make ``<root>/<RFC>`` collide with whatever else lives there.
     """
     try:
         resolved = path.expanduser().resolve()
@@ -1187,13 +1207,24 @@ def root_refusal(path: Path) -> str | None:
         return "not_a_directory"
     if not resolved.is_dir():
         return "not_a_directory"
+    location = _location_refusal(resolved)
+    if location is not None:
+        return location
+    if not os.access(resolved, os.W_OK):
+        return "not_writable"
+    return None
+
+
+def _location_refusal(resolved: Path) -> str | None:
+    """Why where a folder sits makes it a bad data root: too broad, or inside the program."""
     if resolved == Path(resolved.anchor) or resolved == Path.home().resolve():
         return "too_broad"
+    program = _installed_program_directory()
+    if program is not None and (resolved == program or program in resolved.parents):
+        return "inside_installation"
     cwd = Path.cwd().resolve()
     if resolved == cwd or resolved in cwd.parents:
         return "too_broad"
-    if not os.access(resolved, os.W_OK):
-        return "not_writable"
     return None
 
 

@@ -202,6 +202,51 @@ def test_the_filesystem_root_is_too_broad_to_be_a_data_folder() -> None:
     assert [error.reason for error in errors] == ["too_broad"]
 
 
+def _frozen_at(monkeypatch: pytest.MonkeyPatch, program: Path) -> None:
+    """Make this process look like the frozen build installed in ``program``."""
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", str(program / "SAT-Descarga-Masiva.exe"))
+
+
+@pytest.mark.parametrize("inside", [".", "datos", "_internal/datos"])
+def test_a_folder_inside_the_installed_program_cannot_hold_the_books(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inside: str
+) -> None:
+    program = tmp_path / "Program Files" / "SAT-CFDI Contabilidad"
+    chosen = program / inside
+    chosen.mkdir(parents=True)
+    _frozen_at(monkeypatch, program)
+    store = SettingsStore()
+
+    errors = store.choose_root(chosen)
+
+    assert [error.reason for error in errors] == ["inside_installation"]
+    assert store.root() is None
+
+
+def test_a_sibling_of_the_installed_program_is_allowed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    program = tmp_path / "Program Files" / "SAT-CFDI Contabilidad"
+    sibling = tmp_path / "Program Files" / "SAT-CFDI Contabilidad datos"
+    program.mkdir(parents=True)
+    sibling.mkdir()
+    _frozen_at(monkeypatch, program)
+    store = SettingsStore()
+
+    assert store.choose_root(sibling) == ()
+
+
+def test_a_source_checkout_is_not_the_installed_program(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delattr("sys.frozen", raising=False)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "python"))
+    store = SettingsStore()
+
+    assert store.choose_root(tmp_path) == ()
+
+
 # --- the readiness answer ----------------------------------------------------
 #
 # ``complete`` is what ``[V]``'s CONFIGURACIÓN check asks. It answers for a taxpayer the

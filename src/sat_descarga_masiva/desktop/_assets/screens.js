@@ -100,6 +100,8 @@
     not_a_directory: "NO ES UNA CARPETA",
     too_broad: "ELIGE UNA CARPETA MÁS ESPECÍFICA",
     not_writable: "NO SE PUEDE ESCRIBIR AHÍ",
+    // A folder inside the installed program is deleted by the next upgrade or uninstall.
+    inside_installation: "ESA CARPETA ES DEL PROGRAMA: ELIGE OTRA PARA TUS LIBROS",
     // The credentials form's refusals: one `SetupProblem` each (§7), because each is a
     // different thing to go and fix.
     invalid_rfc: "NO ES UN RFC",
