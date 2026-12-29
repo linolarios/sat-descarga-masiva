@@ -318,7 +318,7 @@ begin
 end;
 
 { Removes the previous version's program files (never the data folder, the configuration or the
-  credentials: the uninstaller only knows {app}). Runs silently and WAITS: the uninstaller
+  credentials: the uninstaller only knows the program folder). Runs silently and WAITS: the uninstaller
   relaunches itself from a temporary copy and returns at once, so Exec does not really wait.
   Polling until the _is1 key disappears is what keeps the old uninstaller from deleting files
   the new setup has just copied. A launch failure never aborts the install: ignoreversion
