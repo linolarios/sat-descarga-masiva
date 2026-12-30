@@ -108,6 +108,10 @@ la carpeta del programa, porque el reemplazo limpio la borraría.
   puede lanzarlo, lo registra y sigue: `ignoreversion` sobrescribe igual.
 - **Avisa** antes de poner una versión anterior sobre una más reciente, nombrando el riesgo (puede
   no leer datos de una versión más nueva). Con `/SUPPRESSMSGBOXES` contesta Sí.
+- Solo quita lo que la versión anterior instaló: el desinstalador de Inno borra los archivos que
+  registró y no hay `[UninstallDelete]` sobre `{app}`. Un archivo ajeno puesto a mano en la carpeta
+  del programa sobrevive. La prueba de humo comprueba que el desinstalador anterior corrió y
+  terminó antes de copiar los archivos nuevos.
 - **Nunca toca** la carpeta de datos, la configuración ni las credenciales.
 - Limitación: el desinstalador que corre es el de la versión *instalada*. Al subir desde la 0.2.1
   se verá una vez el aviso «Se quitaron los archivos del programa»; desde la versión siguiente ya

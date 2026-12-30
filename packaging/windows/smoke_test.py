@@ -723,7 +723,6 @@ def run_app(
 def _check_upgrade(
     *,
     app: Path,
-    stale: Path,
     upgrade_log: Path,
     user_data: tuple[Path, str, Path],
 ) -> None:
@@ -732,15 +731,22 @@ def _check_upgrade(
     ``user_data`` is ``(configuration file, its digest before the upgrade, client database)``.
     """
     config, before, database = user_data
-    log_tail = _read_install_log(upgrade_log)[-3000:]
-    if stale.exists():
-        raise SmokeFailure(
-            f"the upgrade left a file of the previous version behind: {stale}\n"
-            f"log tail:\n{log_tail}"
-        )
-    if "Previous version: removed" not in _read_install_log(upgrade_log):
+    # Inno's uninstaller removes exactly the files it recorded when it installed them; a file
+    # dropped into the program folder afterwards is not in that record and is not ours to
+    # delete. So the proof that stale program files go is that the previous version's own
+    # uninstaller ran, and finished, before the new files were copied.
+    text = _read_install_log(upgrade_log)
+    log_tail = text[-3000:]
+    removed = text.find("Previous version: removed")
+    copying = text.find("-- File entry --")
+    if removed < 0:
         raise SmokeFailure(
             f"the upgrade did not run the previous version's uninstaller; log tail:\n{log_tail}"
+        )
+    if copying >= 0 and removed > copying:
+        raise SmokeFailure(
+            "the previous version was removed after the new files began to be copied; "
+            f"log tail:\n{log_tail}"
         )
     if not app.exists():
         raise SmokeFailure(missing_app_report(app, upgrade_log))
@@ -789,15 +795,10 @@ def main() -> int:
     if not database.is_file():
         raise SmokeFailure("the application never created its database in the data folder")
 
-    # A file the old build had and the new one does not: the clean replacement must remove it.
-    stale = app.parent / "archivo-de-una-version-anterior.txt"
-    stale.write_text("stale", encoding="utf-8")
-
     print("actualizando encima ...")
     upgrade_log = install(setup, label="upgrade")
     _check_upgrade(
         app=app,
-        stale=stale,
         upgrade_log=upgrade_log,
         user_data=(config, before, database),
     )
